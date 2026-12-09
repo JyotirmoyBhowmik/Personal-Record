@@ -1,0 +1,157 @@
+import Dexie, { type Table } from 'dexie';
+import { decryptString, encryptString, type EncryptedEnvelope } from './crypto';
+
+export interface ModuleStateRecord {
+  moduleId: string;
+  data: unknown;
+  updatedAt: string;
+}
+
+export interface AppSettingRecord {
+  key: string;
+  value: unknown;
+}
+
+export interface RecentVisitRecord {
+  moduleId: string;
+  visitedAt: string;
+}
+
+export interface FavoriteRecord {
+  moduleId: string;
+  addedAt: string;
+}
+
+export interface VaultItemRecord {
+  id: string;
+  title: string;
+  category: 'Passport' | 'Insurance' | 'Warranty' | 'PAN / Aadhaar' | 'Vehicle' | 'Other';
+  expiryDate: string;
+  reminderDays: number;
+  envelope: EncryptedEnvelope;
+  createdAt: string;
+  updatedAt: string;
+}
+
+class HubDatabase extends Dexie {
+  moduleStates!: Table<ModuleStateRecord, string>;
+  settings!: Table<AppSettingRecord, string>;
+  recents!: Table<RecentVisitRecord, string>;
+  favorites!: Table<FavoriteRecord, string>;
+  vaultItems!: Table<VaultItemRecord, string>;
+
+  constructor() {
+    super('PersonalJyotirmoyHubDB');
+    this.version(1).stores({
+      moduleStates: 'moduleId, updatedAt',
+      settings: 'key',
+      recents: 'moduleId, visitedAt',
+      favorites: 'moduleId, addedAt',
+      vaultItems: 'id, category, expiryDate, updatedAt',
+    });
+  }
+}
+
+export const db = new HubDatabase();
+
+export async function getModuleData<T>(moduleId: string, fallback: T): Promise<T> {
+  const record = await db.moduleStates.get(moduleId);
+  if (!record) return fallback;
+  return record.data as T;
+}
+
+export async function saveModuleData<T>(moduleId: string, data: T): Promise<void> {
+  await db.moduleStates.put({
+    moduleId,
+    data,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function recordModuleVisit(moduleId: string): Promise<void> {
+  await db.recents.put({
+    moduleId,
+    visitedAt: new Date().toISOString(),
+  });
+}
+
+export async function toggleFavoriteModule(moduleId: string): Promise<boolean> {
+  const existing = await db.favorites.get(moduleId);
+  if (existing) {
+    await db.favorites.delete(moduleId);
+    return false;
+  }
+  await db.favorites.put({ moduleId, addedAt: new Date().toISOString() });
+  return true;
+}
+
+export async function getSetting<T>(key: string, fallback: T): Promise<T> {
+  const rec = await db.settings.get(key);
+  return rec ? (rec.value as T) : fallback;
+}
+
+export async function setSetting<T>(key: string, value: T): Promise<void> {
+  await db.settings.put({ key, value });
+}
+
+export interface FullBackupPayload {
+  schemaVersion: 1;
+  exportedAt: string;
+  origin: string;
+  moduleStates: ModuleStateRecord[];
+  settings: AppSettingRecord[];
+  favorites: FavoriteRecord[];
+  recents: RecentVisitRecord[];
+  vaultItems: VaultItemRecord[];
+}
+
+export async function exportAllData(passphrase?: string): Promise<string> {
+  const payload: FullBackupPayload = {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    origin: 'personal.jyotirmoyb.com',
+    moduleStates: await db.moduleStates.toArray(),
+    settings: await db.settings.toArray(),
+    favorites: await db.favorites.toArray(),
+    recents: await db.recents.toArray(),
+    vaultItems: await db.vaultItems.toArray(),
+  };
+
+  if (passphrase && passphrase.trim().length >= 4) {
+    const encrypted = await encryptString(JSON.stringify(payload), passphrase.trim());
+    return JSON.stringify({ encrypted: true, envelope: encrypted }, null, 2);
+  }
+  return JSON.stringify({ encrypted: false, payload }, null, 2);
+}
+
+export async function importAllData(rawJson: string, passphrase?: string): Promise<{ importedModules: number; importedVault: number }> {
+  const parsed = JSON.parse(rawJson);
+  let payload: FullBackupPayload;
+
+  if (parsed?.encrypted && parsed?.envelope) {
+    if (!passphrase) {
+      throw new Error('This backup is encrypted. Please enter the passphrase to decrypt it.');
+    }
+    const decrypted = await decryptString(parsed.envelope as EncryptedEnvelope, passphrase);
+    payload = JSON.parse(decrypted) as FullBackupPayload;
+  } else if (parsed?.payload?.schemaVersion === 1) {
+    payload = parsed.payload as FullBackupPayload;
+  } else if (parsed?.schemaVersion === 1) {
+    payload = parsed as FullBackupPayload;
+  } else {
+    throw new Error('Unrecognized backup format.');
+  }
+
+  await db.transaction('rw', [db.moduleStates, db.settings, db.favorites, db.recents, db.vaultItems], async () => {
+    if (Array.isArray(payload.moduleStates)) await db.moduleStates.bulkPut(payload.moduleStates);
+    if (Array.isArray(payload.settings)) await db.settings.bulkPut(payload.settings);
+    if (Array.isArray(payload.favorites)) await db.favorites.bulkPut(payload.favorites);
+    if (Array.isArray(payload.recents)) await db.recents.bulkPut(payload.recents);
+    if (Array.isArray(payload.vaultItems)) await db.vaultItems.bulkPut(payload.vaultItems);
+  });
+
+  return {
+    importedModules: payload.moduleStates?.length ?? 0,
+    importedVault: payload.vaultItems?.length ?? 0,
+  };
+}

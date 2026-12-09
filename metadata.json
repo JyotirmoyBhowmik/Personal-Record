@@ -1,0 +1,6 @@
+{
+  "name": "personal.jyotirmoyb.com",
+  "description": "Personal and Professional Network & Security Architect Hub — 27 offline-first Indian finance, home, security, cloud, and business modules.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

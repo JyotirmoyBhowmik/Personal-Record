@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#0F172A"/>
+  <rect x="44" y="44" width="424" height="424" rx="68" stroke="#1E293B" stroke-width="6"/>
+  <path d="M256 108L382 158V252C382 332 328 392 256 416C184 392 130 332 130 252V158L256 108Z" fill="#1D4ED8" fill-opacity="0.18" stroke="#3B82F6" stroke-width="14" stroke-linejoin="round"/>
+  <text x="256" y="286" text-anchor="middle" fill="#F8FAFC" font-family="system-ui, -apple-system, sans-serif" font-size="136" font-weight="700" letter-spacing="-4">JB</text>
+</svg>
