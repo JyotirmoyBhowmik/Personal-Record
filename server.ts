@@ -68,7 +68,10 @@ async function startServer() {
 
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.ENABLE_HMR === 'true',
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
