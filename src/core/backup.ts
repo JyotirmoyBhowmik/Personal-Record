@@ -42,6 +42,16 @@ import {
   type KitchenRecipe,
   type LpgCylinderEntry,
 } from '../modules/kitchen/types';
+import {
+  storedCarryChecklistSchema,
+  storedLendRecordSchema,
+  storedPersonalThingSchema,
+  storedPersonalThingWishlistSchema,
+  type CarryChecklist,
+  type LendRecord,
+  type PersonalThing,
+  type PersonalThingWishlistItem,
+} from '../modules/personal-things/types';
 
 export const BACKUP_SCHEMA_VERSION = 2;
 
@@ -69,6 +79,10 @@ export interface VersionedBackupPayload {
   kitchenLogs?: KitchenLog[];
   kitchenLpgEntries?: LpgCylinderEntry[];
   kitchenRecipes?: KitchenRecipe[];
+  personalThings?: PersonalThing[];
+  personalThingLends?: LendRecord[];
+  personalThingChecklists?: CarryChecklist[];
+  personalThingWishlist?: PersonalThingWishlistItem[];
 }
 
 export type DiffStatus = 'added' | 'updated' | 'skipped';
@@ -90,6 +104,7 @@ export interface BackupImportPreview {
   shoppingRecords: BackupDiffItem[];
   wardrobeRecords: BackupDiffItem[];
   kitchenRecords: BackupDiffItem[];
+  personalThingsRecords: BackupDiffItem[];
   settings: BackupDiffItem[];
   favorites: { added: number; skipped: number };
   recents: { added: number; updated: number; skipped: number };
@@ -173,6 +188,10 @@ const backupPayloadSchema = z.object({
   kitchenLogs: z.array(storedKitchenLogSchema).optional().default([]),
   kitchenLpgEntries: z.array(storedLpgEntrySchema).optional().default([]),
   kitchenRecipes: z.array(storedKitchenRecipeSchema).optional().default([]),
+  personalThings: z.array(storedPersonalThingSchema).optional().default([]),
+  personalThingLends: z.array(storedLendRecordSchema).optional().default([]),
+  personalThingChecklists: z.array(storedCarryChecklistSchema).optional().default([]),
+  personalThingWishlist: z.array(storedPersonalThingWishlistSchema).optional().default([]),
 });
 
 function stableStringify(value: unknown): string {
@@ -204,6 +223,10 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     kitchenLogs,
     kitchenLpgEntries,
     kitchenRecipes,
+    personalThings,
+    personalThingLends,
+    personalThingChecklists,
+    personalThingWishlist,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.settings.toArray(),
@@ -224,6 +247,10 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     db.kitchenLogs.toArray(),
     db.kitchenLpgEntries.toArray(),
     db.kitchenRecipes.toArray(),
+    db.personalThings.toArray(),
+    db.personalThingLends.toArray(),
+    db.personalThingChecklists.toArray(),
+    db.personalThingWishlist.toArray(),
   ]);
 
   const payload: VersionedBackupPayload = {
@@ -250,6 +277,10 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     kitchenLogs,
     kitchenLpgEntries,
     kitchenRecipes,
+    personalThings,
+    personalThingLends,
+    personalThingChecklists,
+    personalThingWishlist,
   };
 
   if (passphrase && passphrase.trim().length > 0) {
@@ -341,6 +372,10 @@ export async function previewBackupImport(
     existingKitchenLogs,
     existingKitchenLpg,
     existingKitchenRecipes,
+    existingPersonalThings,
+    existingPersonalLends,
+    existingPersonalChecklists,
+    existingPersonalWishlist,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.vaultItems.toArray(),
@@ -361,6 +396,10 @@ export async function previewBackupImport(
     db.kitchenLogs.toArray(),
     db.kitchenLpgEntries.toArray(),
     db.kitchenRecipes.toArray(),
+    db.personalThings.toArray(),
+    db.personalThingLends.toArray(),
+    db.personalThingChecklists.toArray(),
+    db.personalThingWishlist.toArray(),
   ]);
 
   const modMap = new Map(existingModules.map((m) => [m.moduleId, m]));
@@ -382,6 +421,10 @@ export async function previewBackupImport(
   const kitchenLogMap = new Map(existingKitchenLogs.map((r) => [r.id, r]));
   const kitchenLpgMap = new Map(existingKitchenLpg.map((r) => [r.id, r]));
   const kitchenRecipeMap = new Map(existingKitchenRecipes.map((r) => [r.id, r]));
+  const ptThingMap = new Map(existingPersonalThings.map((r) => [r.id, r]));
+  const ptLendMap = new Map(existingPersonalLends.map((r) => [r.id, r]));
+  const ptChecklistMap = new Map(existingPersonalChecklists.map((r) => [r.id, r]));
+  const ptWishMap = new Map(existingPersonalWishlist.map((r) => [r.id, r]));
 
   const modules: BackupDiffItem[] = payload.moduleStates.map((incoming) => {
     const label = MODULE_REGISTRY_BY_ID[incoming.moduleId]?.title ?? incoming.moduleId;
@@ -470,6 +513,13 @@ export async function previewBackupImport(
     ...diffGeneric('k-recipe', 'Kitchen Recipe', payload.kitchenRecipes, kitchenRecipeMap, (r) => r.name),
   ];
 
+  const personalThingsRecords: BackupDiffItem[] = [
+    ...diffGeneric('pt-thing', 'Personal Thing', payload.personalThings, ptThingMap, (r) => r.name),
+    ...diffGeneric('pt-lend', 'Lend Record', payload.personalThingLends, ptLendMap, (r) => r.person),
+    ...diffGeneric('pt-chk', 'Carry Checklist', payload.personalThingChecklists, ptChecklistMap, (r) => r.name),
+    ...diffGeneric('pt-wish', 'Personal Thing Wishlist', payload.personalThingWishlist, ptWishMap, (r) => r.name),
+  ];
+
   const settings: BackupDiffItem[] = payload.settings.map((incoming) => {
     const existing = settingMap.get(incoming.key);
     if (!existing) {
@@ -505,6 +555,7 @@ export async function previewBackupImport(
       countStatus(shoppingRecords, 'added') +
       countStatus(wardrobeRecords, 'added') +
       countStatus(kitchenRecords, 'added') +
+      countStatus(personalThingsRecords, 'added') +
       countStatus(settings, 'added') +
       favAdded +
       recAdded,
@@ -515,6 +566,7 @@ export async function previewBackupImport(
       countStatus(shoppingRecords, 'updated') +
       countStatus(wardrobeRecords, 'updated') +
       countStatus(kitchenRecords, 'updated') +
+      countStatus(personalThingsRecords, 'updated') +
       countStatus(settings, 'updated') +
       recUpdated,
     skipped:
@@ -524,6 +576,7 @@ export async function previewBackupImport(
       countStatus(shoppingRecords, 'skipped') +
       countStatus(wardrobeRecords, 'skipped') +
       countStatus(kitchenRecords, 'skipped') +
+      countStatus(personalThingsRecords, 'skipped') +
       countStatus(settings, 'skipped') +
       favSkipped +
       recSkipped,
@@ -539,6 +592,7 @@ export async function previewBackupImport(
     shoppingRecords,
     wardrobeRecords,
     kitchenRecords,
+    personalThingsRecords,
     settings,
     favorites: { added: favAdded, skipped: favSkipped },
     recents: { added: recAdded, updated: recUpdated, skipped: recSkipped },
@@ -563,6 +617,7 @@ export async function applyBackupImport(
   const shopStatus = new Map(preview.shoppingRecords.map((s) => [s.id, s.status]));
   const wardrobeStatus = new Map(preview.wardrobeRecords.map((w) => [w.id, w.status]));
   const kitchenStatus = new Map(preview.kitchenRecords.map((k) => [k.id, k.status]));
+  const ptStatus = new Map(preview.personalThingsRecords.map((p) => [p.id, p.status]));
   const settingStatus = new Map(preview.settings.map((s) => [s.id, s.status]));
 
   const shouldWrite = (status: DiffStatus | undefined): boolean => {
@@ -597,6 +652,10 @@ export async function applyBackupImport(
       db.kitchenLogs,
       db.kitchenLpgEntries,
       db.kitchenRecipes,
+      db.personalThings,
+      db.personalThingLends,
+      db.personalThingChecklists,
+      db.personalThingWishlist,
     ],
     async () => {
       for (const m of payload.moduleStates) {
@@ -704,6 +763,36 @@ export async function applyBackupImport(
       await writeKitchenTable('k-log', payload.kitchenLogs, (r) => db.kitchenLogs.put(r));
       await writeKitchenTable('k-lpg', payload.kitchenLpgEntries, (r) => db.kitchenLpgEntries.put(r));
       await writeKitchenTable('k-recipe', payload.kitchenRecipes, (r) => db.kitchenRecipes.put(r));
+
+      const writePersonalThingsTable = async <T extends { id: string }>(
+        prefix: string,
+        rows: T[] | undefined,
+        putFn: (row: T) => Promise<unknown>,
+      ) => {
+        for (const row of rows ?? []) {
+          const st = ptStatus.get(`${prefix}:${row.id}`);
+          if (shouldWrite(st)) {
+            await putFn(row);
+            if (st === 'added') added += 1;
+            else updated += 1;
+          } else {
+            skipped += 1;
+          }
+        }
+      };
+
+      await writePersonalThingsTable('pt-thing', payload.personalThings, (r) =>
+        db.personalThings.put(r),
+      );
+      await writePersonalThingsTable('pt-lend', payload.personalThingLends, (r) =>
+        db.personalThingLends.put(r),
+      );
+      await writePersonalThingsTable('pt-chk', payload.personalThingChecklists, (r) =>
+        db.personalThingChecklists.put(r),
+      );
+      await writePersonalThingsTable('pt-wish', payload.personalThingWishlist, (r) =>
+        db.personalThingWishlist.put(r),
+      );
 
       for (const s of payload.settings) {
         const st = settingStatus.get(s.key);

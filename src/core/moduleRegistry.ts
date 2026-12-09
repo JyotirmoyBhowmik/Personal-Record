@@ -29,7 +29,7 @@ import {
   NotebookPen,
   ShoppingCart,
   Utensils,
-  Box,
+  Backpack,
   Home,
   type LucideIcon,
 } from 'lucide-react';
@@ -44,6 +44,17 @@ import {
   formatQty as formatKitchenQty,
 } from '../modules/kitchen/engine';
 import type { KitchenItem, KitchenRecipe, LpgCylinderEntry } from '../modules/kitchen/types';
+import {
+  getDueMaintenanceAlerts,
+  getLendOverdueDays,
+  getOverdueLends,
+  getWarrantyBuckets,
+} from '../modules/personal-things/engine';
+import type {
+  CarryChecklist,
+  LendRecord,
+  PersonalThing,
+} from '../modules/personal-things/types';
 
 export type TopSection = 'personal' | 'professional';
 
@@ -2102,6 +2113,205 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
       ],
     },
   },
+  {
+    id: 'personal-things',
+    section: 'personal',
+    category: 'Home & Family',
+    group: 'home-and-things',
+    accentColor: 'indigo',
+    title: 'Personal Things',
+    shortDescription:
+      'Gadgets, documents, bags, tools, valuables, warranties, carry checklists, and lent/borrowed items.',
+    route: '/personal/personal-things',
+    icon: Backpack,
+    keywords: [
+      'personal',
+      'things',
+      'gadgets',
+      'edc',
+      'everyday carry',
+      'lent',
+      'borrowed',
+      'warranty',
+      'invoice',
+      'where is it',
+      'bag',
+      'checklist',
+      'valuables',
+      'tools',
+      'books',
+      'belongings',
+    ],
+    searchableFields: [
+      'name',
+      'brand',
+      'model',
+      'category',
+      'location',
+      'status',
+      'person',
+      'tags',
+      'notes',
+    ],
+    offlineCapable: true,
+    quickAdd: {
+      label: 'Add Personal Item',
+      route: '/personal/personal-things?action=add',
+    },
+    getSummary: async () => {
+      const [things, lends] = await Promise.all([
+        db.personalThings.toArray(),
+        db.personalThingLends.toArray(),
+      ]);
+      const activeThings = things.filter((t) => !t.archived);
+      if (!activeThings.length) return '0 items';
+      const overdue = getOverdueLends(lends).length;
+      const lentOut = activeThings.filter((t) => t.status === 'Lent out').length;
+      const expiring = getWarrantyBuckets(activeThings).expiringSoon.length;
+      const parts = [plural(activeThings.length, 'item')];
+      if (overdue > 0) parts.push(`${overdue} overdue`);
+      else if (lentOut > 0) parts.push(`${lentOut} lent`);
+      else if (expiring > 0) parts.push(`${expiring} warranty ≤60d`);
+      return parts.join(' · ');
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      if (obj && (Array.isArray(obj.things) || Array.isArray(obj.checklists))) {
+        const things = (Array.isArray(obj.things) ? obj.things : []) as PersonalThing[];
+        const lends = (Array.isArray(obj.lends) ? obj.lends : []) as LendRecord[];
+        const checklists = (Array.isArray(obj.checklists) ? obj.checklists : []) as CarryChecklist[];
+        const activeLendByThing = new Map<string, LendRecord>();
+        for (const l of lends) {
+          if (!l.archived && !l.returnedOn && !activeLendByThing.has(l.thingId)) {
+            activeLendByThing.set(l.thingId, l);
+          }
+        }
+
+        const records: SearchableRecord[] = [];
+        for (const t of things) {
+          if (t.archived) continue;
+          const activeLend = activeLendByThing.get(t.id);
+          const subtitleParts = [
+            t.currentLocation,
+            t.category,
+            t.status,
+            activeLend ? `${activeLend.direction === 'lent-out' ? 'Lent to' : 'From'} ${activeLend.person}` : '',
+          ].filter(Boolean);
+          records.push({
+            recordId: t.id,
+            moduleId: 'personal-things',
+            title: t.name,
+            subtitle: subtitleParts.join(' · '),
+            route: recordUrl('/personal/personal-things', t.id),
+            updatedAt: t.updatedAt || t.createdAt,
+            fields: {
+              name: t.name,
+              brand: t.brand ?? '',
+              model: t.model ?? '',
+              category: t.category,
+              location: t.currentLocation,
+              status: t.status,
+              person: activeLend?.person ?? '',
+              tags: (t.tags ?? []).join(' '),
+              notes: t.notes ?? '',
+            },
+          });
+        }
+
+        for (const c of checklists) {
+          if (c.archived) continue;
+          records.push({
+            recordId: `chk-${c.id}`,
+            moduleId: 'personal-things',
+            title: `${c.name} (Carry checklist)`,
+            subtitle: `${c.items.length} items`,
+            route: '/personal/personal-things?tab=checklists',
+            updatedAt: c.updatedAt || c.createdAt,
+            fields: {
+              name: c.name,
+              category: 'Checklist',
+              notes: c.items.map((i) => i.label).join(', '),
+              tags: (c.tags ?? []).join(' '),
+            },
+          });
+        }
+
+        return records;
+      }
+
+      // Legacy fallback
+      return buildGenericArrayExtractor(
+        'personal-things',
+        '/personal/personal-things',
+        ['name'],
+        ['location', 'lentTo'],
+        ['name', 'location', 'lentTo', 'tags'],
+      )(data);
+    },
+    getAttentionItems: (data) => {
+      const obj = asObj(data);
+      const things = (obj && Array.isArray(obj.things) ? obj.things : []) as PersonalThing[];
+      const lends = (obj && Array.isArray(obj.lends) ? obj.lends : []) as LendRecord[];
+      const thingMap = new Map(things.map((t) => [t.id, t]));
+      const alerts: AttentionItem[] = [];
+
+      // 1. Overdue lends / borrows
+      const overdueLends = getOverdueLends(lends);
+      for (const lend of overdueLends.slice(0, 5)) {
+        const thing = thingMap.get(lend.thingId);
+        const days = getLendOverdueDays(lend);
+        alerts.push({
+          id: `pt-lend-${lend.id}`,
+          moduleId: 'personal-things',
+          moduleTitle: 'Personal Things',
+          title: `${thing?.name ?? 'Item'} overdue (${lend.person})`,
+          detail: `${lend.direction === 'lent-out' ? 'Lent out' : 'Borrowed'} · ${days}d past ${lend.expectedReturn}`,
+          severity: 'high',
+          route: '/personal/personal-things?tab=lend',
+        });
+      }
+
+      // 2. Warranties expiring within 60 days
+      const warrantyBuckets = getWarrantyBuckets(things);
+      for (const entry of warrantyBuckets.expiringSoon.slice(0, 5)) {
+        const days = entry.daysRemaining ?? 0;
+        alerts.push({
+          id: `pt-warranty-${entry.thing.id}`,
+          moduleId: 'personal-things',
+          moduleTitle: 'Personal Things',
+          title: `${entry.thing.name} warranty`,
+          detail: `${days === 0 ? 'Expires today' : `Expires in ${days}d`}${entry.hasInvoice ? ' · Invoice attached' : ' · No invoice'}`,
+          severity: days <= 14 ? 'high' : 'medium',
+          route: recordUrl('/personal/personal-things', entry.thing.id),
+        });
+      }
+
+      // 3. Due / overdue maintenance reminders
+      const dueMaint = getDueMaintenanceAlerts(things);
+      for (const m of dueMaint.slice(0, 4)) {
+        alerts.push({
+          id: `pt-maint-${m.thing.id}-${m.task.id}`,
+          moduleId: 'personal-things',
+          moduleTitle: 'Personal Things',
+          title: `${m.thing.name}: ${m.task.title}`,
+          detail: m.state === 'overdue' ? `Overdue since ${m.task.nextDueDate}` : `Due ${m.task.nextDueDate}`,
+          severity: m.state === 'overdue' ? 'high' : 'medium',
+          route: recordUrl('/personal/personal-things', m.thing.id),
+        });
+      }
+
+      return alerts;
+    },
+    help: {
+      summary:
+        'Track your gadgets, documents, bags, tools, valuables, warranties, carry checklists, and lent/borrowed belongings completely offline with optional encrypted serial numbers.',
+      tips: [
+        'Use the "Where is it?" search bar at the top to immediately see the current location of any item.',
+        'Attach compressed photos and PDF invoices for warranty claims, insurance CSV export, or printable photo sheets.',
+        'Export a ZIP archive anytime to back up all items alongside their photos and PDF bills.',
+      ],
+    },
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -2168,40 +2378,6 @@ export const PLANNED_MODULES: ModuleRegistryEntry[] = [
       tips: ['Until launched, track appliances and AMC warranties in Home Maintenance Log.'],
     },
   },
-  {
-    id: 'personal-things',
-    section: 'personal',
-    category: 'Home & Family',
-    group: 'home-and-things',
-    accentColor: 'slate',
-    title: 'Personal Things',
-    shortDescription: 'Everyday carry, gadgets, books, lent items, and personal storage box locator.',
-    route: '/personal/personal-things',
-    icon: Box,
-    keywords: ['personal', 'things', 'gadgets', 'edc', 'lent', 'storage', 'books', 'belongings'],
-    searchableFields: ['name', 'location', 'lentTo', 'tags'],
-    offlineCapable: true,
-    planned: true,
-    quickAdd: {
-      label: 'Add Personal Item',
-      route: '/personal/personal-things?action=add',
-    },
-    getSummary: async () => {
-      const items = asArray(await readState('personal-things')).filter((i) => !i.archived);
-      return items.length ? plural(items.length, 'item') : 'Up next · 0 items';
-    },
-    extractRecords: buildGenericArrayExtractor(
-      'personal-things',
-      '/personal/personal-things',
-      ['name'],
-      ['location', 'lentTo'],
-      ['name', 'location', 'lentTo', 'tags'],
-    ),
-    help: {
-      summary: 'Track personal belongings, gadgets, storage locations, and items lent to friends.',
-      tips: ['Scheduled next in the Personal-Record module rollout.'],
-    },
-  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -2264,16 +2440,27 @@ export async function getAllModuleSummaries(
 }
 
 export async function getNeedsAttentionItems(): Promise<AttentionItem[]> {
-  const [states, vaultItems, shoppingItems, shoppingLists, wardrobeItems, kitchenItems, kitchenLpgEntries] =
-    await Promise.all([
-      db.moduleStates.toArray(),
-      db.vaultItems.toArray(),
-      db.shoppingItems.toArray(),
-      db.shoppingLists.toArray(),
-      db.wardrobeItems.toArray(),
-      db.kitchenItems.toArray(),
-      db.kitchenLpgEntries.toArray(),
-    ]);
+  const [
+    states,
+    vaultItems,
+    shoppingItems,
+    shoppingLists,
+    wardrobeItems,
+    kitchenItems,
+    kitchenLpgEntries,
+    personalThings,
+    personalThingLends,
+  ] = await Promise.all([
+    db.moduleStates.toArray(),
+    db.vaultItems.toArray(),
+    db.shoppingItems.toArray(),
+    db.shoppingLists.toArray(),
+    db.wardrobeItems.toArray(),
+    db.kitchenItems.toArray(),
+    db.kitchenLpgEntries.toArray(),
+    db.personalThings.toArray(),
+    db.personalThingLends.toArray(),
+  ]);
   const stateMap = new Map(states.map((s) => [s.moduleId, s.data]));
   const items: AttentionItem[] = [];
 
@@ -2294,7 +2481,11 @@ export async function getNeedsAttentionItems(): Promise<AttentionItem[]> {
               ? kitchenItems.length > 0 || kitchenLpgEntries.length > 0
                 ? { items: kitchenItems, lpgEntries: kitchenLpgEntries }
                 : stateMap.get('kitchen')
-              : stateMap.get(mod.id);
+              : mod.id === 'personal-things'
+                ? personalThings.length > 0 || personalThingLends.length > 0
+                  ? { things: personalThings, lends: personalThingLends }
+                  : stateMap.get('personal-things')
+                : stateMap.get(mod.id);
     if (rawData === undefined) continue;
     try {
       items.push(...mod.getAttentionItems(rawData));
@@ -2326,14 +2517,40 @@ export async function getRecentRecords(limit = 6): Promise<RecentRecordEntry[]> 
 
   if (results.length < limit) {
     // Supplement with latest updated records across Dexie tables so the row is useful right away
-    const [states, vaultItems, notesEntries, shoppingItems, wardrobeItems, kitchenItems] = await Promise.all([
+    const [
+      states,
+      vaultItems,
+      notesEntries,
+      shoppingItems,
+      wardrobeItems,
+      kitchenItems,
+      personalThings,
+    ] = await Promise.all([
       db.moduleStates.orderBy('updatedAt').reverse().toArray(),
       db.vaultItems.orderBy('updatedAt').reverse().toArray(),
       db.notesEntries.orderBy('updatedAt').reverse().toArray(),
       db.shoppingItems.orderBy('updatedAt').reverse().toArray(),
       db.wardrobeItems.orderBy('updatedAt').reverse().toArray(),
       db.kitchenItems.orderBy('updatedAt').reverse().toArray(),
+      db.personalThings.orderBy('updatedAt').reverse().toArray(),
     ]);
+
+    for (const pt of personalThings) {
+      if (results.length >= limit) break;
+      if (pt.archived) continue;
+      const key = `personal-things:${pt.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        moduleId: 'personal-things',
+        recordId: pt.id,
+        title: pt.name,
+        subtitle: `${pt.currentLocation} · ${pt.category}`,
+        route: recordUrl('/personal/personal-things', pt.id),
+        touchedAt: pt.updatedAt || pt.createdAt,
+      });
+    }
 
     for (const k of kitchenItems) {
       if (results.length >= limit) break;

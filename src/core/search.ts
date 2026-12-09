@@ -4,6 +4,11 @@ import type { NoteEntry } from '../modules/notes-vault/types';
 import type { ShoppingItem, ShoppingList, WishlistItem } from '../modules/shopping/types';
 import type { Outfit, WardrobeItem } from '../modules/wardrobe/types';
 import type { KitchenItem, KitchenRecipe } from '../modules/kitchen/types';
+import type {
+  CarryChecklist,
+  LendRecord,
+  PersonalThing,
+} from '../modules/personal-things/types';
 import {
   MODULE_GROUPS_BY_ID,
   MODULE_REGISTRY,
@@ -70,6 +75,11 @@ export interface SearchSnapshot {
     items: KitchenItem[];
     recipes: KitchenRecipe[];
   };
+  personalThings?: {
+    things: PersonalThing[];
+    lends: LendRecord[];
+    checklists: CarryChecklist[];
+  };
 }
 
 export interface HighlightSegment {
@@ -134,7 +144,9 @@ export function buildIndexedDocuments(
                 ? (snapshot.wardrobe ?? stateMap.get('wardrobe'))
                 : mod.id === 'kitchen'
                   ? (snapshot.kitchen ?? stateMap.get('kitchen'))
-                  : stateMap.get(mod.id);
+                  : mod.id === 'personal-things'
+                    ? (snapshot.personalThings ?? stateMap.get('personal-things'))
+                    : stateMap.get(mod.id);
       if (rawData !== undefined) {
         try {
           const records = mod.extractRecords(rawData);
@@ -304,6 +316,9 @@ export async function createLiveSearchEngine(
     wardrobeOutfits,
     kitchenItems,
     kitchenRecipes,
+    personalThings,
+    personalThingLends,
+    personalThingChecklists,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.vaultItems.toArray(),
@@ -315,6 +330,9 @@ export async function createLiveSearchEngine(
     db.wardrobeOutfits.toArray(),
     db.kitchenItems.toArray(),
     db.kitchenRecipes.toArray(),
+    db.personalThings.toArray(),
+    db.personalThingLends.toArray(),
+    db.personalThingChecklists.toArray(),
   ]);
   const docs = buildIndexedDocuments(
     {
@@ -324,6 +342,11 @@ export async function createLiveSearchEngine(
       shopping: { lists: shoppingLists, items: shoppingItems, wishlist: shoppingWishlist },
       wardrobe: { items: wardrobeItems, outfits: wardrobeOutfits },
       kitchen: { items: kitchenItems, recipes: kitchenRecipes },
+      personalThings: {
+        things: personalThings,
+        lends: personalThingLends,
+        checklists: personalThingChecklists,
+      },
     },
     registry,
   );

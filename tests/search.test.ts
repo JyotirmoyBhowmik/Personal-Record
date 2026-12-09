@@ -123,6 +123,40 @@ describe('Global Search Engine (MiniSearch)', () => {
       ],
       recipes: [],
     },
+    personalThings: {
+      things: [
+        {
+          id: 'pt-earbuds-1',
+          name: 'Sennheiser Momentum 4',
+          category: 'Gadgets',
+          brand: 'Sennheiser',
+          model: 'M4AEBT',
+          currentLocation: 'Study drawer 2',
+          condition: 'Good' as const,
+          status: 'In use' as const,
+          carryItem: true,
+          serialSensitive: true,
+          encryptedSerial: {
+            v: 1 as const,
+            alg: 'AES-256-GCM' as const,
+            kdf: 'PBKDF2-SHA256' as const,
+            iter: 310000 as const,
+            salt: 'c2FsdA==',
+            iv: 'aXY=',
+            ciphertext: 'c2VubmhlaXNlci1zZWNyZXQ=',
+          },
+          photoIds: [],
+          maintenanceTasks: [],
+          maintenanceLogs: [],
+          tags: ['audio', 'commute'],
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+      lends: [],
+      checklists: [],
+    },
   };
 
   const docs = buildIndexedDocuments(snapshot);
@@ -183,5 +217,18 @@ describe('Global Search Engine (MiniSearch)', () => {
       expect(group?.hits[0].recordId).toBe('k-spice-1');
       expect(group?.hits[0].route).toBe('/personal/kitchen?record=k-spice-1');
     }
+  });
+
+  it('finds Personal Things by name, brand, location, and tags without indexing encrypted serial ciphertext', () => {
+    for (const q of ['Momentum', 'Sennheiser', 'Study drawer 2', 'commute']) {
+      const res = engine.search(q);
+      const group = res.groups.find((g) => g.moduleId === 'personal-things');
+      expect(group).toBeDefined();
+      expect(group?.hits[0].recordId).toBe('pt-earbuds-1');
+      expect(group?.hits[0].route).toBe('/personal/personal-things?record=pt-earbuds-1');
+    }
+
+    const secretHit = engine.search('c2VubmhlaXNlci1zZWNyZXQ=');
+    expect(secretHit.groups.find((g) => g.moduleId === 'personal-things')).toBeUndefined();
   });
 });

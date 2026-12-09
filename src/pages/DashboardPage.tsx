@@ -37,6 +37,7 @@ import { QuickAddNoteSheet } from '../modules/notes-vault/components/QuickAddNot
 import { QuickAddShoppingSheet } from '../modules/shopping/components/QuickAddShoppingSheet';
 import { QuickAddWardrobeSheet } from '../modules/wardrobe/components/QuickAddWardrobeSheet';
 import { QuickAddKitchenSheet } from '../modules/kitchen/components/QuickAddKitchenSheet';
+import { QuickAddThingSheet } from '../modules/personal-things/components/QuickAddThingSheet';
 
 function getGreetingAndDate(): { greeting: string; dateLabel: string } {
   const now = new Date();
@@ -74,6 +75,7 @@ interface ModuleLauncherCardProps {
   onQuickAddShopping: () => void;
   onQuickAddWardrobe: () => void;
   onQuickAddKitchen: () => void;
+  onQuickAddPersonalThing: () => void;
 }
 
 const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
@@ -86,6 +88,7 @@ const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
   onQuickAddShopping,
   onQuickAddWardrobe,
   onQuickAddKitchen,
+  onQuickAddPersonalThing,
 }) => {
   const navigate = useNavigate();
   const Icon = mod.icon;
@@ -177,6 +180,8 @@ const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
                   onQuickAddWardrobe();
                 } else if (mod.id === 'kitchen') {
                   onQuickAddKitchen();
+                } else if (mod.id === 'personal-things') {
+                  onQuickAddPersonalThing();
                 } else {
                   navigate(mod.quickAdd!.route);
                 }
@@ -244,6 +249,8 @@ export const DashboardPage: React.FC = () => {
       wardrobeCount,
       kitchenCount,
       kitchenLpgCount,
+      personalThingsCount,
+      personalLendsCount,
     ] = await Promise.all([
       db.moduleStates.count(),
       db.vaultItems.count(),
@@ -255,14 +262,17 @@ export const DashboardPage: React.FC = () => {
       db.wardrobeItems.count(),
       db.kitchenItems.count(),
       db.kitchenLpgEntries.count(),
+      db.personalThings.count(),
+      db.personalThingLends.count(),
     ]);
-    return `${sCount}:${vCount}:${fCount}:${rCount}:${nCount}:${shopListCount}:${shopItemCount}:${wardrobeCount}:${kitchenCount}:${kitchenLpgCount}`;
+    return `${sCount}:${vCount}:${fCount}:${rCount}:${nCount}:${shopListCount}:${shopItemCount}:${wardrobeCount}:${kitchenCount}:${kitchenLpgCount}:${personalThingsCount}:${personalLendsCount}`;
   }, [], 'init');
 
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [quickShoppingOpen, setQuickShoppingOpen] = useState(false);
   const [quickWardrobeOpen, setQuickWardrobeOpen] = useState(false);
   const [quickKitchenOpen, setQuickKitchenOpen] = useState(false);
+  const [quickPersonalThingOpen, setQuickPersonalThingOpen] = useState(false);
 
   const [summaries, setSummaries] = useState<Record<string, string>>({});
   const [summariesLoading, setSummariesLoading] = useState(true);
@@ -738,6 +748,7 @@ export const DashboardPage: React.FC = () => {
                       onQuickAddShopping={() => setQuickShoppingOpen(true)}
                       onQuickAddWardrobe={() => setQuickWardrobeOpen(true)}
                       onQuickAddKitchen={() => setQuickKitchenOpen(true)}
+                      onQuickAddPersonalThing={() => setQuickPersonalThingOpen(true)}
                     />
                   ))}
                 </div>
@@ -747,7 +758,7 @@ export const DashboardPage: React.FC = () => {
         })}
       </div>
 
-      {/* Quick-Add Note, Shopping, Wardrobe & Kitchen Sheets launched right from Home */}
+      {/* Quick-Add Note, Shopping, Wardrobe, Kitchen & Personal Things Sheets launched right from Home */}
       <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
       <QuickAddShoppingSheet open={quickShoppingOpen} onClose={() => setQuickShoppingOpen(false)} />
       <QuickAddWardrobeSheet
@@ -759,6 +770,10 @@ export const DashboardPage: React.FC = () => {
         open={quickKitchenOpen}
         onClose={() => setQuickKitchenOpen(false)}
         showOpenModuleLink
+      />
+      <QuickAddThingSheet
+        open={quickPersonalThingOpen}
+        onClose={() => setQuickPersonalThingOpen(false)}
       />
     </div>
   );

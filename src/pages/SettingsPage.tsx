@@ -29,7 +29,7 @@ const HOME_SECTION_LABELS: { key: keyof HomeSectionVisibility; label: string; de
   { key: 'pinned', label: 'Pinned modules row', desc: 'Starred modules with drag-to-reorder support.' },
   { key: 'recent', label: 'Recent records card', desc: 'Last 6 records opened or edited across all modules.' },
   { key: 'needsAttention', label: 'Needs attention card', desc: 'Unchecked items, low stock, laundry/repairs, and expiring warranties.' },
-  { key: 'showPlannedModules', label: 'Upcoming module slots', desc: 'Display scheduled modules (Home Inventory, Personal Things) in groups.' },
+  { key: 'showPlannedModules', label: 'Upcoming module slots', desc: 'Display scheduled modules (Home Inventory) in groups.' },
 ];
 
 export const SettingsPage: React.FC = () => {
@@ -183,6 +183,11 @@ export const SettingsPage: React.FC = () => {
         db.kitchenLogs,
         db.kitchenLpgEntries,
         db.kitchenRecipes,
+        db.personalThings,
+        db.personalThingLends,
+        db.personalThingChecklists,
+        db.personalThingWishlist,
+        db.personalThingAttachments,
       ],
       async () => {
         await db.moduleStates.clear();
@@ -204,6 +209,11 @@ export const SettingsPage: React.FC = () => {
         await db.kitchenLogs.clear();
         await db.kitchenLpgEntries.clear();
         await db.kitchenRecipes.clear();
+        await db.personalThings.clear();
+        await db.personalThingLends.clear();
+        await db.personalThingChecklists.clear();
+        await db.personalThingWishlist.clear();
+        await db.personalThingAttachments.clear();
       },
     );
     setConfirmClear(false);
@@ -453,6 +463,14 @@ export const SettingsPage: React.FC = () => {
                 Kitchen: {importPreview.kitchenRecords.filter((k) => k.status === 'added').length} added,{' '}
                 {importPreview.kitchenRecords.filter((k) => k.status === 'updated').length} updated,{' '}
                 {importPreview.kitchenRecords.filter((k) => k.status === 'skipped').length} unchanged.
+              </div>
+            )}
+
+            {importPreview.personalThingsRecords.length > 0 && (
+              <div className="text-xs text-muted-foreground">
+                Personal Things: {importPreview.personalThingsRecords.filter((p) => p.status === 'added').length} added,{' '}
+                {importPreview.personalThingsRecords.filter((p) => p.status === 'updated').length} updated,{' '}
+                {importPreview.personalThingsRecords.filter((p) => p.status === 'skipped').length} unchanged.
               </div>
             )}
 

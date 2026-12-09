@@ -29,6 +29,11 @@ async function resetDb() {
   await db.kitchenLogs.clear();
   await db.kitchenLpgEntries.clear();
   await db.kitchenRecipes.clear();
+  await db.personalThings.clear();
+  await db.personalThingLends.clear();
+  await db.personalThingChecklists.clear();
+  await db.personalThingWishlist.clear();
+  await db.personalThingAttachments.clear();
 }
 
 describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
@@ -414,5 +419,92 @@ describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
     expect((await db.kitchenItems.get('k-item-1'))?.brand).toBe('Amul');
     expect((await db.kitchenLpgEntries.get('k-lpg-1'))?.provider).toBe('Indane');
     expect((await db.kitchenRecipes.get('k-rec-1'))?.name).toBe('Dal Tadka');
+  });
+
+  it('includes Personal Things, lends, checklists, and wishlist in global backup keeping encrypted serials intact', async () => {
+    const now = '2026-12-09T09:00:00.000Z';
+    await db.personalThings.put({
+      id: 'pt-item-1',
+      name: 'Garmin Fenix 7',
+      category: 'Jewellery and watches',
+      brand: 'Garmin',
+      purchasePrice: 68990,
+      warrantyExpiry: '2027-06-01',
+      currentLocation: 'Bedside tray',
+      condition: 'Good',
+      status: 'In use',
+      carryItem: true,
+      serialSensitive: true,
+      encryptedSerial: {
+        v: 1,
+        alg: 'AES-256-GCM',
+        kdf: 'PBKDF2-SHA256',
+        iter: 310000,
+        salt: 'c2FsdA==',
+        iv: 'aXY=',
+        ciphertext: 'Z2FybWluLXNlY3JldA==',
+      },
+      photoIds: [],
+      maintenanceTasks: [],
+      maintenanceLogs: [],
+      tags: ['edc'],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.personalThingLends.put({
+      id: 'pt-lend-1',
+      thingId: 'pt-item-1',
+      direction: 'lent-out',
+      person: 'Kabir',
+      date: '2026-12-02',
+      expectedReturn: '2026-12-12',
+      returnedOn: null,
+      tags: [],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.personalThingChecklists.put({
+      id: 'pt-chk-1',
+      name: 'Office bag',
+      items: [{ id: 'ci-1', kind: 'thing', thingId: 'pt-item-1', label: 'Garmin Fenix 7', checked: false }],
+      tags: ['office'],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.personalThingWishlist.put({
+      id: 'pt-wish-1',
+      name: 'Peak Design Tech Pouch',
+      category: 'Bags',
+      targetPrice: 5500,
+      tags: ['travel'],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const raw = await exportVersionedBackup();
+    const parsed = JSON.parse(raw);
+    expect(parsed.payload.personalThings).toHaveLength(1);
+    expect(parsed.payload.personalThings[0].encryptedSerial.ciphertext).toBe('Z2FybWluLXNlY3JldA==');
+    expect(parsed.payload.personalThingLends).toHaveLength(1);
+    expect(parsed.payload.personalThingChecklists).toHaveLength(1);
+    expect(parsed.payload.personalThingWishlist).toHaveLength(1);
+
+    await resetDb();
+    const preview = await previewBackupImport(raw);
+    expect(preview.personalThingsRecords).toHaveLength(4);
+    expect(preview.personalThingsRecords.every((r) => r.status === 'added')).toBe(true);
+
+    const res = await applyBackupImport(preview, 'merge');
+    expect(res.added).toBeGreaterThanOrEqual(4);
+    const restored = await db.personalThings.get('pt-item-1');
+    expect(restored?.brand).toBe('Garmin');
+    expect(restored?.encryptedSerial?.ciphertext).toBe('Z2FybWluLXNlY3JldA==');
+    expect((await db.personalThingLends.get('pt-lend-1'))?.person).toBe('Kabir');
+    expect((await db.personalThingChecklists.get('pt-chk-1'))?.name).toBe('Office bag');
+    expect((await db.personalThingWishlist.get('pt-wish-1'))?.name).toBe('Peak Design Tech Pouch');
   });
 });

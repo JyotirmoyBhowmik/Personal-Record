@@ -21,6 +21,13 @@ import type {
   KitchenRecipe,
   LpgCylinderEntry,
 } from '../modules/kitchen/types';
+import type {
+  CarryChecklist,
+  LendRecord,
+  PersonalThing,
+  PersonalThingAttachment,
+  PersonalThingWishlistItem,
+} from '../modules/personal-things/types';
 
 export interface ModuleStateRecord {
   moduleId: string;
@@ -75,6 +82,11 @@ class HubDatabase extends Dexie {
   kitchenLogs!: Table<KitchenLog, string>;
   kitchenLpgEntries!: Table<LpgCylinderEntry, string>;
   kitchenRecipes!: Table<KitchenRecipe, string>;
+  personalThings!: Table<PersonalThing, string>;
+  personalThingLends!: Table<LendRecord, string>;
+  personalThingChecklists!: Table<CarryChecklist, string>;
+  personalThingWishlist!: Table<PersonalThingWishlistItem, string>;
+  personalThingAttachments!: Table<PersonalThingAttachment, string>;
 
   constructor() {
     super('PersonalJyotirmoyHubDB');
@@ -145,6 +157,33 @@ class HubDatabase extends Dexie {
       kitchenLogs: 'id, itemId, reason, date',
       kitchenLpgEntries: 'id, changedDate, updatedAt, archived',
       kitchenRecipes: 'id, *tags, updatedAt, archived',
+    });
+    this.version(6).stores({
+      moduleStates: 'moduleId, updatedAt',
+      settings: 'key',
+      recents: 'moduleId, visitedAt',
+      favorites: 'moduleId, addedAt',
+      vaultItems: 'id, category, expiryDate, updatedAt',
+      notesEntries: 'id, type, *tags, pinned, updatedAt, archived, deletedAt',
+      shoppingLists: 'id, status, updatedAt, archived',
+      shoppingItems: 'id, listId, category, priority, checked, source, updatedAt, archived',
+      shoppingCatalogue: 'id, nameKey, category, timesBought, updatedAt',
+      shoppingTrips: 'id, listId, completedAt',
+      shoppingWishlist: 'id, category, updatedAt, archived',
+      wardrobeItems: 'id, category, status, season, location, *tags, updatedAt, archived',
+      wardrobeOutfits: 'id, occasion, season, updatedAt, archived',
+      wardrobeWearLogs: 'id, itemId, outfitId, date',
+      wardrobeWishlist: 'id, category, updatedAt, archived',
+      wardrobePhotos: 'id, ownerId, ownerType, updatedAt',
+      kitchenItems: 'id, type, category, storageLocation, expiryDate, *tags, updatedAt, archived',
+      kitchenLogs: 'id, itemId, reason, date',
+      kitchenLpgEntries: 'id, changedDate, updatedAt, archived',
+      kitchenRecipes: 'id, *tags, updatedAt, archived',
+      personalThings: 'id, category, status, currentLocation, carryItem, warrantyExpiry, *tags, updatedAt, archived',
+      personalThingLends: 'id, thingId, direction, expectedReturn, returnedOn, updatedAt, archived',
+      personalThingChecklists: 'id, *tags, updatedAt, archived',
+      personalThingWishlist: 'id, category, updatedAt, archived',
+      personalThingAttachments: 'id, thingId, kind, updatedAt',
     });
   }
 }

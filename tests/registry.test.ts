@@ -36,6 +36,11 @@ async function resetDb() {
   await db.kitchenLogs.clear();
   await db.kitchenLpgEntries.clear();
   await db.kitchenRecipes.clear();
+  await db.personalThings.clear();
+  await db.personalThingLends.clear();
+  await db.personalThingChecklists.clear();
+  await db.personalThingWishlist.clear();
+  await db.personalThingAttachments.clear();
 }
 
 describe('Module Registry & Live Summaries', () => {
@@ -43,9 +48,9 @@ describe('Module Registry & Live Summaries', () => {
     await resetDb();
   });
 
-  it('registers all 31 active modules first plus 2 planned slots with unique IDs and routes', () => {
-    expect(EXISTING_MODULES).toHaveLength(31);
-    expect(PLANNED_MODULES).toHaveLength(2);
+  it('registers all 32 active modules first plus 1 planned slot with unique IDs and routes', () => {
+    expect(EXISTING_MODULES).toHaveLength(32);
+    expect(PLANNED_MODULES).toHaveLength(1);
     expect(MODULE_REGISTRY).toHaveLength(33);
 
     const ids = new Set(MODULE_REGISTRY.map((m) => m.id));
@@ -230,6 +235,25 @@ describe('Module Registry & Live Summaries', () => {
       },
     ]);
 
+    await db.personalThings.put({
+      id: 'pt-1',
+      name: 'Sony WH-1000XM5',
+      category: 'Gadgets',
+      brand: 'Sony',
+      currentLocation: 'Black backpack',
+      condition: 'Good',
+      status: 'Lent out',
+      carryItem: true,
+      serialSensitive: false,
+      photoIds: [],
+      maintenanceTasks: [],
+      maintenanceLogs: [],
+      tags: [],
+      archived: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
     const summaries = await getAllModuleSummaries();
     expect(summaries['subscriptions']).toBe('2 active bills');
     expect(summaries['home-maintenance']).toBe('1 appliance');
@@ -238,6 +262,7 @@ describe('Module Registry & Live Summaries', () => {
     expect(summaries['shopping']).toBe('2 to buy · 1 urgent');
     expect(summaries['wardrobe']).toBe('2 pieces · 1 laundry');
     expect(summaries['kitchen']).toBe('2 items · 1 needed');
+    expect(summaries['personal-things']).toBe('1 item · 1 lent');
   });
 
   it('surfaces Needs Attention items for expiring warranties, urgent unchecked shopping items, low kitchen stock, and wardrobe care', async () => {
@@ -366,13 +391,52 @@ describe('Module Registry & Live Summaries', () => {
       updatedAt: '2026-12-01T00:00:00.000Z',
     });
 
+    const yesterday = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    await db.personalThings.put({
+      id: 'pt-cam-1',
+      name: 'Sony A7 IV',
+      category: 'Hobby and sports',
+      brand: 'Sony',
+      warrantyExpiry: in20Days,
+      currentLocation: 'Dry box',
+      condition: 'Good',
+      status: 'Lent out',
+      carryItem: false,
+      serialSensitive: false,
+      photoIds: [],
+      maintenanceTasks: [],
+      maintenanceLogs: [],
+      tags: [],
+      archived: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await db.personalThingLends.put({
+      id: 'pt-lend-1',
+      thingId: 'pt-cam-1',
+      direction: 'lent-out',
+      person: 'Rohan',
+      date: '2026-11-20',
+      expectedReturn: yesterday,
+      returnedOn: null,
+      tags: [],
+      archived: false,
+      createdAt: '2026-11-20T00:00:00.000Z',
+      updatedAt: '2026-11-20T00:00:00.000Z',
+    });
+
     const alerts = await getNeedsAttentionItems();
     const ids = alerts.map((a) => a.moduleId);
     expect(ids).toContain('home-maintenance');
     expect(ids).toContain('shopping');
     expect(ids).toContain('kitchen');
     expect(ids).toContain('wardrobe');
+    expect(ids).toContain('personal-things');
     expect(alerts.every((a) => a.route.includes('?'))).toBe(true);
+
+    const ptAlerts = alerts.filter((a) => a.moduleId === 'personal-things');
+    expect(ptAlerts.some((a) => a.id === 'pt-lend-pt-lend-1' && a.severity === 'high')).toBe(true);
+    expect(ptAlerts.some((a) => a.id === 'pt-warranty-pt-cam-1')).toBe(true);
 
     const kitchenAlerts = alerts.filter((a) => a.moduleId === 'kitchen');
     expect(kitchenAlerts.some((a) => a.route === '/personal/kitchen?tab=needed&filter=Out')).toBe(true);
