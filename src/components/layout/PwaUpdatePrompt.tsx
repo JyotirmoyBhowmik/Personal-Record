@@ -1,30 +1,70 @@
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { useRegisterSW } from 'virtual:pwa-register/react';
 import { Button } from '../ui/primitives';
 
 /**
- * Registers the PWA service worker in prompt mode and shows an accessible
- * update banner whenever a fresh deployment is ready to activate.
+ * Registers the PWA service worker (/sw.js) in prompt mode and shows an accessible
+ * update banner whenever a fresh deployment is waiting to activate.
  */
 export const PwaUpdatePrompt: React.FC = () => {
-  const {
-    offlineReady: [offlineReady, setOfflineReady],
-    needRefresh: [needRefresh, setNeedRefresh],
-    updateServiceWorker,
-  } = useRegisterSW({
-    onRegisterError(error) {
-      console.error('[PWA] Service worker registration failed:', error);
-    },
-  });
+  const [needRefresh, setNeedRefresh] = useState(false);
+  const waitingWorkerRef = useRef<ServiceWorker | null>(null);
+  const refreshingRef = useRef(false);
 
   useEffect(() => {
-    if (offlineReady) {
-      toast.success('App ready for offline use.');
-      setOfflineReady(false);
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    let isMounted = true;
+    const onControllerChange = () => {
+      if (refreshingRef.current) return;
+      refreshingRef.current = true;
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/' })
+      .then((registration) => {
+        if (!isMounted) return;
+        if (registration.waiting) {
+          waitingWorkerRef.current = registration.waiting;
+          setNeedRefresh(true);
+        }
+
+        registration.addEventListener('updatefound', () => {
+          const installing = registration.installing;
+          if (!installing) return;
+          installing.addEventListener('statechange', () => {
+            if (installing.state === 'installed') {
+              if (navigator.serviceWorker.controller) {
+                waitingWorkerRef.current = registration.waiting ?? installing;
+                if (isMounted) setNeedRefresh(true);
+              } else {
+                toast.success('App ready for offline use.');
+              }
+            }
+          });
+        });
+      })
+      .catch((error) => {
+        console.error('[PWA] Service worker registration failed:', error);
+      });
+
+    return () => {
+      isMounted = false;
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+    };
+  }, []);
+
+  const applyUpdate = useCallback(() => {
+    const waiting = waitingWorkerRef.current;
+    if (waiting) {
+      waiting.postMessage({ type: 'SKIP_WAITING' });
+    } else {
+      window.location.reload();
     }
-  }, [offlineReady, setOfflineReady]);
+  }, []);
 
   if (!needRefresh) return null;
 
@@ -54,7 +94,7 @@ export const PwaUpdatePrompt: React.FC = () => {
         <Button variant="outline" size="sm" onClick={() => setNeedRefresh(false)}>
           Later
         </Button>
-        <Button size="sm" onClick={() => void updateServiceWorker(true)}>
+        <Button size="sm" onClick={applyUpdate}>
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           Reload &amp; Update
         </Button>

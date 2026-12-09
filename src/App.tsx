@@ -5,12 +5,12 @@ import { Toaster } from 'sonner';
 import { AppProvider, useApp } from './context/AppContext';
 import { AppLayout } from './components/layout/AppLayout';
 import { ErrorBoundary } from './components/layout/ErrorBoundary';
-import { DashboardPage } from './pages/DashboardPage';
+import { DashboardPage } from './views/DashboardPage';
 import { PLANNED_MODULES } from './core/moduleRegistry';
 
-const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const SettingsPage = lazy(() => import('./views/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const PlannedModulePage = lazy(() =>
-  import('./pages/PlannedModulePage').then((m) => ({ default: m.PlannedModulePage })),
+  import('./views/PlannedModulePage').then((m) => ({ default: m.PlannedModulePage })),
 );
 
 // Lazy-loaded existing modules for fast initial load

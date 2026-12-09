@@ -7,6 +7,7 @@ import {
   Home,
   LayoutGrid,
   Lock,
+  LogOut,
   Menu,
   Moon,
   Plus,
@@ -441,6 +442,24 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               ) : (
                 <Moon className="h-4 w-4" aria-hidden="true" />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                void fetch('/api/auth/logout', {
+                  method: 'POST',
+                  headers: { 'X-Requested-With': 'fetch' },
+                  credentials: 'same-origin',
+                }).finally(() => {
+                  window.location.assign('/login');
+                });
+              }}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-4 w-4" aria-hidden="true" />
             </button>
 
             <Link

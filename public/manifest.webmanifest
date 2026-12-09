@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "personal.jyotirmoyb.com",
+  "short_name": "JB Hub",
+  "description": "Personal and Professional Network & Security Architect Hub — 33 offline-first daily, home, finance, security, cloud, and business modules.",
+  "theme_color": "#0f172a",
+  "background_color": "#090d16",
+  "display": "standalone",
+  "start_url": "/",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
