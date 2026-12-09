@@ -44,8 +44,35 @@ export function isPasswordGateEnforced(): boolean {
  * 2. Enforces the server-side password gate automatically whenever SITE_PASSWORD_HASH,
  *    ADMIN_PASSWORD_HASH, or ENFORCE_PASSWORD_GATE=true is configured.
  */
+const LEGACY_VITE_RECOVERY_SCRIPT = `
+(async function recoverFromLegacyViteServiceWorker() {
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch {}
+  window.location.reload();
+})();
+`;
+
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+
+  // 0. Self-heal any browser tab still serving a cached legacy Vite index.html from an old Workbox SW
+  if (pathname === '/src/main.tsx' || pathname === '/@vite/client') {
+    return new NextResponse(LEGACY_VITE_RECOVERY_SCRIPT, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+      },
+    });
+  }
 
   // 1. Check 301 Permanent Redirects from legacy flat routes to target hierarchical routes
   const legacyRedirectTarget = resolveLegacyRedirect(pathname, search);

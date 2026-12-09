@@ -21,6 +21,18 @@ const cspDirectives = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  allowedDevOrigins: [
+    '**.run.app',
+    '*.run.app',
+    '**.aistudio.google.com',
+    'aistudio.google.com',
+    '**.google.com',
+    '**.googlers.com',
+    '**.usercontent.goog',
+    'localhost',
+    '127.0.0.1',
+    '0.0.0.0',
+  ],
   async headers() {
     return [
       {

@@ -1,5 +1,5 @@
 /* Personal-Record PWA Service Worker (Next.js App Router) */
-const CACHE_NAME = 'pr-static-v1';
+const CACHE_NAME = 'pr-static-v2';
 const PRECACHE_URLS = [
   '/manifest.webmanifest',
   '/icon.svg',
@@ -10,6 +10,8 @@ const PRECACHE_URLS = [
 ];
 
 self.addEventListener('install', (event) => {
+  // Immediately replace any older service worker (including legacy Vite Workbox SWs)
+  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)).catch(() => undefined),
   );
@@ -39,15 +41,17 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache authenticated API responses or login/auth endpoints.
-  if (url.pathname.startsWith('/api/') || url.pathname === '/login') return;
+  // Never intercept navigations, API routes, login, or Next.js dev HMR/chunk endpoints
+  if (
+    request.mode === 'navigate' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/login' ||
+    url.pathname.startsWith('/_next/')
+  ) {
+    return;
+  }
 
-  // Cache-first for immutable Next.js static bundles and public icons.
-  const isStaticAsset =
-    url.pathname.startsWith('/_next/static/') ||
-    PRECACHE_URLS.includes(url.pathname);
-
-  if (isStaticAsset) {
+  if (PRECACHE_URLS.includes(url.pathname)) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;
