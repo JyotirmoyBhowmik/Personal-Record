@@ -1,5 +1,20 @@
 import Dexie, { type Table } from 'dexie';
 import { decryptString, encryptString, type EncryptedEnvelope } from './crypto';
+import type { NoteEntry } from '../modules/notes-vault/types';
+import type {
+  CatalogueItem,
+  ShoppingItem,
+  ShoppingList,
+  ShoppingTrip,
+  WishlistItem,
+} from '../modules/shopping/types';
+import type {
+  Outfit,
+  WardrobeItem,
+  WardrobePhotoRecord,
+  WardrobeWishlistItem,
+  WearLog,
+} from '../modules/wardrobe/types';
 
 export interface ModuleStateRecord {
   moduleId: string;
@@ -39,6 +54,17 @@ class HubDatabase extends Dexie {
   recents!: Table<RecentVisitRecord, string>;
   favorites!: Table<FavoriteRecord, string>;
   vaultItems!: Table<VaultItemRecord, string>;
+  notesEntries!: Table<NoteEntry, string>;
+  shoppingLists!: Table<ShoppingList, string>;
+  shoppingItems!: Table<ShoppingItem, string>;
+  shoppingCatalogue!: Table<CatalogueItem, string>;
+  shoppingTrips!: Table<ShoppingTrip, string>;
+  shoppingWishlist!: Table<WishlistItem, string>;
+  wardrobeItems!: Table<WardrobeItem, string>;
+  wardrobeOutfits!: Table<Outfit, string>;
+  wardrobeWearLogs!: Table<WearLog, string>;
+  wardrobeWishlist!: Table<WardrobeWishlistItem, string>;
+  wardrobePhotos!: Table<WardrobePhotoRecord, string>;
 
   constructor() {
     super('PersonalJyotirmoyHubDB');
@@ -48,6 +74,45 @@ class HubDatabase extends Dexie {
       recents: 'moduleId, visitedAt',
       favorites: 'moduleId, addedAt',
       vaultItems: 'id, category, expiryDate, updatedAt',
+    });
+    this.version(2).stores({
+      moduleStates: 'moduleId, updatedAt',
+      settings: 'key',
+      recents: 'moduleId, visitedAt',
+      favorites: 'moduleId, addedAt',
+      vaultItems: 'id, category, expiryDate, updatedAt',
+      notesEntries: 'id, type, *tags, pinned, updatedAt, archived, deletedAt',
+    });
+    this.version(3).stores({
+      moduleStates: 'moduleId, updatedAt',
+      settings: 'key',
+      recents: 'moduleId, visitedAt',
+      favorites: 'moduleId, addedAt',
+      vaultItems: 'id, category, expiryDate, updatedAt',
+      notesEntries: 'id, type, *tags, pinned, updatedAt, archived, deletedAt',
+      shoppingLists: 'id, status, updatedAt, archived',
+      shoppingItems: 'id, listId, category, priority, checked, source, updatedAt, archived',
+      shoppingCatalogue: 'id, nameKey, category, timesBought, updatedAt',
+      shoppingTrips: 'id, listId, completedAt',
+      shoppingWishlist: 'id, category, updatedAt, archived',
+    });
+    this.version(4).stores({
+      moduleStates: 'moduleId, updatedAt',
+      settings: 'key',
+      recents: 'moduleId, visitedAt',
+      favorites: 'moduleId, addedAt',
+      vaultItems: 'id, category, expiryDate, updatedAt',
+      notesEntries: 'id, type, *tags, pinned, updatedAt, archived, deletedAt',
+      shoppingLists: 'id, status, updatedAt, archived',
+      shoppingItems: 'id, listId, category, priority, checked, source, updatedAt, archived',
+      shoppingCatalogue: 'id, nameKey, category, timesBought, updatedAt',
+      shoppingTrips: 'id, listId, completedAt',
+      shoppingWishlist: 'id, category, updatedAt, archived',
+      wardrobeItems: 'id, category, status, season, location, *tags, updatedAt, archived',
+      wardrobeOutfits: 'id, occasion, season, updatedAt, archived',
+      wardrobeWearLogs: 'id, itemId, outfitId, date',
+      wardrobeWishlist: 'id, category, updatedAt, archived',
+      wardrobePhotos: 'id, ownerId, ownerType, updatedAt',
     });
   }
 }

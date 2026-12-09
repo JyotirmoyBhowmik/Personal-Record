@@ -29,7 +29,7 @@ const HOME_SECTION_LABELS: { key: keyof HomeSectionVisibility; label: string; de
   { key: 'pinned', label: 'Pinned modules row', desc: 'Starred modules with drag-to-reorder support.' },
   { key: 'recent', label: 'Recent records card', desc: 'Last 6 records opened or edited across all modules.' },
   { key: 'needsAttention', label: 'Needs attention card', desc: 'Unchecked items, low stock, laundry/repairs, and expiring warranties.' },
-  { key: 'showPlannedModules', label: 'Upcoming module slots', desc: 'Display scheduled modules (Notes Vault, Shopping, Kitchen, Wardrobe, etc.) in groups.' },
+  { key: 'showPlannedModules', label: 'Upcoming module slots', desc: 'Display scheduled modules (Kitchen, Home Inventory, Personal Things) in groups.' },
 ];
 
 export const SettingsPage: React.FC = () => {
@@ -161,12 +161,43 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleClearAllData = async () => {
-    await db.transaction('rw', [db.moduleStates, db.favorites, db.recents, db.vaultItems], async () => {
-      await db.moduleStates.clear();
-      await db.favorites.clear();
-      await db.recents.clear();
-      await db.vaultItems.clear();
-    });
+    await db.transaction(
+      'rw',
+      [
+        db.moduleStates,
+        db.favorites,
+        db.recents,
+        db.vaultItems,
+        db.notesEntries,
+        db.shoppingLists,
+        db.shoppingItems,
+        db.shoppingCatalogue,
+        db.shoppingTrips,
+        db.shoppingWishlist,
+        db.wardrobeItems,
+        db.wardrobeOutfits,
+        db.wardrobeWearLogs,
+        db.wardrobeWishlist,
+        db.wardrobePhotos,
+      ],
+      async () => {
+        await db.moduleStates.clear();
+        await db.favorites.clear();
+        await db.recents.clear();
+        await db.vaultItems.clear();
+        await db.notesEntries.clear();
+        await db.shoppingLists.clear();
+        await db.shoppingItems.clear();
+        await db.shoppingCatalogue.clear();
+        await db.shoppingTrips.clear();
+        await db.shoppingWishlist.clear();
+        await db.wardrobeItems.clear();
+        await db.wardrobeOutfits.clear();
+        await db.wardrobeWearLogs.clear();
+        await db.wardrobeWishlist.clear();
+        await db.wardrobePhotos.clear();
+      },
+    );
     setConfirmClear(false);
     toast.success('All local module data cleared.');
   };
@@ -382,6 +413,30 @@ export const SettingsPage: React.FC = () => {
                 Document Vault: {importPreview.vaultItems.filter((v) => v.status === 'added').length} added,{' '}
                 {importPreview.vaultItems.filter((v) => v.status === 'updated').length} updated,{' '}
                 {importPreview.vaultItems.filter((v) => v.status === 'skipped').length} unchanged.
+              </div>
+            )}
+
+            {importPreview.notesEntries.length > 0 && (
+              <div className="text-xs text-muted-foreground">
+                Notes Vault: {importPreview.notesEntries.filter((n) => n.status === 'added').length} added,{' '}
+                {importPreview.notesEntries.filter((n) => n.status === 'updated').length} updated,{' '}
+                {importPreview.notesEntries.filter((n) => n.status === 'skipped').length} unchanged.
+              </div>
+            )}
+
+            {importPreview.shoppingRecords.length > 0 && (
+              <div className="text-xs text-muted-foreground">
+                Shopping: {importPreview.shoppingRecords.filter((s) => s.status === 'added').length} added,{' '}
+                {importPreview.shoppingRecords.filter((s) => s.status === 'updated').length} updated,{' '}
+                {importPreview.shoppingRecords.filter((s) => s.status === 'skipped').length} unchanged.
+              </div>
+            )}
+
+            {importPreview.wardrobeRecords.length > 0 && (
+              <div className="text-xs text-muted-foreground">
+                Wardrobe: {importPreview.wardrobeRecords.filter((w) => w.status === 'added').length} added,{' '}
+                {importPreview.wardrobeRecords.filter((w) => w.status === 'updated').length} updated,{' '}
+                {importPreview.wardrobeRecords.filter((w) => w.status === 'skipped').length} unchanged.
               </div>
             )}
 

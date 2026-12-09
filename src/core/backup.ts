@@ -9,6 +9,29 @@ import {
 } from '../lib/db';
 import { decryptString, encryptString, type EncryptedEnvelope } from '../lib/crypto';
 import { MODULE_REGISTRY_BY_ID } from './moduleRegistry';
+import { storedNoteEntrySchema, type NoteEntry } from '../modules/notes-vault/types';
+import {
+  storedCatalogueItemSchema,
+  storedShoppingItemSchema,
+  storedShoppingListSchema,
+  storedShoppingTripSchema,
+  storedWishlistItemSchema,
+  type CatalogueItem,
+  type ShoppingItem,
+  type ShoppingList,
+  type ShoppingTrip,
+  type WishlistItem,
+} from '../modules/shopping/types';
+import {
+  storedOutfitSchema,
+  storedWardrobeItemSchema,
+  storedWardrobeWishlistSchema,
+  storedWearLogSchema,
+  type Outfit,
+  type WardrobeItem,
+  type WardrobeWishlistItem,
+  type WearLog,
+} from '../modules/wardrobe/types';
 
 export const BACKUP_SCHEMA_VERSION = 2;
 
@@ -22,6 +45,16 @@ export interface VersionedBackupPayload {
   favorites: FavoriteRecord[];
   recents: RecentVisitRecord[];
   vaultItems: VaultItemRecord[];
+  notesEntries?: NoteEntry[];
+  shoppingLists?: ShoppingList[];
+  shoppingItems?: ShoppingItem[];
+  shoppingCatalogue?: CatalogueItem[];
+  shoppingTrips?: ShoppingTrip[];
+  shoppingWishlist?: WishlistItem[];
+  wardrobeItems?: WardrobeItem[];
+  wardrobeOutfits?: Outfit[];
+  wardrobeWearLogs?: WearLog[];
+  wardrobeWishlist?: WardrobeWishlistItem[];
 }
 
 export type DiffStatus = 'added' | 'updated' | 'skipped';
@@ -39,6 +72,9 @@ export interface BackupImportPreview {
   encrypted: boolean;
   modules: BackupDiffItem[];
   vaultItems: BackupDiffItem[];
+  notesEntries: BackupDiffItem[];
+  shoppingRecords: BackupDiffItem[];
+  wardrobeRecords: BackupDiffItem[];
   settings: BackupDiffItem[];
   favorites: { added: number; skipped: number };
   recents: { added: number; updated: number; skipped: number };
@@ -108,6 +144,16 @@ const backupPayloadSchema = z.object({
   favorites: z.array(favoriteSchema).optional().default([]),
   recents: z.array(recentSchema).optional().default([]),
   vaultItems: z.array(vaultItemSchema).optional().default([]),
+  notesEntries: z.array(storedNoteEntrySchema).optional().default([]),
+  shoppingLists: z.array(storedShoppingListSchema).optional().default([]),
+  shoppingItems: z.array(storedShoppingItemSchema).optional().default([]),
+  shoppingCatalogue: z.array(storedCatalogueItemSchema).optional().default([]),
+  shoppingTrips: z.array(storedShoppingTripSchema).optional().default([]),
+  shoppingWishlist: z.array(storedWishlistItemSchema).optional().default([]),
+  wardrobeItems: z.array(storedWardrobeItemSchema).optional().default([]),
+  wardrobeOutfits: z.array(storedOutfitSchema).optional().default([]),
+  wardrobeWearLogs: z.array(storedWearLogSchema).optional().default([]),
+  wardrobeWishlist: z.array(storedWardrobeWishlistSchema).optional().default([]),
 });
 
 function stableStringify(value: unknown): string {
@@ -119,12 +165,38 @@ function stableStringify(value: unknown): string {
 }
 
 export async function exportVersionedBackup(passphrase?: string): Promise<string> {
-  const [moduleStates, settings, favorites, recents, vaultItems] = await Promise.all([
+  const [
+    moduleStates,
+    settings,
+    favorites,
+    recents,
+    vaultItems,
+    notesEntries,
+    shoppingLists,
+    shoppingItems,
+    shoppingCatalogue,
+    shoppingTrips,
+    shoppingWishlist,
+    wardrobeItems,
+    wardrobeOutfits,
+    wardrobeWearLogs,
+    wardrobeWishlist,
+  ] = await Promise.all([
     db.moduleStates.toArray(),
     db.settings.toArray(),
     db.favorites.toArray(),
     db.recents.toArray(),
     db.vaultItems.toArray(),
+    db.notesEntries.toArray(),
+    db.shoppingLists.toArray(),
+    db.shoppingItems.toArray(),
+    db.shoppingCatalogue.toArray(),
+    db.shoppingTrips.toArray(),
+    db.shoppingWishlist.toArray(),
+    db.wardrobeItems.toArray(),
+    db.wardrobeOutfits.toArray(),
+    db.wardrobeWearLogs.toArray(),
+    db.wardrobeWishlist.toArray(),
   ]);
 
   const payload: VersionedBackupPayload = {
@@ -137,6 +209,16 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     favorites,
     recents,
     vaultItems,
+    notesEntries,
+    shoppingLists,
+    shoppingItems,
+    shoppingCatalogue,
+    shoppingTrips,
+    shoppingWishlist,
+    wardrobeItems,
+    wardrobeOutfits,
+    wardrobeWearLogs,
+    wardrobeWishlist,
   };
 
   if (passphrase && passphrase.trim().length > 0) {
@@ -208,20 +290,55 @@ export async function previewBackupImport(
   }
   const payload = validated.data as VersionedBackupPayload;
 
-  const [existingModules, existingVault, existingSettings, existingFavs, existingRecents] =
-    await Promise.all([
-      db.moduleStates.toArray(),
-      db.vaultItems.toArray(),
-      db.settings.toArray(),
-      db.favorites.toArray(),
-      db.recents.toArray(),
-    ]);
+  const [
+    existingModules,
+    existingVault,
+    existingNotes,
+    existingSettings,
+    existingFavs,
+    existingRecents,
+    existingShopLists,
+    existingShopItems,
+    existingShopCat,
+    existingShopTrips,
+    existingShopWish,
+    existingWardrobeItems,
+    existingWardrobeOutfits,
+    existingWardrobeLogs,
+    existingWardrobeWish,
+  ] = await Promise.all([
+    db.moduleStates.toArray(),
+    db.vaultItems.toArray(),
+    db.notesEntries.toArray(),
+    db.settings.toArray(),
+    db.favorites.toArray(),
+    db.recents.toArray(),
+    db.shoppingLists.toArray(),
+    db.shoppingItems.toArray(),
+    db.shoppingCatalogue.toArray(),
+    db.shoppingTrips.toArray(),
+    db.shoppingWishlist.toArray(),
+    db.wardrobeItems.toArray(),
+    db.wardrobeOutfits.toArray(),
+    db.wardrobeWearLogs.toArray(),
+    db.wardrobeWishlist.toArray(),
+  ]);
 
   const modMap = new Map(existingModules.map((m) => [m.moduleId, m]));
   const vaultMap = new Map(existingVault.map((v) => [v.id, v]));
+  const noteMap = new Map(existingNotes.map((n) => [n.id, n]));
   const settingMap = new Map(existingSettings.map((s) => [s.key, s]));
   const favSet = new Set(existingFavs.map((f) => f.moduleId));
   const recentMap = new Map(existingRecents.map((r) => [r.moduleId, r]));
+  const shopListMap = new Map(existingShopLists.map((r) => [r.id, r]));
+  const shopItemMap = new Map(existingShopItems.map((r) => [r.id, r]));
+  const shopCatMap = new Map(existingShopCat.map((r) => [r.id, r]));
+  const shopTripMap = new Map(existingShopTrips.map((r) => [r.id, r]));
+  const shopWishMap = new Map(existingShopWish.map((r) => [r.id, r]));
+  const wardrobeItemMap = new Map(existingWardrobeItems.map((r) => [r.id, r]));
+  const wardrobeOutfitMap = new Map(existingWardrobeOutfits.map((r) => [r.id, r]));
+  const wardrobeLogMap = new Map(existingWardrobeLogs.map((r) => [r.id, r]));
+  const wardrobeWishMap = new Map(existingWardrobeWish.map((r) => [r.id, r]));
 
   const modules: BackupDiffItem[] = payload.moduleStates.map((incoming) => {
     const label = MODULE_REGISTRY_BY_ID[incoming.moduleId]?.title ?? incoming.moduleId;
@@ -254,6 +371,55 @@ export async function previewBackupImport(
     return { id: incoming.id, label: incoming.title, status: 'updated', detail: 'Modified vault document' };
   });
 
+  const notesEntries: BackupDiffItem[] = (payload.notesEntries ?? []).map((incoming) => {
+    const existing = noteMap.get(incoming.id);
+    if (!existing) {
+      return {
+        id: incoming.id,
+        label: incoming.title,
+        status: 'added',
+        detail: `${incoming.type}${incoming.sensitive ? ' · Encrypted' : ''}`,
+      };
+    }
+    if (stableStringify(existing) === stableStringify(incoming)) {
+      return { id: incoming.id, label: incoming.title, status: 'skipped', detail: 'Unchanged' };
+    }
+    return { id: incoming.id, label: incoming.title, status: 'updated', detail: 'Modified note' };
+  });
+
+  const diffGeneric = <T extends { id: string }>(
+    prefix: string,
+    detail: string,
+    incomingArr: T[] | undefined,
+    existingMap: Map<string, T>,
+    getLabel: (row: T) => string,
+  ): BackupDiffItem[] =>
+    (incomingArr ?? []).map((incoming) => {
+      const existing = existingMap.get(incoming.id);
+      if (!existing) {
+        return { id: `${prefix}:${incoming.id}`, label: getLabel(incoming), status: 'added', detail };
+      }
+      if (stableStringify(existing) === stableStringify(incoming)) {
+        return { id: `${prefix}:${incoming.id}`, label: getLabel(incoming), status: 'skipped', detail: 'Unchanged' };
+      }
+      return { id: `${prefix}:${incoming.id}`, label: getLabel(incoming), status: 'updated', detail: `Modified ${detail}` };
+    });
+
+  const shoppingRecords: BackupDiffItem[] = [
+    ...diffGeneric('list', 'Shopping List', payload.shoppingLists, shopListMap, (r) => r.name),
+    ...diffGeneric('item', 'Shopping Item', payload.shoppingItems, shopItemMap, (r) => r.name),
+    ...diffGeneric('cat', 'Catalogue Entry', payload.shoppingCatalogue, shopCatMap, (r) => r.name),
+    ...diffGeneric('trip', 'Shopping Trip', payload.shoppingTrips, shopTripMap, (r) => r.listName),
+    ...diffGeneric('wish', 'Wishlist Item', payload.shoppingWishlist, shopWishMap, (r) => r.name),
+  ];
+
+  const wardrobeRecords: BackupDiffItem[] = [
+    ...diffGeneric('w-item', 'Wardrobe Item', payload.wardrobeItems, wardrobeItemMap, (r) => r.name),
+    ...diffGeneric('w-outfit', 'Wardrobe Outfit', payload.wardrobeOutfits, wardrobeOutfitMap, (r) => r.name),
+    ...diffGeneric('w-log', 'Wear Log', payload.wardrobeWearLogs, wardrobeLogMap, (r) => r.date),
+    ...diffGeneric('w-wish', 'Wardrobe Wishlist', payload.wardrobeWishlist, wardrobeWishMap, (r) => r.name),
+  ];
+
   const settings: BackupDiffItem[] = payload.settings.map((incoming) => {
     const existing = settingMap.get(incoming.key);
     if (!existing) {
@@ -285,17 +451,26 @@ export async function previewBackupImport(
     added:
       countStatus(modules, 'added') +
       countStatus(vaultItems, 'added') +
+      countStatus(notesEntries, 'added') +
+      countStatus(shoppingRecords, 'added') +
+      countStatus(wardrobeRecords, 'added') +
       countStatus(settings, 'added') +
       favAdded +
       recAdded,
     updated:
       countStatus(modules, 'updated') +
       countStatus(vaultItems, 'updated') +
+      countStatus(notesEntries, 'updated') +
+      countStatus(shoppingRecords, 'updated') +
+      countStatus(wardrobeRecords, 'updated') +
       countStatus(settings, 'updated') +
       recUpdated,
     skipped:
       countStatus(modules, 'skipped') +
       countStatus(vaultItems, 'skipped') +
+      countStatus(notesEntries, 'skipped') +
+      countStatus(shoppingRecords, 'skipped') +
+      countStatus(wardrobeRecords, 'skipped') +
       countStatus(settings, 'skipped') +
       favSkipped +
       recSkipped,
@@ -307,6 +482,9 @@ export async function previewBackupImport(
     encrypted,
     modules,
     vaultItems,
+    notesEntries,
+    shoppingRecords,
+    wardrobeRecords,
     settings,
     favorites: { added: favAdded, skipped: favSkipped },
     recents: { added: recAdded, updated: recUpdated, skipped: recSkipped },
@@ -327,6 +505,9 @@ export async function applyBackupImport(
   const { payload } = preview;
   const modStatus = new Map(preview.modules.map((m) => [m.id, m.status]));
   const vaultStatus = new Map(preview.vaultItems.map((v) => [v.id, v.status]));
+  const noteStatus = new Map(preview.notesEntries.map((n) => [n.id, n.status]));
+  const shopStatus = new Map(preview.shoppingRecords.map((s) => [s.id, s.status]));
+  const wardrobeStatus = new Map(preview.wardrobeRecords.map((w) => [w.id, w.status]));
   const settingStatus = new Map(preview.settings.map((s) => [s.id, s.status]));
 
   const shouldWrite = (status: DiffStatus | undefined): boolean => {
@@ -341,7 +522,23 @@ export async function applyBackupImport(
 
   await db.transaction(
     'rw',
-    [db.moduleStates, db.settings, db.favorites, db.recents, db.vaultItems],
+    [
+      db.moduleStates,
+      db.settings,
+      db.favorites,
+      db.recents,
+      db.vaultItems,
+      db.notesEntries,
+      db.shoppingLists,
+      db.shoppingItems,
+      db.shoppingCatalogue,
+      db.shoppingTrips,
+      db.shoppingWishlist,
+      db.wardrobeItems,
+      db.wardrobeOutfits,
+      db.wardrobeWearLogs,
+      db.wardrobeWishlist,
+    ],
     async () => {
       for (const m of payload.moduleStates) {
         const st = modStatus.get(m.moduleId);
@@ -364,6 +561,62 @@ export async function applyBackupImport(
           skipped += 1;
         }
       }
+
+      for (const n of payload.notesEntries ?? []) {
+        const st = noteStatus.get(n.id);
+        if (shouldWrite(st)) {
+          await db.notesEntries.put(n);
+          if (st === 'added') added += 1;
+          else updated += 1;
+        } else {
+          skipped += 1;
+        }
+      }
+
+      const writeShopTable = async <T extends { id: string }>(
+        prefix: string,
+        rows: T[] | undefined,
+        putFn: (row: T) => Promise<unknown>,
+      ) => {
+        for (const row of rows ?? []) {
+          const st = shopStatus.get(`${prefix}:${row.id}`);
+          if (shouldWrite(st)) {
+            await putFn(row);
+            if (st === 'added') added += 1;
+            else updated += 1;
+          } else {
+            skipped += 1;
+          }
+        }
+      };
+
+      await writeShopTable('list', payload.shoppingLists, (r) => db.shoppingLists.put(r));
+      await writeShopTable('item', payload.shoppingItems, (r) => db.shoppingItems.put(r));
+      await writeShopTable('cat', payload.shoppingCatalogue, (r) => db.shoppingCatalogue.put(r));
+      await writeShopTable('trip', payload.shoppingTrips, (r) => db.shoppingTrips.put(r));
+      await writeShopTable('wish', payload.shoppingWishlist, (r) => db.shoppingWishlist.put(r));
+
+      const writeWardrobeTable = async <T extends { id: string }>(
+        prefix: string,
+        rows: T[] | undefined,
+        putFn: (row: T) => Promise<unknown>,
+      ) => {
+        for (const row of rows ?? []) {
+          const st = wardrobeStatus.get(`${prefix}:${row.id}`);
+          if (shouldWrite(st)) {
+            await putFn(row);
+            if (st === 'added') added += 1;
+            else updated += 1;
+          } else {
+            skipped += 1;
+          }
+        }
+      };
+
+      await writeWardrobeTable('w-item', payload.wardrobeItems, (r) => db.wardrobeItems.put(r));
+      await writeWardrobeTable('w-outfit', payload.wardrobeOutfits, (r) => db.wardrobeOutfits.put(r));
+      await writeWardrobeTable('w-log', payload.wardrobeWearLogs, (r) => db.wardrobeWearLogs.put(r));
+      await writeWardrobeTable('w-wish', payload.wardrobeWishlist, (r) => db.wardrobeWishlist.put(r));
 
       for (const s of payload.settings) {
         const st = settingStatus.get(s.key);

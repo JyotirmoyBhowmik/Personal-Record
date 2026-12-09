@@ -29,12 +29,14 @@ import {
   NotebookPen,
   ShoppingCart,
   ChefHat,
-  Shirt,
   Box,
   Home,
   type LucideIcon,
 } from 'lucide-react';
 import { db, getSetting, setSetting } from '../lib/db';
+import { HangerIcon } from '../modules/wardrobe/components/HangerIcon';
+import { computeCareReminders, isActiveWardrobeStatus } from '../modules/wardrobe/engine';
+import type { Outfit, WardrobeItem } from '../modules/wardrobe/types';
 
 export type TopSection = 'personal' | 'professional';
 
@@ -493,6 +495,247 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
   },
 
   // ---- DAILY (Existing modules fitting daily routines) ----
+  {
+    id: 'notes-vault',
+    section: 'personal',
+    category: 'Daily',
+    group: 'daily',
+    accentColor: 'blue',
+    title: 'Notes Vault',
+    shortDescription: 'Fast vault for words, masked numbers, checkable lists, snippets, and encrypted notes.',
+    route: '/personal/notes-vault',
+    icon: NotebookPen,
+    keywords: ['notes', 'vault', 'word', 'number', 'list', 'quote', 'snippet', 'markdown', 'encrypted', 'flashcard'],
+    searchableFields: ['title', 'body', 'tags', 'category', 'listItems', 'wordMeaning'],
+    offlineCapable: true,
+    quickAdd: {
+      label: 'Add Note',
+      route: '/personal/notes-vault?action=add',
+      featuredOnHome: true,
+    },
+    getSummary: async () => {
+      const rows = (await db.notesEntries.toArray()).filter((n) => !n.archived && !n.deletedAt);
+      if (!rows.length) return 'No notes yet';
+      const lockedCount = rows.filter((n) => n.sensitive).length;
+      return lockedCount > 0
+        ? `${plural(rows.length, 'note')} · ${lockedCount} locked`
+        : plural(rows.length, 'note');
+    },
+    extractRecords: (data) => {
+      const rows = asArray(data).filter((n) => !n.archived && !n.deletedAt);
+      return rows.map((n, idx) => {
+        const recordId = str(n.id) || `note-${idx}`;
+        const sensitive = Boolean(n.sensitive);
+        const tags = Array.isArray(n.tags) ? n.tags.map(str).filter(Boolean).join(' ') : '';
+        const listObj = asObj(n.listData);
+        const listItems = !sensitive && listObj
+          ? asArray(listObj.items).map((i) => str(i.text)).filter(Boolean).join(' ')
+          : '';
+        const wordObj = asObj(n.wordData);
+        const wordMeaning = !sensitive && wordObj
+          ? [str(wordObj.term), str(wordObj.meaning), str(wordObj.language)].filter(Boolean).join(' ')
+          : '';
+        const sentenceObj = asObj(n.sentenceData);
+        const bodyText = sensitive
+          ? ''
+          : [str(n.body), sentenceObj ? str(sentenceObj.text) : ''].filter(Boolean).join(' ');
+
+        return {
+          recordId,
+          moduleId: 'notes-vault',
+          title: str(n.title) || 'Untitled Note',
+          subtitle: `${str(n.type) || 'note'} · ${str(n.category) || 'General'}${sensitive ? ' · Encrypted' : ''}`,
+          fields: {
+            title: str(n.title),
+            category: str(n.category),
+            tags,
+            body: bodyText,
+            listItems,
+            wordMeaning,
+          },
+          route: recordUrl('/personal/notes-vault', recordId),
+          updatedAt: str(n.updatedAt) || str(n.createdAt) || undefined,
+        };
+      });
+    },
+    help: {
+      summary:
+        'Keep important words, masked numbers/IDs, checkable lists, quotes/addresses, and markdown notes in one searchable local vault with optional AES-256-GCM encryption.',
+      tips: [
+        'Use Quick Capture to auto-detect numbers ("Passport: Z1234"), lists ("- item"), words ("term: meaning"), or quotes.',
+        'Set a vault passphrase once to encrypt sensitive entries with PBKDF2-SHA256 (310,000 iterations) — auto-locks after 5 minutes idle.',
+        'Press "n" for a new note, "/" to search with type-ahead, or open Practice Words for Leitner flashcard review.',
+      ],
+    },
+  },
+  {
+    id: 'shopping',
+    section: 'personal',
+    category: 'Daily',
+    group: 'daily',
+    accentColor: 'emerald',
+    title: 'Shopping',
+    shortDescription: 'Multi-list shopping, aisle ordering, INR budgets, learned catalogue, wishlist & spend insights.',
+    route: '/personal/shopping',
+    icon: ShoppingCart,
+    keywords: ['shopping', 'list', 'buy', 'groceries', 'store', 'aisle', 'cart', 'budget', 'wishlist', 'catalogue'],
+    searchableFields: ['name', 'store', 'category', 'brandPreference', 'notes', 'tags'],
+    offlineCapable: true,
+    quickAdd: {
+      label: 'Add to Shopping List',
+      route: '/personal/shopping?action=add',
+      featuredOnHome: true,
+    },
+    getSummary: async () => {
+      const items = (await db.shoppingItems.toArray()).filter((i) => !i.archived);
+      const unchecked = items.filter((i) => !i.checked);
+      if (!unchecked.length) {
+        const listCount = (await db.shoppingLists.toArray()).filter((l) => !l.archived).length;
+        return listCount > 1 ? `${listCount} lists · All bought` : 'Quick list ready';
+      }
+      const urgent = unchecked.filter((i) => i.priority === 'urgent').length;
+      return urgent > 0 ? `${unchecked.length} to buy · ${urgent} urgent` : `${unchecked.length} to buy`;
+    },
+    extractRecords: (data) => {
+      // Support structured { lists, items, wishlist } snapshot from live Dexie tables
+      const obj = asObj(data);
+      if (obj && (Array.isArray(obj.items) || Array.isArray(obj.lists) || Array.isArray(obj.wishlist))) {
+        const lists = asArray(obj.lists).filter((l) => !l.archived);
+        const listNameById = new Map(lists.map((l) => [str(l.id), str(l.name)]));
+        const listStoreById = new Map(lists.map((l) => [str(l.id), str(l.store)]));
+        const records: SearchableRecord[] = [];
+
+        for (const l of lists) {
+          const id = str(l.id);
+          if (!id) continue;
+          records.push({
+            recordId: id,
+            moduleId: 'shopping',
+            title: str(l.name) || 'Shopping List',
+            subtitle: [str(l.store), str(l.status)].filter(Boolean).join(' · ') || 'Shopping list',
+            fields: {
+              name: str(l.name),
+              store: str(l.store),
+              notes: str(l.notes),
+            },
+            route: recordUrl('/personal/shopping', id),
+            updatedAt: str(l.updatedAt) || str(l.createdAt) || undefined,
+          });
+        }
+
+        for (const item of asArray(obj.items).filter((i) => !i.archived)) {
+          const id = str(item.id);
+          if (!id) continue;
+          const listName = listNameById.get(str(item.listId)) || 'Quick list';
+          const store = listStoreById.get(str(item.listId)) || '';
+          records.push({
+            recordId: id,
+            moduleId: 'shopping',
+            title: str(item.name) || 'Shopping Item',
+            subtitle: `${listName} · ${str(item.category)}${item.priority === 'urgent' && !item.checked ? ' · Urgent' : ''}`,
+            fields: {
+              name: str(item.name),
+              category: str(item.category),
+              store,
+              brandPreference: str(item.brandPreference),
+              notes: str(item.notes),
+            },
+            route: recordUrl('/personal/shopping', id),
+            updatedAt: str(item.updatedAt) || str(item.createdAt) || undefined,
+          });
+        }
+
+        for (const w of asArray(obj.wishlist).filter((x) => !x.archived)) {
+          const id = str(w.id);
+          if (!id) continue;
+          records.push({
+            recordId: id,
+            moduleId: 'shopping',
+            title: str(w.name) || 'Wishlist Item',
+            subtitle: `Wishlist · ${str(w.category)}`,
+            fields: {
+              name: str(w.name),
+              category: str(w.category),
+              brandPreference: str(w.brandPreference),
+              notes: str(w.notes),
+            },
+            route: recordUrl('/personal/shopping', id),
+            updatedAt: str(w.updatedAt) || str(w.createdAt) || undefined,
+          });
+        }
+
+        return records;
+      }
+
+      // Legacy array fallback
+      return buildGenericArrayExtractor(
+        'shopping',
+        '/personal/shopping',
+        ['name'],
+        ['store', 'category'],
+        ['name', 'store', 'category', 'tags'],
+      )(data);
+    },
+    getAttentionItems: (data) => {
+      const obj = asObj(data);
+      const rawItems = obj && Array.isArray(obj.items) ? asArray(obj.items) : asArray(data);
+      const lists = obj && Array.isArray(obj.lists) ? asArray(obj.lists) : [];
+      const listById = new Map(lists.map((l) => [str(l.id), l]));
+
+      // Surface unchecked URGENT items first with high severity
+      const urgentUnchecked = rawItems.filter(
+        (i) => !i.archived && !i.checked && str(i.priority).toLowerCase() === 'urgent',
+      );
+
+      if (urgentUnchecked.length > 0) {
+        return urgentUnchecked.slice(0, 6).map((i, idx) => {
+          const id = str(i.id) || `shop-urgent-${idx}`;
+          const list = listById.get(str(i.listId));
+          const listName = list ? str(list.name) : str(i.store) || 'Shopping';
+          const qty = num(i.quantity);
+          const unit = str(i.unit) === 'custom' ? str(i.customUnit) || 'unit' : str(i.unit);
+          const qtyDetail = qty > 0 && unit ? `${qty} ${unit} · ` : '';
+          return {
+            id: `shopping-urgent-${id}`,
+            moduleId: 'shopping',
+            moduleTitle: 'Shopping',
+            title: str(i.name) || 'Urgent shopping item',
+            detail: `Urgent · ${qtyDetail}${listName}`,
+            severity: 'high' as const,
+            route: recordUrl('/personal/shopping', id),
+          };
+        });
+      }
+
+      // Legacy fallback: if data came from a plain array without priorities, surface unchecked items
+      if (!obj && rawItems.length > 0) {
+        const unchecked = rawItems.filter((i) => !i.archived && !i.checked);
+        return unchecked.slice(0, 5).map((i, idx) => {
+          const id = str(i.id) || `shop-${idx}`;
+          return {
+            id: `shopping-${id}`,
+            moduleId: 'shopping',
+            moduleTitle: 'Shopping',
+            title: str(i.name) || 'Shopping item',
+            detail: str(i.store) ? `Unchecked · ${str(i.store)}` : 'Unchecked on shopping list',
+            severity: 'info' as const,
+            route: recordUrl('/personal/shopping', id),
+          };
+        });
+      }
+
+      return [];
+    },
+    help: {
+      summary:
+        'Manage multiple shopping lists with an always-ready Quick list, custom store aisle order, INR budgets, auto-learned price Catalogue, Wishlist, and monthly spend charts.',
+      tips: [
+        'Swipe right or left on any item on mobile to move it in or out of the collapsed "In cart" section.',
+        'Complete a trip to save actual prices, automatically update your Catalogue, and track per-item price changes over time.',
+        'Use Templates (Weekly groceries, Monthly essentials, Festival shopping) or Repeat Last Completed to build lists in one tap.',
+      ],
+    },
+  },
   {
     id: 'subscriptions',
     section: 'personal',
@@ -1499,6 +1742,155 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
       ],
     },
   },
+  {
+    id: 'wardrobe',
+    section: 'personal',
+    category: 'Home & Family',
+    group: 'home-and-things',
+    accentColor: 'violet',
+    title: 'Wardrobe',
+    shortDescription:
+      'Photo-first clothing catalog, wear logs, laundry queue, outfit builder, packing helper, and cost-per-wear insights.',
+    route: '/personal/wardrobe',
+    icon: HangerIcon,
+    keywords: [
+      'wardrobe',
+      'clothes',
+      'laundry',
+      'repair',
+      'outfits',
+      'packing',
+      'tailor',
+      'shoes',
+      'kurta',
+      'shirt',
+      'declutter',
+    ],
+    searchableFields: ['name', 'brand', 'tags', 'color', 'location', 'category', 'notes'],
+    offlineCapable: true,
+    quickAdd: {
+      label: 'Add Wardrobe Item',
+      route: '/personal/wardrobe?action=add',
+      featuredOnHome: true,
+    },
+    getSummary: async () => {
+      const items = (await db.wardrobeItems.toArray()).filter(
+        (i) => !i.archived && isActiveWardrobeStatus(i.status),
+      );
+      if (!items.length) return '0 items';
+      const laundry = items.filter((i) => i.status === 'In laundry').length;
+      const repair = items.filter((i) => i.status === 'Needs repair').length;
+      const parts = [plural(items.length, 'piece')];
+      if (laundry > 0) parts.push(`${laundry} laundry`);
+      if (repair > 0) parts.push(`${repair} repair`);
+      return parts.join(' · ');
+    },
+    extractRecords: (data) => {
+      const results: SearchableRecord[] = [];
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        const snap = data as { items?: WardrobeItem[]; outfits?: Outfit[] };
+        for (const item of snap.items ?? []) {
+          if (item.archived) continue;
+          const subtitleParts = [item.category, item.colorName, item.brand, item.location].filter(Boolean);
+          results.push({
+            moduleId: 'wardrobe',
+            recordId: item.id,
+            title: item.name,
+            subtitle: subtitleParts.join(' · '),
+            route: recordUrl('/personal/wardrobe', item.id),
+            updatedAt: item.updatedAt,
+            fields: {
+              name: item.name,
+              brand: item.brand ?? '',
+              tags: (item.tags ?? []).join(' '),
+              color: item.colorName ?? '',
+              location: item.location ?? '',
+              category: item.category ?? '',
+              notes: [item.notes, item.fitNote, item.material, item.status].filter(Boolean).join(' '),
+            },
+          });
+        }
+        for (const outfit of snap.outfits ?? []) {
+          if (outfit.archived) continue;
+          results.push({
+            moduleId: 'wardrobe',
+            recordId: `outfit-${outfit.id}`,
+            title: `${outfit.name} (Outfit)`,
+            subtitle: `${outfit.occasion} · ${outfit.season} · ${outfit.items.length} pieces`,
+            route: '/personal/wardrobe?tab=outfits',
+            updatedAt: outfit.updatedAt,
+            fields: {
+              name: outfit.name,
+              tags: (outfit.tags ?? []).join(' '),
+              category: outfit.occasion,
+              notes: outfit.notes ?? '',
+            },
+          });
+        }
+        return results;
+      }
+
+      // Legacy fallback for moduleStates['wardrobe'] array
+      return buildGenericArrayExtractor(
+        'wardrobe',
+        '/personal/wardrobe',
+        ['name'],
+        ['category', 'status'],
+        ['name', 'brand', 'tags', 'color', 'location', 'category', 'notes'],
+      )(data);
+    },
+    getAttentionItems: (data) => {
+      // Structured WardrobeItem[] from db.wardrobeItems
+      if (
+        Array.isArray(data) &&
+        data.length > 0 &&
+        typeof data[0] === 'object' &&
+        data[0] !== null &&
+        'careInstructions' in data[0]
+      ) {
+        const reminders = computeCareReminders(data as WardrobeItem[]);
+        return reminders.map((r) => ({
+          id: `wardrobe-${r.id}`,
+          moduleId: 'wardrobe',
+          moduleTitle: 'Wardrobe',
+          title: r.title,
+          detail: r.detail,
+          severity: r.severity,
+          route: r.itemId
+            ? recordUrl('/personal/wardrobe', r.itemId)
+            : '/personal/wardrobe?tab=wishlist',
+        }));
+      }
+
+      // Legacy moduleStates['wardrobe'] fallback
+      const items = asArray(data).filter(
+        (i) => !i.archived && ['laundry', 'repair', 'in laundry', 'needs repair'].includes(str(i.status).toLowerCase()),
+      );
+      return items.map((i, idx) => {
+        const id = str(i.id) || `wardrobe-${idx}`;
+        const status = str(i.status).toLowerCase();
+        const isRepair = status.includes('repair');
+        return {
+          id: `wardrobe-${id}`,
+          moduleId: 'wardrobe',
+          moduleTitle: 'Wardrobe',
+          title: str(i.name) || 'Wardrobe item',
+          detail: isRepair ? 'Marked for repair' : 'Marked for laundry',
+          severity: isRepair ? 'medium' : 'info',
+          route: recordUrl('/personal/wardrobe', id),
+        };
+      });
+    },
+    help: {
+      summary:
+        'Catalog your clothes with compressed local photos, log wears, manage laundry and repairs, build outfits, generate rule-based packing lists, and track cost per wear in INR.',
+      tips: [
+        'Use Quick Add to snap or pick a photo and save with just name, category, and colour.',
+        'Tap "Wore today" on any piece or outfit to automatically update cost-per-wear and declutter insights.',
+        'Export a .zip archive from Backup / ZIP whenever you want an offline copy that includes full photos.',
+      ],
+    },
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -1508,98 +1900,6 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
 // ---------------------------------------------------------------------------
 
 export const PLANNED_MODULES: ModuleRegistryEntry[] = [
-  {
-    id: 'notes-vault',
-    section: 'personal',
-    category: 'Daily',
-    group: 'daily',
-    accentColor: 'blue',
-    title: 'Notes Vault',
-    shortDescription: 'Quick markdown notes, tagged checklists, pinned thoughts, and optional encryption.',
-    route: '/personal/notes-vault',
-    icon: NotebookPen,
-    keywords: ['notes', 'vault', 'journal', 'memo', 'markdown', 'checklist', 'ideas'],
-    searchableFields: ['title', 'body', 'tags'],
-    sensitive: true,
-    offlineCapable: true,
-    planned: true,
-    relatedLiveRoute: '/personal/document-vault',
-    relatedLiveTitle: 'Document Vault',
-    quickAdd: {
-      label: 'Add Note',
-      route: '/personal/notes-vault?action=add',
-      featuredOnHome: true,
-    },
-    getSummary: async () => {
-      const items = asArray(await readState('notes-vault')).filter((i) => !i.archived);
-      return items.length ? plural(items.length, 'note') : 'Up next · 0 notes';
-    },
-    extractRecords: buildGenericArrayExtractor(
-      'notes-vault',
-      '/personal/notes-vault',
-      ['title'],
-      ['tags'],
-      ['title', 'body', 'tags'],
-    ),
-    help: {
-      summary: 'Personal markdown notes and tagged knowledge snippets stored locally in IndexedDB.',
-      tips: ['Scheduled next in the Personal-Record module rollout.'],
-    },
-  },
-  {
-    id: 'shopping',
-    section: 'personal',
-    category: 'Daily',
-    group: 'daily',
-    accentColor: 'emerald',
-    title: 'Shopping',
-    shortDescription: 'Fast everyday shopping list grouped by store and aisle with quick check-off.',
-    route: '/personal/shopping',
-    icon: ShoppingCart,
-    keywords: ['shopping', 'list', 'buy', 'groceries', 'store', 'errands', 'cart'],
-    searchableFields: ['name', 'store', 'category', 'tags'],
-    offlineCapable: true,
-    planned: true,
-    relatedLiveRoute: '/personal/meal-planner',
-    relatedLiveTitle: 'Meal Planner & Grocery List',
-    quickAdd: {
-      label: 'Add to Shopping List',
-      route: '/personal/shopping?action=add',
-      featuredOnHome: true,
-    },
-    getSummary: async () => {
-      const items = asArray(await readState('shopping')).filter((i) => !i.archived);
-      if (!items.length) return 'Up next · 0 items';
-      const unchecked = items.filter((i) => !i.checked).length;
-      return `${unchecked} to buy`;
-    },
-    extractRecords: buildGenericArrayExtractor(
-      'shopping',
-      '/personal/shopping',
-      ['name'],
-      ['store', 'category'],
-      ['name', 'store', 'category', 'tags'],
-    ),
-    getAttentionItems: (data) => {
-      const items = asArray(data).filter((i) => !i.archived && !i.checked);
-      return items.slice(0, 5).map((i, idx) => {
-        const id = str(i.id) || `shop-${idx}`;
-        return {
-          id: `shopping-${id}`,
-          moduleId: 'shopping',
-          moduleTitle: 'Shopping',
-          title: str(i.name) || 'Shopping item',
-          detail: str(i.store) ? `Unchecked · ${str(i.store)}` : 'Unchecked on shopping list',
-          severity: 'info',
-          route: recordUrl('/personal/shopping', id),
-        };
-      });
-    },
-    help: {
-      summary: 'Offline-first shopping checklist with aisle grouping and quick restock capture.',
-      tips: ['Until this module launches, you can also manage groceries in Meal Planner & Grocery List.'],
-    },
-  },
   {
     id: 'kitchen',
     section: 'personal',
@@ -1712,61 +2012,6 @@ export const PLANNED_MODULES: ModuleRegistryEntry[] = [
     },
   },
   {
-    id: 'wardrobe',
-    section: 'personal',
-    category: 'Home & Family',
-    group: 'home-and-things',
-    accentColor: 'violet',
-    title: 'Wardrobe',
-    shortDescription: 'Clothing catalog, seasonal rotation, laundry queue, and tailor/repair tracking.',
-    route: '/personal/wardrobe',
-    icon: Shirt,
-    keywords: ['wardrobe', 'clothes', 'laundry', 'repair', 'outfits', 'tailor', 'shoes'],
-    searchableFields: ['name', 'category', 'color', 'status', 'tags'],
-    offlineCapable: true,
-    planned: true,
-    quickAdd: {
-      label: 'Add Wardrobe Item',
-      route: '/personal/wardrobe?action=add',
-      featuredOnHome: true,
-    },
-    getSummary: async () => {
-      const items = asArray(await readState('wardrobe')).filter((i) => !i.archived);
-      if (!items.length) return 'Up next · 0 items';
-      const care = items.filter((i) => ['laundry', 'repair'].includes(str(i.status).toLowerCase())).length;
-      return care > 0 ? `${plural(items.length, 'piece')} · ${care} care` : plural(items.length, 'piece');
-    },
-    extractRecords: buildGenericArrayExtractor(
-      'wardrobe',
-      '/personal/wardrobe',
-      ['name'],
-      ['category', 'status'],
-      ['name', 'category', 'color', 'status', 'tags'],
-    ),
-    getAttentionItems: (data) => {
-      const items = asArray(data).filter(
-        (i) => !i.archived && ['laundry', 'repair'].includes(str(i.status).toLowerCase()),
-      );
-      return items.map((i, idx) => {
-        const id = str(i.id) || `wardrobe-${idx}`;
-        const status = str(i.status).toLowerCase();
-        return {
-          id: `wardrobe-${id}`,
-          moduleId: 'wardrobe',
-          moduleTitle: 'Wardrobe',
-          title: str(i.name) || 'Wardrobe item',
-          detail: status === 'repair' ? 'Marked for repair' : 'Marked for laundry',
-          severity: status === 'repair' ? 'medium' : 'info',
-          route: recordUrl('/personal/wardrobe', id),
-        };
-      });
-    },
-    help: {
-      summary: 'Organize clothing, track laundry/dry-cleaning cycles, and flag tailoring repairs.',
-      tips: ['Scheduled next in the Personal-Record module rollout.'],
-    },
-  },
-  {
     id: 'personal-things',
     section: 'personal',
     category: 'Home & Family',
@@ -1862,16 +2107,30 @@ export async function getAllModuleSummaries(
 }
 
 export async function getNeedsAttentionItems(): Promise<AttentionItem[]> {
-  const [states, vaultItems] = await Promise.all([
+  const [states, vaultItems, shoppingItems, shoppingLists, wardrobeItems] = await Promise.all([
     db.moduleStates.toArray(),
     db.vaultItems.toArray(),
+    db.shoppingItems.toArray(),
+    db.shoppingLists.toArray(),
+    db.wardrobeItems.toArray(),
   ]);
   const stateMap = new Map(states.map((s) => [s.moduleId, s.data]));
   const items: AttentionItem[] = [];
 
   for (const mod of MODULE_REGISTRY) {
     if (!mod.getAttentionItems) continue;
-    const rawData = mod.id === 'document-vault' ? vaultItems : stateMap.get(mod.id);
+    const rawData =
+      mod.id === 'document-vault'
+        ? vaultItems
+        : mod.id === 'shopping'
+          ? shoppingItems.length > 0
+            ? { items: shoppingItems, lists: shoppingLists }
+            : stateMap.get('shopping')
+          : mod.id === 'wardrobe'
+            ? wardrobeItems.length > 0
+              ? wardrobeItems
+              : stateMap.get('wardrobe')
+            : stateMap.get(mod.id);
     if (rawData === undefined) continue;
     try {
       items.push(...mod.getAttentionItems(rawData));
@@ -1903,10 +2162,64 @@ export async function getRecentRecords(limit = 6): Promise<RecentRecordEntry[]> 
 
   if (results.length < limit) {
     // Supplement with latest updated records across Dexie tables so the row is useful right away
-    const [states, vaultItems] = await Promise.all([
+    const [states, vaultItems, notesEntries, shoppingItems, wardrobeItems] = await Promise.all([
       db.moduleStates.orderBy('updatedAt').reverse().toArray(),
       db.vaultItems.orderBy('updatedAt').reverse().toArray(),
+      db.notesEntries.orderBy('updatedAt').reverse().toArray(),
+      db.shoppingItems.orderBy('updatedAt').reverse().toArray(),
+      db.wardrobeItems.orderBy('updatedAt').reverse().toArray(),
     ]);
+
+    for (const w of wardrobeItems) {
+      if (results.length >= limit) break;
+      if (w.archived) continue;
+      const key = `wardrobe:${w.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        moduleId: 'wardrobe',
+        recordId: w.id,
+        title: w.name,
+        subtitle: [w.category, w.colorName, w.status].filter(Boolean).join(' · '),
+        route: recordUrl('/personal/wardrobe', w.id),
+        touchedAt: w.updatedAt || w.createdAt,
+      });
+    }
+
+    for (const s of shoppingItems) {
+      if (results.length >= limit) break;
+      if (s.archived) continue;
+      const key = `shopping:${s.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        moduleId: 'shopping',
+        recordId: s.id,
+        title: s.name,
+        subtitle: `${s.quantity} ${s.unit} · ${s.category}`,
+        route: recordUrl('/personal/shopping', s.id),
+        touchedAt: s.updatedAt || s.createdAt,
+      });
+    }
+
+    for (const n of notesEntries) {
+      if (results.length >= limit) break;
+      if (n.archived || n.deletedAt) continue;
+      const key = `notes-vault:${n.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        moduleId: 'notes-vault',
+        recordId: n.id,
+        title: n.title,
+        subtitle: `${n.type} · ${n.category}`,
+        route: recordUrl('/personal/notes-vault', n.id),
+        touchedAt: n.updatedAt || n.createdAt,
+      });
+    }
 
     for (const v of vaultItems) {
       if (results.length >= limit) break;

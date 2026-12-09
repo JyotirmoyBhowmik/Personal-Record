@@ -13,6 +13,7 @@ import {
   getRecentRecords,
   recordRecentRecord,
 } from '../src/core/moduleRegistry';
+import { QUICK_LIST_ID } from '../src/modules/shopping/types';
 
 async function resetDb() {
   await db.moduleStates.clear();
@@ -20,6 +21,17 @@ async function resetDb() {
   await db.favorites.clear();
   await db.recents.clear();
   await db.vaultItems.clear();
+  await db.notesEntries.clear();
+  await db.shoppingLists.clear();
+  await db.shoppingItems.clear();
+  await db.shoppingCatalogue.clear();
+  await db.shoppingTrips.clear();
+  await db.shoppingWishlist.clear();
+  await db.wardrobeItems.clear();
+  await db.wardrobeOutfits.clear();
+  await db.wardrobeWearLogs.clear();
+  await db.wardrobeWishlist.clear();
+  await db.wardrobePhotos.clear();
 }
 
 describe('Module Registry & Live Summaries', () => {
@@ -27,9 +39,9 @@ describe('Module Registry & Live Summaries', () => {
     await resetDb();
   });
 
-  it('registers all 27 existing modules first plus 6 planned slots with unique IDs and routes', () => {
-    expect(EXISTING_MODULES).toHaveLength(27);
-    expect(PLANNED_MODULES).toHaveLength(6);
+  it('registers all 30 active modules first plus 3 planned slots with unique IDs and routes', () => {
+    expect(EXISTING_MODULES).toHaveLength(30);
+    expect(PLANNED_MODULES).toHaveLength(3);
     expect(MODULE_REGISTRY).toHaveLength(33);
 
     const ids = new Set(MODULE_REGISTRY.map((m) => m.id));
@@ -54,6 +66,7 @@ describe('Module Registry & Live Summaries', () => {
 
     const activeOnlyDaily = getModulesByGroup('daily', { includePlanned: false });
     expect(activeOnlyDaily.every((m) => !m.planned)).toBe(true);
+    expect(activeOnlyDaily.map((m) => m.id)).toContain('shopping');
   });
 
   it('exposes the 5 featured Quick Add actions in expected order', () => {
@@ -66,7 +79,7 @@ describe('Module Registry & Live Summaries', () => {
     ]);
   });
 
-  it('computes live async summaries from IndexedDB records', async () => {
+  it('computes live async summaries from IndexedDB records including Shopping', async () => {
     await saveModuleData('subscriptions', [
       { id: 's1', name: 'Netflix', amount: 649, cycle: 'Monthly', paymentMethod: 'UPI AutoPay', nextBillingDate: '2026-12-20' },
       { id: 's2', name: 'Spotify', amount: 119, cycle: 'Monthly', paymentMethod: 'UPI AutoPay', nextBillingDate: '2026-12-25' },
@@ -75,27 +88,189 @@ describe('Module Registry & Live Summaries', () => {
       { id: 'h1', name: 'Daikin Split AC', category: 'HVAC', vendorName: 'CoolCare', warrantyUntil: '2027-01-10', lastServiced: '2026-09-01', intervalMonths: 6 },
     ]);
 
+    await db.notesEntries.put({
+      id: 'n1',
+      type: 'word',
+      title: 'Serendipity',
+      body: 'Happy accident',
+      tags: ['english'],
+      category: 'Learning',
+      colorLabel: 'none',
+      pinned: true,
+      sensitive: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      archived: false,
+      deletedAt: null,
+    });
+
+    await db.shoppingLists.put({
+      id: QUICK_LIST_ID,
+      name: 'Quick list',
+      color: 'emerald',
+      status: 'active',
+      isQuickList: true,
+      tags: [],
+      archived: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await db.shoppingItems.bulkPut([
+      {
+        id: 'si-1',
+        listId: QUICK_LIST_ID,
+        name: 'Toned Milk',
+        quantity: 2,
+        unit: 'L',
+        category: 'Dairy',
+        priority: 'urgent',
+        checked: false,
+        boughtAt: null,
+        source: 'manual',
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'si-2',
+        listId: QUICK_LIST_ID,
+        name: 'Brown Bread',
+        quantity: 1,
+        unit: 'pack',
+        category: 'Grocery',
+        priority: 'normal',
+        checked: false,
+        boughtAt: null,
+        source: 'manual',
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+
+    await db.wardrobeItems.bulkPut([
+      {
+        id: 'wi-1',
+        name: 'Oxford Blue Shirt',
+        category: 'Shirt',
+        colorName: 'Navy',
+        colorHex: '#1E3A5F',
+        season: 'All',
+        occasions: ['Office'],
+        careInstructions: { wash: 'Machine wash cold', dryClean: false, ironTemp: 'Medium', notes: '' },
+        status: 'In use',
+        wearCount: 5,
+        lastWornAt: '2026-12-01T00:00:00.000Z',
+        lastDryCleanedAt: null,
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'wi-2',
+        name: 'White Linen Kurta',
+        category: 'Kurta',
+        colorName: 'White',
+        colorHex: '#F8FAFC',
+        season: 'Summer',
+        occasions: ['Festive'],
+        careInstructions: { wash: 'Hand wash', dryClean: false, ironTemp: 'Medium', notes: '' },
+        status: 'In laundry',
+        wearCount: 2,
+        lastWornAt: '2026-12-05T00:00:00.000Z',
+        lastDryCleanedAt: null,
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-05T00:00:00.000Z',
+      },
+    ]);
+
     const summaries = await getAllModuleSummaries();
     expect(summaries['subscriptions']).toBe('2 active bills');
     expect(summaries['home-maintenance']).toBe('1 appliance');
     expect(summaries['document-vault']).toBe('Vault empty');
+    expect(summaries['notes-vault']).toBe('1 note');
+    expect(summaries['shopping']).toBe('2 to buy · 1 urgent');
+    expect(summaries['wardrobe']).toBe('2 pieces · 1 laundry');
   });
 
-  it('surfaces Needs Attention items for expiring warranties, unchecked shopping, low kitchen stock, and wardrobe care', async () => {
+  it('surfaces Needs Attention items for expiring warranties, urgent unchecked shopping items, low kitchen stock, and wardrobe care', async () => {
     const in20Days = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
     await saveModuleData('home-maintenance', [
       { id: 'ac-1', name: 'Bedroom AC', category: 'HVAC', warrantyUntil: in20Days, lastServiced: '2026-12-01', intervalMonths: 12 },
     ]);
-    await saveModuleData('shopping', [
-      { id: 'sh-1', name: 'Olive Oil', store: 'Blinkit', checked: false, archived: false },
+    await db.shoppingLists.put({
+      id: QUICK_LIST_ID,
+      name: 'Quick list',
+      color: 'emerald',
+      status: 'active',
+      isQuickList: true,
+      tags: [],
+      archived: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await db.shoppingItems.bulkPut([
+      {
+        id: 'sh-urgent',
+        listId: QUICK_LIST_ID,
+        name: 'Baby Paracetamol',
+        quantity: 1,
+        unit: 'pack',
+        category: 'Medicine',
+        priority: 'urgent',
+        checked: false,
+        boughtAt: null,
+        source: 'manual',
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'sh-normal',
+        listId: QUICK_LIST_ID,
+        name: 'Biscuits',
+        quantity: 2,
+        unit: 'pack',
+        category: 'Grocery',
+        priority: 'normal',
+        checked: false,
+        boughtAt: null,
+        source: 'manual',
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
     ]);
     await saveModuleData('kitchen', [
       { id: 'ki-1', name: 'Basmati Rice', quantity: 1, minQuantity: 2, archived: false },
     ]);
-    await saveModuleData('wardrobe', [
-      { id: 'wa-1', name: 'Navy Blazer', status: 'repair', archived: false },
-    ]);
+    await db.wardrobeItems.put({
+      id: 'wa-1',
+      name: 'Navy Blazer',
+      category: 'Formal',
+      colorName: 'Navy',
+      colorHex: '#1E3A5F',
+      season: 'All',
+      occasions: ['Office'],
+      careInstructions: { wash: 'Dry clean only', dryClean: true, ironTemp: 'Low', notes: '' },
+      status: 'Needs repair',
+      statusNote: 'Button loose',
+      wearCount: 2,
+      lastWornAt: '2026-12-01T00:00:00.000Z',
+      lastDryCleanedAt: null,
+      tags: [],
+      archived: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
 
     const alerts = await getNeedsAttentionItems();
     const ids = alerts.map((a) => a.moduleId);
@@ -104,6 +279,11 @@ describe('Module Registry & Live Summaries', () => {
     expect(ids).toContain('kitchen');
     expect(ids).toContain('wardrobe');
     expect(alerts.every((a) => a.route.includes('?record='))).toBe(true);
+
+    const shoppingAlerts = alerts.filter((a) => a.moduleId === 'shopping');
+    expect(shoppingAlerts).toHaveLength(1);
+    expect(shoppingAlerts[0].title).toBe('Baby Paracetamol');
+    expect(shoppingAlerts[0].severity).toBe('high');
   });
 
   it('tracks and returns up to 6 recent records across modules', async () => {

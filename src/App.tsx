@@ -22,6 +22,9 @@ const DocumentVaultModule = lazy(() => import('./modules/personal/DocumentVaultM
 const MealPlannerModule = lazy(() => import('./modules/personal/MealPlannerModule').then((m) => ({ default: m.MealPlannerModule })));
 const LanguageCompanionModule = lazy(() => import('./modules/personal/LanguageCompanionModule').then((m) => ({ default: m.LanguageCompanionModule })));
 const InboxTriageModule = lazy(() => import('./modules/personal/InboxTriageModule').then((m) => ({ default: m.InboxTriageModule })));
+const NotesVaultModule = lazy(() => import('./modules/notes-vault').then((m) => ({ default: m.NotesVaultModule })));
+const ShoppingModule = lazy(() => import('./modules/shopping').then((m) => ({ default: m.ShoppingModule })));
+const WardrobeModule = lazy(() => import('./modules/wardrobe').then((m) => ({ default: m.WardrobeModule })));
 
 const FirewallReviewerModule = lazy(() => import('./modules/professional/FirewallReviewerModule').then((m) => ({ default: m.FirewallReviewerModule })));
 const CertDomainTrackerModule = lazy(() => import('./modules/professional/CertDomainTrackerModule').then((m) => ({ default: m.CertDomainTrackerModule })));
@@ -101,6 +104,9 @@ export default function App() {
               <Route path="/personal/meal-planner" element={<MealPlannerModule />} />
               <Route path="/personal/language-companion" element={<LanguageCompanionModule />} />
               <Route path="/personal/inbox-triage" element={<InboxTriageModule />} />
+              <Route path="/personal/notes-vault" element={<NotesVaultModule />} />
+              <Route path="/personal/shopping" element={<ShoppingModule />} />
+              <Route path="/personal/wardrobe" element={<WardrobeModule />} />
 
               {/* Existing Section B: Professional (all 15 routes preserved) */}
               <Route path="/professional/firewall-reviewer" element={<FirewallReviewerModule />} />

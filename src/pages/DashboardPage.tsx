@@ -33,6 +33,9 @@ import { db } from '../lib/db';
 import { useApp } from '../context/AppContext';
 import { Card, StatusText } from '../components/ui/primitives';
 import { cn } from '../lib/utils';
+import { QuickAddNoteSheet } from '../modules/notes-vault/components/QuickAddNoteSheet';
+import { QuickAddShoppingSheet } from '../modules/shopping/components/QuickAddShoppingSheet';
+import { QuickAddWardrobeSheet } from '../modules/wardrobe/components/QuickAddWardrobeSheet';
 
 function getGreetingAndDate(): { greeting: string; dateLabel: string } {
   const now = new Date();
@@ -66,6 +69,9 @@ interface ModuleLauncherCardProps {
   summariesLoading: boolean;
   isPinned: boolean;
   onTogglePin: (moduleId: string, title: string) => void;
+  onQuickAddNote: () => void;
+  onQuickAddShopping: () => void;
+  onQuickAddWardrobe: () => void;
 }
 
 const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
@@ -74,6 +80,9 @@ const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
   summariesLoading,
   isPinned,
   onTogglePin,
+  onQuickAddNote,
+  onQuickAddShopping,
+  onQuickAddWardrobe,
 }) => {
   const navigate = useNavigate();
   const Icon = mod.icon;
@@ -156,7 +165,17 @@ const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
           {mod.quickAdd && (
             <button
               type="button"
-              onClick={() => navigate(mod.quickAdd!.route)}
+              onClick={() => {
+                if (mod.id === 'notes-vault') {
+                  onQuickAddNote();
+                } else if (mod.id === 'shopping') {
+                  onQuickAddShopping();
+                } else if (mod.id === 'wardrobe') {
+                  onQuickAddWardrobe();
+                } else {
+                  navigate(mod.quickAdd!.route);
+                }
+              }}
               aria-label={mod.quickAdd.label}
               title={mod.quickAdd.label}
               className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-primary/10 hover:text-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -209,14 +228,23 @@ export const DashboardPage: React.FC = () => {
 
   // Re-run async summaries, attention items, and recent records whenever IndexedDB changes
   const dbVersionTick = useLiveQuery(async () => {
-    const [sCount, vCount, fCount, rCount] = await Promise.all([
-      db.moduleStates.count(),
-      db.vaultItems.count(),
-      db.favorites.count(),
-      db.settings.count(),
-    ]);
-    return `${sCount}:${vCount}:${fCount}:${rCount}`;
+    const [sCount, vCount, fCount, rCount, nCount, shopListCount, shopItemCount, wardrobeCount] =
+      await Promise.all([
+        db.moduleStates.count(),
+        db.vaultItems.count(),
+        db.favorites.count(),
+        db.settings.count(),
+        db.notesEntries.count(),
+        db.shoppingLists.count(),
+        db.shoppingItems.count(),
+        db.wardrobeItems.count(),
+      ]);
+    return `${sCount}:${vCount}:${fCount}:${rCount}:${nCount}:${shopListCount}:${shopItemCount}:${wardrobeCount}`;
   }, [], 'init');
+
+  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [quickShoppingOpen, setQuickShoppingOpen] = useState(false);
+  const [quickWardrobeOpen, setQuickWardrobeOpen] = useState(false);
 
   const [summaries, setSummaries] = useState<Record<string, string>>({});
   const [summariesLoading, setSummariesLoading] = useState(true);
@@ -297,12 +325,8 @@ export const DashboardPage: React.FC = () => {
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
             {HOME_QUICK_ADD_ACTIONS.map((action) => {
               const Icon = action.icon;
-              return (
-                <Link
-                  key={action.moduleId}
-                  to={action.route}
-                  className="flex min-h-[52px] items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-left transition-colors duration-150 hover:border-primary/50 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
+              const inner = (
+                <>
                   <span
                     className={cn(
                       'flex h-8 w-8 items-center justify-center rounded-md shrink-0',
@@ -314,6 +338,37 @@ export const DashboardPage: React.FC = () => {
                   <span className="text-xs sm:text-sm font-medium text-foreground leading-snug line-clamp-2">
                     {action.label}
                   </span>
+                </>
+              );
+
+              if (
+                action.moduleId === 'notes-vault' ||
+                action.moduleId === 'shopping' ||
+                action.moduleId === 'wardrobe'
+              ) {
+                return (
+                  <button
+                    key={action.moduleId}
+                    type="button"
+                    onClick={() => {
+                      if (action.moduleId === 'notes-vault') setQuickNoteOpen(true);
+                      else if (action.moduleId === 'shopping') setQuickShoppingOpen(true);
+                      else setQuickWardrobeOpen(true);
+                    }}
+                    className="flex min-h-[52px] items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-left transition-colors duration-150 hover:border-primary/50 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                  >
+                    {inner}
+                  </button>
+                );
+              }
+
+              return (
+                <Link
+                  key={action.moduleId}
+                  to={action.route}
+                  className="flex min-h-[52px] items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-left transition-colors duration-150 hover:border-primary/50 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {inner}
                 </Link>
               );
             })}
@@ -659,6 +714,9 @@ export const DashboardPage: React.FC = () => {
                       summariesLoading={summariesLoading}
                       isPinned={pinnedSet.has(mod.id)}
                       onTogglePin={handleTogglePin}
+                      onQuickAddNote={() => setQuickNoteOpen(true)}
+                      onQuickAddShopping={() => setQuickShoppingOpen(true)}
+                      onQuickAddWardrobe={() => setQuickWardrobeOpen(true)}
                     />
                   ))}
                 </div>
@@ -667,6 +725,15 @@ export const DashboardPage: React.FC = () => {
           );
         })}
       </div>
+
+      {/* Quick-Add Note, Shopping & Wardrobe Sheets launched right from Home */}
+      <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
+      <QuickAddShoppingSheet open={quickShoppingOpen} onClose={() => setQuickShoppingOpen(false)} />
+      <QuickAddWardrobeSheet
+        open={quickWardrobeOpen}
+        onClose={() => setQuickWardrobeOpen(false)}
+        showOpenModuleLink
+      />
     </div>
   );
 };

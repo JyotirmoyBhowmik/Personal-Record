@@ -2,14 +2,14 @@
 
 > **Single Source of Truth:** All modules and groups are registered in `src/core/moduleRegistry.ts` (`MODULE_GROUPS`, `EXISTING_MODULES`, `PLANNED_MODULES`, `MODULE_REGISTRY`).  
 > Moving any module between Home screen groups only requires changing its `group` field in `src/core/moduleRegistry.ts`.  
-> **Total:** 27 active modules + 6 upcoming module slots registered for future rollout.
+> **Total:** 30 active modules + 3 upcoming module slots registered for future rollout.
 
 ---
 
 ## Home Screen Group Order (`MODULE_GROUPS`)
 
-1. **Daily** (`daily`) — Notes Vault *(planned)*, Shopping *(planned)*, Kitchen *(planned)*, Meal Planner & Grocery List, Subscription & Bill Tracker, Language Companion, Smart Inbox Triage
-2. **Home and Things** (`home-and-things`) — Home Inventory *(planned)*, Wardrobe *(planned)*, Personal Things *(planned)*, Home Maintenance Log, Utility Meter & Bill Tracker, Document Vault, Expense Splitter
+1. **Daily** (`daily`) — **Notes Vault**, **Shopping**, Kitchen *(planned)*, Meal Planner & Grocery List, Subscription & Bill Tracker, Language Companion, Smart Inbox Triage
+2. **Home and Things** (`home-and-things`) — **Wardrobe**, Home Inventory *(planned)*, Personal Things *(planned)*, Home Maintenance Log, Utility Meter & Bill Tracker, Document Vault, Expense Splitter
 3. **Personal Finance (India)** (`finance`) — Tax & TDS Helper, FD & SIP Ladder Planner, Mutual Fund & Portfolio Tracker, Credit Card Rewards & Bill Optimizer
 4. **Network & Security** (`network-security`) — Firewall Rule Reviewer, Certificate & Domain Tracker, Network Change Planner, Phishing & Link Checker, Secrets & Credential Scanner
 5. **Cloud & Operations** (`cloud-ops`) — IaC Drift & Cost Guard, Runbook Assistant, DR Readiness Dashboard, Homelab Dashboard, Config & Log Analyzer
@@ -17,11 +17,14 @@
 
 ---
 
-## Active Modules (27)
+## Active Modules (30)
 
 | # | Module ID | Group | Route | Purpose | Data Model & Storage | Main Component | Features That Work | Known Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | `subscriptions` | Daily | `/personal/subscriptions` | Recurring OTT/UPI AutoPay tracker with SMS/email text parser | `SubscriptionItem[]` in `db.moduleStates['subscriptions']` | `src/modules/personal/SubscriptionsModule.tsx` | Monthly/annual burn, cancel-candidate toggle, SMS parser, live summary & 7-day renewal attention alerts | SMS parser misses `dd-MMM-yyyy`; hard delete |
+| 1 | `notes-vault` | Daily | `/personal/notes-vault` | Fast personal vault for words, masked numbers, lists, quotes/snippets & markdown notes | `NoteEntry` in `db.notesEntries` (`id, type, *tags, pinned, updatedAt, archived, deletedAt`) | `src/modules/notes-vault/index.tsx` | All 5 entry types, smart Quick Capture, Card/Compact/Numbers Table views, AES-256-GCM (PBKDF2 310k) sensitive encryption w/ 5m auto-lock, 10s reveal & 30s clipboard clear, Leitner word practice, bulk CSV/text import, JSON/CSV/MD export, undo toasts & Trash, Home Quick-Add sheet, unit-tested | Passphrase change/re-key flow not yet built |
+| 2 | `shopping` | Daily | `/personal/shopping` | Multi-list shopping, aisle ordering, INR budgets, auto-learned Catalogue, Wishlist & spend insights | `ShoppingList`, `ShoppingItem`, `CatalogueItem`, `ShoppingTrip`, `WishlistItem` in `db.shopping*` tables | `src/modules/shopping/index.tsx` | Multiple lists + permanent Quick list, Catalogue autocomplete, Category & custom Store Aisle ordering, mobile swipe-to-check + collapsed In Cart, running INR totals & over-budget warnings, duplicate detection, 3 Indian templates + Repeat Last Completed, Complete Trip workflow, Recharts insights & price-change charts, Wishlist w/ target price & Move to list, `addToShopping()` cross-module hook (Meal Planner, Kitchen, Wardrobe, Home), emoji-free WhatsApp share & print view, JSON/CSV export/import, urgent Needs Attention alerts, unit-tested | Multi-store price comparison matrix not yet built |
+| 3 | `wardrobe` | Home and Things | `/personal/wardrobe` | Photo-first clothing catalog, wear logs, laundry queue, outfit builder, rule-based packing helper, insights, declutter & wishlist | `WardrobeItem`, `Outfit`, `WearLog`, `WardrobeWishlistItem`, `WardrobePhotoRecord` (compressed Blob <=1024px) in `db.wardrobe*` tables | `src/modules/wardrobe/index.tsx` | Photo-first gallery w/ IntersectionObserver lazy loading & 6 filters + 5 sorts, Photo-first Quick Add from Home & mobile drawer, "Wore today" per item & outfit w/ timeline, Laundry queue & bulk "Back from laundry" w/ undo, Outfit builder w/ live laundry/repair warnings, Rule-based Packing Helper saving directly to Notes Vault, Cost-per-wear & Recharts spend/colour insights, 12-month Declutter (Donate/Discard retaining records), Wishlist w/ `addToShopping()` hook, Care & seasonal reminders in Home Needs Attention, JSON & `.zip` backup/restore with separate `photos/` files, unit-tested | Multi-photo per garment gallery not yet built |
+| 3 | `subscriptions` | Daily | `/personal/subscriptions` | Recurring OTT/UPI AutoPay tracker with SMS/email text parser | `SubscriptionItem[]` in `db.moduleStates['subscriptions']` | `src/modules/personal/SubscriptionsModule.tsx` | Monthly/annual burn, cancel-candidate toggle, SMS parser, live summary & 7-day renewal attention alerts | SMS parser misses `dd-MMM-yyyy`; hard delete |
 | 2 | `meal-planner` | Daily | `/personal/meal-planner` | Weekly Mon–Sun meal planner auto-generating categorized grocery list | `MealState` in `db.moduleStates['meal-planner']` | `src/modules/personal/MealPlannerModule.tsx` | 7×3 meal grid, custom recipes, ingredient aggregation, unchecked grocery alerts on Home | Cannot delete/edit recipes once added |
 | 3 | `language-companion` | Daily | `/personal/language-companion` | Hindi & Bengali daily phrasebook + AI conversation tutor | `LangState` in `db.moduleStates['language-companion']` | `src/modules/personal/LanguageCompanionModule.tsx` | Hindi/Bengali switcher, offline phrasebook, Web Speech TTS, AI tutor + fallback | Single-turn prompt; fixed 5 phrases |
 | 4 | `inbox-triage` | Daily | `/personal/inbox-triage` | Summarize pasted email threads & draft replies in chosen tone | `TriageHistoryItem[]` in `db.moduleStates['inbox-triage']` | `src/modules/personal/InboxTriageModule.tsx` | 4 tone presets, AI + local fallback, copy output, searchable triage history | Saved history not yet rendered inside module view |
@@ -55,9 +58,6 @@
 
 | # | Module ID | Group | Route | Quick Add Label | Purpose |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `notes-vault` | Daily | `/personal/notes-vault` | Add Note | Markdown notes, tagged checklists, pinned thoughts, and optional encryption |
-| 2 | `shopping` | Daily | `/personal/shopping` | Add to Shopping List | Everyday shopping list grouped by store/aisle with unchecked item attention alerts |
-| 3 | `kitchen` | Daily | `/personal/kitchen` | Add Item to Kitchen List | Pantry, spice rack, and fridge inventory with minimum stock threshold alerts |
-| 4 | `home-inventory` | Home and Things | `/personal/home-inventory` | Add Home Item | Room-by-room household items, serial numbers, bills, and 60-day warranty alerts |
-| 5 | `wardrobe` | Home and Things | `/personal/wardrobe` | Add Wardrobe Item | Clothing catalog, seasonal rotation, and laundry/repair attention alerts |
-| 6 | `personal-things` | Home and Things | `/personal/personal-things` | Add Personal Item | Everyday carry, gadgets, books, storage locations, and lent items |
+| 1 | `kitchen` | Daily | `/personal/kitchen` | Add Item to Kitchen List | Pantry, spice rack, and fridge inventory with minimum stock threshold alerts & Shopping bridge |
+| 2 | `home-inventory` | Home and Things | `/personal/home-inventory` | Add Home Item | Room-by-room household items, serial numbers, bills, 60-day warranty alerts & Shopping bridge |
+| 3 | `personal-things` | Home and Things | `/personal/personal-things` | Add Personal Item | Everyday carry, gadgets, books, storage locations, and lent items |

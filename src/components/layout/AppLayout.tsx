@@ -29,6 +29,9 @@ import { useOnlineStatus, usePWAInstall } from '../../hooks/usePWAInstall';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/primitives';
 import { CommandPalette, GlobalSearchInput } from './GlobalSearch';
+import { QuickAddNoteSheet } from '../../modules/notes-vault/components/QuickAddNoteSheet';
+import { QuickAddShoppingSheet } from '../../modules/shopping/components/QuickAddShoppingSheet';
+import { QuickAddWardrobeSheet } from '../../modules/wardrobe/components/QuickAddWardrobeSheet';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -106,6 +109,9 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [quickShoppingOpen, setQuickShoppingOpen] = useState(false);
+  const [quickWardrobeOpen, setQuickWardrobeOpen] = useState(false);
   const mobileSheetRef = useRef<HTMLDivElement>(null);
 
   // Global keyboard shortcuts:
@@ -132,6 +138,9 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         if (searchOpen) setSearchOpen(false);
         if (mobileAddOpen) setMobileAddOpen(false);
         if (mobileMenuOpen) setMobileMenuOpen(false);
+        if (quickNoteOpen) setQuickNoteOpen(false);
+        if (quickShoppingOpen) setQuickShoppingOpen(false);
+        if (quickWardrobeOpen) setQuickWardrobeOpen(false);
       } else if (e.altKey && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         navigate('/');
@@ -142,11 +151,14 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [focusGlobalSearch, mobileAddOpen, mobileMenuOpen, navigate, searchOpen, setMobileAddOpen, setSearchOpen]);
+  }, [focusGlobalSearch, mobileAddOpen, mobileMenuOpen, navigate, quickNoteOpen, quickShoppingOpen, quickWardrobeOpen, searchOpen, setMobileAddOpen, setSearchOpen]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
     setMobileAddOpen(false);
+    setQuickNoteOpen(false);
+    setQuickShoppingOpen(false);
+    setQuickWardrobeOpen(false);
   }, [location.pathname, setMobileAddOpen]);
 
   const activeModule = useMemo(
@@ -512,7 +524,15 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                     type="button"
                     onClick={() => {
                       setMobileAddOpen(false);
-                      navigate(action.route);
+                      if (action.moduleId === 'notes-vault') {
+                        setQuickNoteOpen(true);
+                      } else if (action.moduleId === 'shopping') {
+                        setQuickShoppingOpen(true);
+                      } else if (action.moduleId === 'wardrobe') {
+                        setQuickWardrobeOpen(true);
+                      } else {
+                        navigate(action.route);
+                      }
                     }}
                     className="flex min-h-[48px] items-center gap-3 rounded-lg border border-border bg-background px-4 py-3 text-left text-sm font-medium text-foreground hover:bg-muted transition-colors cursor-pointer"
                   >
@@ -546,6 +566,15 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
       {/* Command Palette (Ctrl/Cmd + K) */}
       <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
+
+      {/* Mobile Quick-Add Note, Shopping & Wardrobe Sheets */}
+      <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
+      <QuickAddShoppingSheet open={quickShoppingOpen} onClose={() => setQuickShoppingOpen(false)} />
+      <QuickAddWardrobeSheet
+        open={quickWardrobeOpen}
+        onClose={() => setQuickWardrobeOpen(false)}
+        showOpenModuleLink
+      />
     </div>
   );
 };

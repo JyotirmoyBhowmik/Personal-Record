@@ -1,5 +1,8 @@
 import MiniSearch from 'minisearch';
 import { db, type ModuleStateRecord, type VaultItemRecord } from '../lib/db';
+import type { NoteEntry } from '../modules/notes-vault/types';
+import type { ShoppingItem, ShoppingList, WishlistItem } from '../modules/shopping/types';
+import type { Outfit, WardrobeItem } from '../modules/wardrobe/types';
 import {
   MODULE_GROUPS_BY_ID,
   MODULE_REGISTRY,
@@ -52,6 +55,16 @@ export interface GlobalSearchOutput {
 export interface SearchSnapshot {
   moduleStates: Pick<ModuleStateRecord, 'moduleId' | 'data'>[];
   vaultItems: VaultItemRecord[];
+  notesEntries?: NoteEntry[];
+  shopping?: {
+    lists: ShoppingList[];
+    items: ShoppingItem[];
+    wishlist: WishlistItem[];
+  };
+  wardrobe?: {
+    items: WardrobeItem[];
+    outfits: Outfit[];
+  };
 }
 
 export interface HighlightSegment {
@@ -105,7 +118,16 @@ export function buildIndexedDocuments(
 
     // 3. Stored records extracted using registry-declared searchableFields
     if (mod.extractRecords) {
-      const rawData = mod.id === 'document-vault' ? snapshot.vaultItems : stateMap.get(mod.id);
+      const rawData =
+        mod.id === 'document-vault'
+          ? snapshot.vaultItems
+          : mod.id === 'notes-vault'
+            ? (snapshot.notesEntries ?? [])
+            : mod.id === 'shopping'
+              ? (snapshot.shopping ?? stateMap.get('shopping'))
+              : mod.id === 'wardrobe'
+                ? (snapshot.wardrobe ?? stateMap.get('wardrobe'))
+                : stateMap.get(mod.id);
       if (rawData !== undefined) {
         try {
           const records = mod.extractRecords(rawData);
@@ -264,11 +286,35 @@ export class GlobalSearchEngine {
 export async function createLiveSearchEngine(
   registry: ModuleRegistryEntry[] = MODULE_REGISTRY,
 ): Promise<GlobalSearchEngine> {
-  const [moduleStates, vaultItems] = await Promise.all([
+  const [
+    moduleStates,
+    vaultItems,
+    notesEntries,
+    shoppingLists,
+    shoppingItems,
+    shoppingWishlist,
+    wardrobeItems,
+    wardrobeOutfits,
+  ] = await Promise.all([
     db.moduleStates.toArray(),
     db.vaultItems.toArray(),
+    db.notesEntries.toArray(),
+    db.shoppingLists.toArray(),
+    db.shoppingItems.toArray(),
+    db.shoppingWishlist.toArray(),
+    db.wardrobeItems.toArray(),
+    db.wardrobeOutfits.toArray(),
   ]);
-  const docs = buildIndexedDocuments({ moduleStates, vaultItems }, registry);
+  const docs = buildIndexedDocuments(
+    {
+      moduleStates,
+      vaultItems,
+      notesEntries,
+      shopping: { lists: shoppingLists, items: shoppingItems, wishlist: shoppingWishlist },
+      wardrobe: { items: wardrobeItems, outfits: wardrobeOutfits },
+    },
+    registry,
+  );
   return new GlobalSearchEngine(docs);
 }
 

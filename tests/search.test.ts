@@ -69,6 +69,36 @@ describe('Global Search Engine (MiniSearch)', () => {
         updatedAt: '2026-01-01T00:00:00.000Z',
       },
     ],
+    wardrobe: {
+      items: [
+        {
+          id: 'w-kurta-1',
+          name: 'Chanderi Silk Kurta',
+          category: 'Kurta',
+          colorName: 'Mustard',
+          colorHex: '#D97706',
+          brand: 'Manyavar',
+          season: 'All' as const,
+          occasions: ['Festive' as const, 'Wedding' as const],
+          careInstructions: {
+            wash: 'Dry clean only',
+            dryClean: true,
+            ironTemp: 'Low' as const,
+            notes: '',
+          },
+          status: 'In use' as const,
+          location: 'Guest Bedroom Almirah',
+          wearCount: 2,
+          lastWornAt: '2026-11-01T00:00:00.000Z',
+          lastDryCleanedAt: null,
+          tags: ['diwali', 'ethnic'],
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-11-01T00:00:00.000Z',
+        },
+      ],
+      outfits: [],
+    },
   };
 
   const docs = buildIndexedDocuments(snapshot);
@@ -109,5 +139,15 @@ describe('Global Search Engine (MiniSearch)', () => {
     expect(segments.some((s) => s.match && s.text.toLowerCase() === 'xstream')).toBe(true);
     expect(segments.some((s) => s.match && s.text.toLowerCase() === 'fiber')).toBe(true);
     expect(segments.map((s) => s.text).join('')).toBe('Airtel Xstream Fiber <script>');
+  });
+
+  it('finds Wardrobe items by brand, colour, location, and tags', () => {
+    for (const q of ['Manyavar', 'Mustard', 'Almirah', 'diwali']) {
+      const res = engine.search(q);
+      const group = res.groups.find((g) => g.moduleId === 'wardrobe');
+      expect(group).toBeDefined();
+      expect(group?.hits[0].recordId).toBe('w-kurta-1');
+      expect(group?.hits[0].route).toBe('/personal/wardrobe?record=w-kurta-1');
+    }
   });
 });

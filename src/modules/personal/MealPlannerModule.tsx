@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Plus, RotateCcw } from 'lucide-react';
+import { Copy, Plus, RotateCcw, ShoppingCart } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import { Button, Card, Input, Label, Select } from '../../components/ui/primitives';
+import { addToShopping } from '../../core/shoppingIntegration';
 import { useModuleState } from '../../hooks/useModuleState';
 import { generateId } from '../../lib/utils';
 
@@ -113,6 +114,58 @@ export const MealPlannerModule: React.FC = () => {
     toast.success('Unchecked grocery list copied to clipboard.');
   };
 
+  const [sendingToShopping, setSendingToShopping] = useState(false);
+
+  const sendUncheckedToShopping = async () => {
+    const categoryMap: Record<string, string> = {
+      Produce: 'Vegetables and fruit',
+      Dairy: 'Dairy',
+      Grains: 'Grocery',
+      Pantry: 'Grocery',
+      Protein: 'Grocery',
+    };
+    const toSend: { item: string; category: string; count: number }[] = [];
+    for (const [cat, list] of Object.entries(groceryByCategory)) {
+      for (const entry of list) {
+        if (!data.checkedItems.includes(entry.item)) {
+          toSend.push({
+            item: entry.item,
+            category: categoryMap[cat] ?? 'Grocery',
+            count: entry.count,
+          });
+        }
+      }
+    }
+    if (toSend.length === 0) {
+      toast.info('All grocery items are already checked.');
+      return;
+    }
+    setSendingToShopping(true);
+    try {
+      let added = 0;
+      let merged = 0;
+      for (const entry of toSend) {
+        const res = await addToShopping({
+          name: entry.item,
+          quantity: 1,
+          category: entry.category,
+          priority: 'normal',
+          notes: entry.count > 1 ? `Needed for ${entry.count} weekly meals` : 'From Meal Planner',
+          source: 'kitchen-low-stock',
+        });
+        if (res.duplicateMerged) merged += 1;
+        else added += 1;
+      }
+      toast.success(
+        `Sent to Shopping Quick list: ${added} added${merged > 0 ? `, ${merged} updated` : ''}.`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to send to Shopping.');
+    } finally {
+      setSendingToShopping(false);
+    }
+  };
+
   return (
     <ModuleShell
       moduleId="meal-planner"
@@ -210,11 +263,19 @@ export const MealPlannerModule: React.FC = () => {
         {/* Auto-Generated Grocery List */}
         <div className="lg:col-span-4">
           <Card className="p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">Generated Grocery List</h2>
               <div className="flex items-center gap-1">
+                <Button
+                  size="sm"
+                  disabled={sendingToShopping}
+                  onClick={() => void sendUncheckedToShopping()}
+                >
+                  <ShoppingCart className="h-3.5 w-3.5" aria-hidden="true" />
+                  {sendingToShopping ? 'Sending...' : 'Send to Shopping'}
+                </Button>
                 <Button variant="outline" size="sm" onClick={copyShoppingList}>
-                  <Copy className="h-3.5 w-3.5" />
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                   Copy
                 </Button>
                 <Button
@@ -223,7 +284,7 @@ export const MealPlannerModule: React.FC = () => {
                   onClick={() => setData((p) => ({ ...p, checkedItems: [] }))}
                   title="Uncheck all"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
               </div>
             </div>
