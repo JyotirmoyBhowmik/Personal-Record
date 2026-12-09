@@ -1,13 +1,13 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
+  Boxes,
   ChevronDown,
   ChevronRight,
   Download,
   Home,
   LayoutGrid,
   Lock,
-  LogOut,
   Menu,
   Moon,
   Plus,
@@ -19,13 +19,17 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
+  HOME_QUICK_ADD_ACTIONS,
+} from '../../core/moduleRegistry';
+import {
   ACCENT_ICON_CLASSES,
   ACCENT_SURFACE_CLASSES,
-  HOME_QUICK_ADD_ACTIONS,
-  MODULE_GROUPS,
-  MODULE_REGISTRY_BY_ID,
-  getModulesByGroup,
-} from '../../core/moduleRegistry';
+  TARGET_GROUPS_BY_ID,
+  canonicalizeRoute,
+  findRegistryEntryByRouteOrId,
+  getDisabledModuleIds,
+  getRegistrySections,
+} from '../../core/registry';
 import { useOnlineStatus, usePWAInstall } from '../../hooks/usePWAInstall';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/primitives';
@@ -120,7 +124,6 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     pinConfig,
     pinUnlocked,
     lockSession,
-    homePrefs,
     collapsedGroups,
     toggleGroupCollapsed,
     searchOpen,
@@ -134,6 +137,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [disabledIds, setDisabledIds] = useState<Set<string>>(new Set());
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [quickShoppingOpen, setQuickShoppingOpen] = useState(false);
   const [quickWardrobeOpen, setQuickWardrobeOpen] = useState(false);
@@ -141,10 +146,10 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const [quickHomeItemOpen, setQuickHomeItemOpen] = useState(false);
   const mobileSheetRef = useRef<HTMLDivElement>(null);
 
-  // Global keyboard shortcuts:
-  // `/` focuses global search field
-  // `Ctrl/Cmd+K` opens command palette
-  // `Alt+H` Home, `Alt+S` Settings, `Escape` closes drawers/sheets
+  useEffect(() => {
+    void getDisabledModuleIds().then(setDisabledIds);
+  }, [location.pathname]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -180,7 +185,20 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [focusGlobalSearch, mobileAddOpen, mobileMenuOpen, navigate, quickHomeItemOpen, quickKitchenOpen, quickNoteOpen, quickShoppingOpen, quickWardrobeOpen, searchOpen, setMobileAddOpen, setSearchOpen]);
+  }, [
+    focusGlobalSearch,
+    mobileAddOpen,
+    mobileMenuOpen,
+    navigate,
+    quickHomeItemOpen,
+    quickKitchenOpen,
+    quickNoteOpen,
+    quickShoppingOpen,
+    quickWardrobeOpen,
+    searchOpen,
+    setMobileAddOpen,
+    setSearchOpen,
+  ]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -193,11 +211,12 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   }, [location.pathname, setMobileAddOpen]);
 
   const activeModule = useMemo(
-    () => Object.values(MODULE_REGISTRY_BY_ID).find((m) => location.pathname === m.route),
+    () => findRegistryEntryByRouteOrId(location.pathname),
     [location.pathname],
   );
+  const activeGroup = activeModule ? TARGET_GROUPS_BY_ID[activeModule.group] : undefined;
 
-  const includePlanned = homePrefs.visibleSections.showPlannedModules;
+  const registrySections = useMemo(() => getRegistrySections(disabledIds), [disabledIds]);
 
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col">
@@ -251,78 +270,96 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           </NavLink>
         </div>
 
-        {/* Data-driven groups generated directly from MODULE_GROUPS & MODULE_REGISTRY */}
-        <div className="space-y-4">
-          {MODULE_GROUPS.map((group) => {
-            const mods = getModulesByGroup(group.id, { includePlanned });
-            if (mods.length === 0) return null;
-            const collapsed = Boolean(collapsedGroups[group.id]);
-            return (
-              <div key={group.id}>
-                <button
-                  type="button"
-                  onClick={() => toggleGroupCollapsed(group.id)}
-                  aria-expanded={!collapsed}
-                  className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs font-semibold text-foreground hover:bg-muted/70 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <span className="truncate">{group.title}</span>
-                  <span className="flex items-center gap-1.5 text-muted-foreground shrink-0">
-                    <span className="font-mono tabular-nums text-[11px]">{mods.length}</span>
-                    {collapsed ? (
-                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+        {/* Two Top-Level Sections: Personal then Professional */}
+        {registrySections.map((sec) => (
+          <div key={sec.section} className="space-y-2.5">
+            <div className="px-2.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+              {sec.title}
+            </div>
+            <div className="space-y-2">
+              {sec.groups.map(({ group, modules: mods }) => {
+                if (mods.length === 0) return null;
+                const collapsed = Boolean(collapsedGroups[group.id]);
+                return (
+                  <div key={group.id}>
+                    <div className="flex items-center justify-between rounded-md px-2.5 py-1 text-xs font-semibold text-foreground hover:bg-muted/70 transition-colors">
+                      <Link
+                        to={group.route}
+                        className="truncate flex-1 hover:text-primary transition-colors"
+                      >
+                        {group.title}
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => toggleGroupCollapsed(group.id)}
+                        aria-expanded={!collapsed}
+                        aria-label={`Toggle ${group.title}`}
+                        className="flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-pointer pl-2"
+                      >
+                        <span className="font-mono tabular-nums text-[11px]">{mods.length}</span>
+                        {collapsed ? (
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                    {!collapsed && (
+                      <div className="mt-1 space-y-0.5 pl-1">
+                        {mods.map((m) => {
+                          const Icon = m.icon;
+                          const isActiveRoute =
+                            location.pathname === m.route ||
+                            m.subItems.some((s) => location.pathname === s.route.split('?')[0]);
+                          return (
+                            <NavLink
+                              key={m.id}
+                              to={m.route}
+                              className={() =>
+                                cn(
+                                  'flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                                  isActiveRoute
+                                    ? 'bg-primary/10 text-primary'
+                                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                                )
+                              }
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <Icon
+                                  className={cn('h-3.5 w-3.5 shrink-0', ACCENT_ICON_CLASSES[m.accent])}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">{m.title}</span>
+                              </span>
+                            </NavLink>
+                          );
+                        })}
+                      </div>
                     )}
-                  </span>
-                </button>
-                {!collapsed && (
-                  <div className="mt-1 space-y-0.5">
-                    {mods.map((m) => {
-                      const Icon = m.icon;
-                      return (
-                        <NavLink
-                          key={m.id}
-                          to={m.route}
-                          className={({ isActive }) =>
-                            cn(
-                              'flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                              isActive
-                                ? 'bg-primary/10 text-primary'
-                                : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-                            )
-                          }
-                        >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <Icon
-                              className={cn('h-3.5 w-3.5 shrink-0', ACCENT_ICON_CLASSES[m.accentColor])}
-                              aria-hidden="true"
-                            />
-                            <span className="truncate">{m.title}</span>
-                          </span>
-                          {m.planned && (
-                            <span className="text-[10px] text-muted-foreground shrink-0">Soon</span>
-                          )}
-                        </NavLink>
-                      );
-                    })}
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </nav>
 
       <div className="border-t border-border p-3 flex items-center justify-between text-xs text-muted-foreground shrink-0">
         <span>personal.jyotirmoyb.com</span>
-        <span>India · INR</span>
+        <Link
+          to="/admin/modules"
+          className="inline-flex items-center gap-1 hover:text-foreground transition-colors"
+          title="Admin Module Registry"
+        >
+          <Boxes className="h-3.5 w-3.5" />
+          <span>Admin</span>
+        </Link>
       </div>
     </div>
   );
 
   return (
     <div className="min-h-screen bg-background text-foreground flex">
-      {/* Skip to main content link for keyboard & screen-reader users */}
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-lg"
@@ -330,17 +367,24 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         Skip to main content
       </a>
 
-      {/* Desktop sidebar */}
-      <aside
-        aria-label="Sidebar"
-        className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-border bg-card"
-      >
-        {renderSidebarContent()}
-      </aside>
+      {/* Desktop collapsible sidebar */}
+      {!sidebarCollapsed && (
+        <aside
+          aria-label="Sidebar"
+          className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-border bg-card"
+        >
+          {renderSidebarContent()}
+        </aside>
+      )}
 
       {/* Mobile modules drawer */}
       {mobileMenuOpen && (
-        <div className="no-print fixed inset-0 z-50 lg:hidden flex" role="dialog" aria-modal="true" aria-label="Modules menu">
+        <div
+          className="no-print fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Modules menu"
+        >
           <div
             className="fixed inset-0 bg-black/50"
             onClick={() => setMobileMenuOpen(false)}
@@ -353,8 +397,13 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       )}
 
       {/* Main content area */}
-      <div className="flex-1 flex flex-col lg:pl-64 min-w-0">
-        {/* Top bar: App name, Global search field, Theme toggle, Settings */}
+      <div
+        className={cn(
+          'flex-1 flex flex-col min-w-0 transition-[padding] duration-150',
+          !sidebarCollapsed && 'lg:pl-64',
+        )}
+      >
+        {/* Top bar */}
         <header className="no-print sticky top-0 z-30 flex h-12 lg:h-14 items-center justify-between gap-3 border-b border-border bg-card/95 backdrop-blur-xs px-3 sm:px-4 lg:px-8">
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -364,6 +413,15 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               aria-label="Open modules navigation"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              className="hidden lg:inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              <Menu className="h-4 w-4" aria-hidden="true" />
             </button>
             <Link
               to="/"
@@ -378,24 +436,43 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               >
                 Home
               </Link>
+              {activeGroup && (
+                <>
+                  <span className="text-muted-foreground" aria-hidden="true">
+                    /
+                  </span>
+                  <Link
+                    to={activeGroup.route}
+                    className="font-medium text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+                  >
+                    {activeGroup.title}
+                  </Link>
+                </>
+              )}
               {activeModule && (
                 <>
-                  <span className="text-muted-foreground" aria-hidden="true">/</span>
-                  <span className="font-medium text-muted-foreground truncate max-w-[200px]">
+                  <span className="text-muted-foreground" aria-hidden="true">
+                    /
+                  </span>
+                  <span className="font-medium text-foreground truncate max-w-[220px]">
                     {activeModule.title}
                   </span>
                 </>
               )}
               {location.pathname === '/settings' && (
                 <>
-                  <span className="text-muted-foreground" aria-hidden="true">/</span>
-                  <span className="font-medium text-muted-foreground whitespace-nowrap">Settings</span>
+                  <span className="text-muted-foreground" aria-hidden="true">
+                    /
+                  </span>
+                  <span className="font-medium text-muted-foreground whitespace-nowrap">
+                    Settings
+                  </span>
                 </>
               )}
             </div>
           </div>
 
-          {/* Inline global search field (desktop & tablet; mobile uses bottom Search tab or compact trigger) */}
+          {/* Inline global search field */}
           <div className="hidden sm:flex flex-1 justify-center min-w-0 px-2">
             <GlobalSearchInput
               inputRef={searchInputRef}
@@ -403,7 +480,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             />
           </div>
 
-          {/* Right controls: Theme toggle, Lock (if unlocked), Settings */}
+          {/* Right controls */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
@@ -442,24 +519,6 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               ) : (
                 <Moon className="h-4 w-4" aria-hidden="true" />
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                void fetch('/api/auth/logout', {
-                  method: 'POST',
-                  headers: { 'X-Requested-With': 'fetch' },
-                  credentials: 'same-origin',
-                }).finally(() => {
-                  window.location.assign('/login');
-                });
-              }}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              title="Sign out"
-              aria-label="Sign out"
-            >
-              <LogOut className="h-4 w-4" aria-hidden="true" />
             </button>
 
             <Link
@@ -588,7 +647,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                       } else if (action.moduleId === 'home-inventory') {
                         setQuickHomeItemOpen(true);
                       } else {
-                        navigate(action.route);
+                        navigate(canonicalizeRoute(action.route));
                       }
                     }}
                     className="flex min-h-[48px] items-center gap-3 rounded-lg border border-border bg-background px-4 py-3 text-left text-sm font-medium text-foreground hover:bg-muted transition-colors cursor-pointer"
@@ -622,13 +681,9 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         </div>
       )}
 
-      {/* PWA Update Prompt (registerType: 'prompt') */}
       <PwaUpdatePrompt />
-
-      {/* Command Palette (Ctrl/Cmd + K) */}
       <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
 
-      {/* Lazy-loaded Mobile Quick-Add Sheets */}
       <Suspense fallback={null}>
         {quickNoteOpen && (
           <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />

@@ -9,6 +9,7 @@ import {
   MODULE_REGISTRY_BY_ID,
   recordRecentRecord,
 } from '../../core/moduleRegistry';
+import { canonicalizeRoute } from '../../core/redirects';
 import { cn } from '../../lib/utils';
 
 function splitHighlightSegments(
@@ -132,18 +133,19 @@ export const GlobalSearchInput: React.FC<{
 
   const handleSelectHit = useCallback(
     (hit: SearchHit) => {
+      const targetRoute = canonicalizeRoute(hit.route);
       if (hit.kind === 'record') {
         void recordRecentRecord({
           moduleId: hit.moduleId,
           recordId: hit.recordId,
           title: hit.title,
           subtitle: hit.subtitle,
-          route: hit.route,
+          route: targetRoute,
         });
       }
       setOpen(false);
       setRawQuery('');
-      navigate(hit.route);
+      navigate(targetRoute);
     },
     [navigate],
   );
@@ -415,18 +417,19 @@ export const CommandPalette: React.FC<{
 
   const handleSelect = useCallback(
     (hit: SearchHit) => {
+      const targetRoute = canonicalizeRoute(hit.route);
       if (hit.kind === 'record') {
         void recordRecentRecord({
           moduleId: hit.moduleId,
           recordId: hit.recordId,
           title: hit.title,
           subtitle: hit.subtitle,
-          route: hit.route,
+          route: targetRoute,
         });
       }
       setQuery('');
       onClose();
-      navigate(hit.route);
+      navigate(targetRoute);
     },
     [navigate, onClose],
   );

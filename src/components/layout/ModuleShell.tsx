@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, HelpCircle, Lock, Star, Upload, X } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { ChevronRight, Download, HelpCircle, Lock, Star, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { MODULE_BY_ID } from '../../lib/modules';
+import {
+  TARGET_GROUPS_BY_ID,
+  findRegistryEntryByRouteOrId,
+} from '../../core/registry';
 import { recordModuleVisit } from '../../lib/db';
 import { useApp } from '../../context/AppContext';
-import { downloadTextFile } from '../../lib/utils';
+import { downloadTextFile, cn } from '../../lib/utils';
 import { Button, Card, Input } from '../ui/primitives';
 
 interface ModuleShellProps {
@@ -23,21 +28,30 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
   children,
 }) => {
   const mod = MODULE_BY_ID[moduleId];
+  const location = useLocation();
+  const registryEntry =
+    findRegistryEntryByRouteOrId(moduleId) ?? findRegistryEntryByRouteOrId(location.pathname);
+  const targetGroup = registryEntry ? TARGET_GROUPS_BY_ID[registryEntry.group] : undefined;
+
   const { pinConfig, pinUnlocked, unlockWithPin, pinnedIds, togglePinModule } = useApp();
   const [showHelp, setShowHelp] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const isFavorite = pinnedIds.includes(moduleId);
+  const canonicalId = registryEntry?.id ?? moduleId;
+  const isFavorite = pinnedIds.includes(canonicalId) || pinnedIds.includes(moduleId);
 
   useEffect(() => {
     void recordModuleVisit(moduleId);
   }, [moduleId]);
 
-  if (!mod) return <>{children}</>;
+  if (!mod && !registryEntry) return <>{children}</>;
 
-  const locked = Boolean(mod.sensitive && pinConfig?.enabled && !pinUnlocked);
+  const title = registryEntry?.title ?? mod?.title ?? moduleId;
+  const description = registryEntry?.description ?? mod?.shortDesc ?? '';
+  const sensitive = Boolean(registryEntry?.sensitive ?? mod?.sensitive);
+  const locked = Boolean(sensitive && pinConfig?.enabled && !pinUnlocked);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,8 +67,20 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
   const handleExport = () => {
     if (exportData === undefined) return;
     const filename = `${moduleId}-${new Date().toISOString().slice(0, 10)}.json`;
-    downloadTextFile(filename, JSON.stringify({ moduleId, exportedAt: new Date().toISOString(), data: exportData }, null, 2));
-    toast.success(`Exported ${mod.title} data`);
+    downloadTextFile(
+      filename,
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          moduleId,
+          exportedAt: new Date().toISOString(),
+          data: exportData,
+        },
+        null,
+        2,
+      ),
+    );
+    toast.success(`Exported ${title} data`);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -63,9 +89,10 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      const payload = parsed?.moduleId === moduleId && parsed?.data !== undefined ? parsed.data : parsed;
+      const payload =
+        parsed?.moduleId === moduleId && parsed?.data !== undefined ? parsed.data : parsed;
       await onImportData(payload);
-      toast.success(`Imported data into ${mod.title}`);
+      toast.success(`Imported data into ${title}`);
     } catch {
       toast.error('Invalid JSON file for this module.');
     } finally {
@@ -73,80 +100,137 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
     }
   };
 
-  const Icon = mod.icon;
+  const Icon = registryEntry?.icon ?? mod?.icon;
 
   return (
     <div className="space-y-6">
-      {/* Module header */}
-      <div className="no-print flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-border pb-5">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="capitalize">{mod.section}</span>
-            <span aria-hidden="true">·</span>
-            <span>{mod.category}</span>
-            <span aria-hidden="true">·</span>
-            <span>{mod.offlineCapable ? 'Offline Ready' : 'Requires Network'}</span>
-            {mod.sensitive && (
+      {/* Consistent Module Header with Breadcrumbs and Sub-Item Tabs */}
+      <div className="no-print flex flex-col gap-4 border-b border-border pb-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0">
+            {/* Breadcrumbs: Home / Section / Group / Module */}
+            <nav
+              aria-label="Breadcrumb"
+              className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <Link to="/" className="hover:text-foreground transition-colors">
+                Home
+              </Link>
+              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+              <span className="capitalize">
+                {registryEntry?.section ?? mod?.section ?? 'personal'}
+              </span>
+              {targetGroup && (
+                <>
+                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                  <Link
+                    to={targetGroup.route}
+                    className="hover:text-foreground transition-colors font-medium"
+                  >
+                    {targetGroup.title}
+                  </Link>
+                </>
+              )}
+              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+              <span className="font-medium text-foreground truncate">{title}</span>
+              {sensitive && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-violet-600 dark:text-violet-400">
+                    <Lock className="h-3 w-3" />
+                    <span>PIN-Protectable</span>
+                  </span>
+                </>
+              )}
+            </nav>
+
+            <div className="mt-1.5 flex items-center gap-2.5">
+              {Icon && <Icon className="h-5 w-5 text-primary shrink-0" aria-hidden="true" />}
+              <h1 className="text-2xl font-bold tracking-tight text-foreground">{title}</h1>
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground max-w-2xl">{description}</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {actions}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void togglePinModule(canonicalId)}
+              aria-label={isFavorite ? 'Unpin from Home' : 'Pin to Home'}
+              aria-pressed={isFavorite}
+            >
+              <Star
+                className={
+                  isFavorite ? 'h-3.5 w-3.5 fill-amber-500 text-amber-500' : 'h-3.5 w-3.5'
+                }
+                aria-hidden="true"
+              />
+              <span>{isFavorite ? 'Pinned' : 'Pin'}</span>
+            </Button>
+            {exportData !== undefined && (
+              <Button variant="outline" size="sm" onClick={handleExport}>
+                <Download className="h-3.5 w-3.5" />
+                <span>Export</span>
+              </Button>
+            )}
+            {onImportData && (
               <>
-                <span aria-hidden="true">·</span>
-                <span>PIN-Protectable</span>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleImportFile(e)}
+                  className="hidden"
+                />
+                <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Import</span>
+                </Button>
               </>
             )}
+            {mod?.help && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowHelp((v) => !v)}
+                aria-expanded={showHelp}
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+                <span>Help</span>
+              </Button>
+            )}
           </div>
-          <div className="mt-1.5 flex items-center gap-2.5">
-            <Icon className="h-5 w-5 text-primary shrink-0" aria-hidden="true" />
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">{mod.title}</h1>
-          </div>
-          <p className="mt-1 text-sm text-muted-foreground max-w-2xl">{mod.shortDesc}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {actions}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void togglePinModule(moduleId)}
-            aria-label={isFavorite ? 'Unpin from Home' : 'Pin to Home'}
-            aria-pressed={isFavorite}
-          >
-            <Star className={isFavorite ? 'h-3.5 w-3.5 fill-amber-500 text-amber-500' : 'h-3.5 w-3.5'} aria-hidden="true" />
-            <span>{isFavorite ? 'Pinned' : 'Pin'}</span>
-          </Button>
-          {exportData !== undefined && (
-            <Button variant="outline" size="sm" onClick={handleExport}>
-              <Download className="h-3.5 w-3.5" />
-              <span>Export</span>
-            </Button>
-          )}
-          {onImportData && (
-            <>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="application/json,.json"
-                onChange={(e) => void handleImportFile(e)}
-                className="hidden"
-              />
-              <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
-                <Upload className="h-3.5 w-3.5" />
-                <span>Import</span>
-              </Button>
-            </>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setShowHelp((v) => !v)}
-            aria-expanded={showHelp}
-          >
-            <HelpCircle className="h-3.5 w-3.5" />
-            <span>Help</span>
-          </Button>
-        </div>
+        {/* Sub-Item Tabs when registered on this module */}
+        {registryEntry && registryEntry.subItems.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {registryEntry.subItems.map((sub) => {
+              const currentFull = `${location.pathname}${location.search}`;
+              const isActive =
+                currentFull === sub.route || location.pathname === sub.route;
+              return (
+                <Link
+                  key={sub.id}
+                  to={sub.route}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
+                    isActive
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground',
+                  )}
+                >
+                  <span>{sub.title}</span>
+                </Link>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Collapsible short in-app help */}
-      {showHelp && (
+      {showHelp && mod?.help && (
         <Card className="no-print p-4 bg-muted/40">
           <div className="flex items-start justify-between gap-4">
             <div className="space-y-2 text-sm">
@@ -177,7 +261,7 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
             <h2 className="text-base font-semibold text-foreground">Module Locked</h2>
           </div>
           <p className="mt-2 text-sm text-muted-foreground">
-            Enter your security PIN to access <strong>{mod.title}</strong>. You can lock the session again anytime from the top bar.
+            Enter your security PIN to access <strong>{title}</strong>. You can lock the session again anytime from the top bar.
           </p>
           <form onSubmit={(e) => void handleUnlock(e)} className="mt-4 space-y-3">
             <Input

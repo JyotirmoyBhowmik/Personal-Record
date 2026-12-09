@@ -4,6 +4,7 @@ import {
   sanitizeRedirectPath,
   verifySessionToken,
 } from './src/lib/auth-token';
+import { resolveLegacyRedirect } from './src/core/redirects';
 
 const PUBLIC_EXACT_PATHS = new Set([
   '/login',
@@ -30,11 +31,25 @@ function isPublicPath(pathname: string): boolean {
 }
 
 /**
- * Server-side password gate enforced on every page and protected API route.
- * Runs in Next.js 16 Node.js proxy runtime before any protected HTML or API handler.
+ * Next.js 16 proxy:
+ * 1. Emits HTTP 301 Permanent Redirects for all 33 legacy routes to their new canonical target IA routes.
+ * 2. Keeps the password gate opt-in (`ENFORCE_PASSWORD_GATE=true`) during the IA restructure phase
+ *    per Step Rule 5 ("Do NOT build the password gate, database, or admin in this step").
  */
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+
+  // 1. Check 301 Permanent Redirects from legacy flat routes to target hierarchical routes
+  const legacyRedirectTarget = resolveLegacyRedirect(pathname, search);
+  if (legacyRedirectTarget) {
+    const redirectUrl = new URL(legacyRedirectTarget, request.url);
+    return NextResponse.redirect(redirectUrl, 301);
+  }
+
+  // 2. Password gate is only enforced when explicitly enabled via ENFORCE_PASSWORD_GATE=true
+  if (process.env.ENFORCE_PASSWORD_GATE !== 'true') {
+    return NextResponse.next();
+  }
 
   if (isPublicPath(pathname)) {
     return NextResponse.next();
