@@ -34,8 +34,14 @@ import {
   softDeleteEntity,
 } from '../src/core/engines';
 import { createLiveSearchEngine } from '../src/core/search';
+import {
+  clearAuditEvents,
+  getStorageDiagnostics,
+  listAuditEvents,
+  recordAuditEvent,
+} from '../src/core/audit';
 import { db } from '../src/lib/db';
-import { proxy } from '../proxy';
+import { isPasswordGateEnforced, proxy } from '../proxy';
 
 describe('Target IA Central Registry (src/core/registry.ts)', () => {
   it('defines the 10 target groups across Personal (6) and Professional (4) sections', () => {
@@ -324,5 +330,38 @@ describe('Shared Engines (src/core/engines.ts) & Global Search', () => {
     expect(canonicalizeRoute(firstHit.route)).toBe(
       '/professional/network-security/firewall-reviewer',
     );
+  });
+
+  it('records and queries Admin Audit Log events and storage diagnostics, and enforces password gate when SITE_PASSWORD_HASH is set', async () => {
+    await clearAuditEvents();
+    await recordAuditEvent({
+      category: 'module',
+      action: 'Module Enabled',
+      detail: 'Bills (bills)',
+    });
+    const events = await listAuditEvents(10);
+    expect(events).toHaveLength(1);
+    expect(events[0].action).toBe('Module Enabled');
+
+    const diag = await getStorageDiagnostics();
+    expect(diag.totalTables).toBe(13);
+
+    const origSiteHash = process.env.SITE_PASSWORD_HASH;
+    try {
+      process.env.SITE_PASSWORD_HASH = 'scrypt$16384$8$1$salt$hash';
+      expect(isPasswordGateEnforced()).toBe(true);
+
+      const pageReq = new NextRequest('https://personal.jyotirmoyb.com/personal/money/bills');
+      const pageRes = await proxy(pageReq);
+      expect(pageRes.status).toBe(307);
+      expect(pageRes.headers.get('location')).toContain('/login?next=%2Fpersonal%2Fmoney%2Fbills');
+
+      const apiReq = new NextRequest('https://personal.jyotirmoyb.com/api/ai');
+      const apiRes = await proxy(apiReq);
+      expect(apiRes.status).toBe(401);
+    } finally {
+      if (origSiteHash === undefined) delete process.env.SITE_PASSWORD_HASH;
+      else process.env.SITE_PASSWORD_HASH = origSiteHash;
+    }
   });
 });

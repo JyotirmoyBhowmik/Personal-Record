@@ -16,10 +16,12 @@ export interface RepositoryListOptions {
 
 /**
  * Standard repository contract across Personal-Record modules.
- * Abstracts the underlying storage engine (currently IndexedDB via Dexie)
- * so a future server database adapter can be swapped in transparently.
+ * Abstracts the underlying storage engine (IndexedDB offline-first + Neon Postgres sync via /api/records).
  */
-export interface RecordRepository<T extends BaseEntity, Draft = Omit<T, 'id' | 'createdAt' | 'updatedAt'>> {
+export interface RecordRepository<
+  T extends BaseEntity,
+  Draft = Omit<T, 'id' | 'createdAt' | 'updatedAt'>,
+> {
   readonly name: string;
   list(options?: RepositoryListOptions): Promise<T[]>;
   get(id: string): Promise<T | null>;
@@ -63,7 +65,32 @@ function matchesSearch<T extends BaseEntity>(
 }
 
 /**
- * Creates a RecordRepository backed by a dedicated Dexie IndexedDB table.
+ * Best-effort write-through to Neon Postgres via /api/records when running in browser.
+ * Never blocks or fails offline-first IndexedDB operations.
+ */
+function mirrorToPostgresApi(body: {
+  op: 'upsert' | 'delete';
+  collection: string;
+  recordId: string;
+  payload?: unknown;
+  hard?: boolean;
+}): void {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+  void fetch('/api/records', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'fetch',
+    },
+    body: JSON.stringify(body),
+  }).catch(() => {
+    // Offline or Neon DB not configured; local IndexedDB copy remains authoritative
+  });
+}
+
+/**
+ * Creates a RecordRepository backed by a dedicated Dexie IndexedDB table
+ * with automatic write-through to /api/records when Neon Postgres is configured.
  */
 export function createDexieTableRepository<
   T extends BaseEntity,
@@ -90,6 +117,12 @@ export function createDexieTableRepository<
         updatedAt: now,
       } as unknown as T;
       await table.put(entity);
+      mirrorToPostgresApi({
+        op: 'upsert',
+        collection: name,
+        recordId: entity.id,
+        payload: entity,
+      });
       return entity;
     },
     async update(id, patch) {
@@ -102,6 +135,12 @@ export function createDexieTableRepository<
         updatedAt: new Date().toISOString(),
       };
       await table.put(updated);
+      mirrorToPostgresApi({
+        op: 'upsert',
+        collection: name,
+        recordId: id,
+        payload: updated,
+      });
       return updated;
     },
     async archive(id, archived = true) {
@@ -112,12 +151,25 @@ export function createDexieTableRepository<
       if (!existing) return false;
       if (options?.hard) {
         await table.delete(id);
+        mirrorToPostgresApi({
+          op: 'delete',
+          collection: name,
+          recordId: id,
+          hard: true,
+        });
         return true;
       }
-      await table.put({
+      const softDeleted: T = {
         ...existing,
         deletedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
+      };
+      await table.put(softDeleted);
+      mirrorToPostgresApi({
+        op: 'delete',
+        collection: name,
+        recordId: id,
+        hard: false,
       });
       return true;
     },
@@ -129,8 +181,8 @@ export function createDexieTableRepository<
 }
 
 /**
- * Creates a RecordRepository backed by a JSON array in `db.moduleStates` (key-value store
- * used by lightweight personal & professional modules).
+ * Creates a RecordRepository backed by a JSON array in `db.moduleStates`
+ * with automatic write-through to /api/records when Neon Postgres is configured.
  */
 export function createModuleStateRepository<
   T extends BaseEntity,
@@ -167,6 +219,12 @@ export function createModuleStateRepository<
         updatedAt: now,
       } as unknown as T;
       await writeAll([...all, entity]);
+      mirrorToPostgresApi({
+        op: 'upsert',
+        collection: `module:${moduleId}`,
+        recordId: entity.id,
+        payload: entity,
+      });
       return entity;
     },
     async update(id, patch) {
@@ -182,6 +240,12 @@ export function createModuleStateRepository<
       const next = [...all];
       next[idx] = updated;
       await writeAll(next);
+      mirrorToPostgresApi({
+        op: 'upsert',
+        collection: `module:${moduleId}`,
+        recordId: id,
+        payload: updated,
+      });
       return updated;
     },
     async archive(id, archived = true) {
@@ -193,6 +257,12 @@ export function createModuleStateRepository<
       if (idx === -1) return false;
       if (options?.hard) {
         await writeAll(all.filter((item) => item.id !== id));
+        mirrorToPostgresApi({
+          op: 'delete',
+          collection: `module:${moduleId}`,
+          recordId: id,
+          hard: true,
+        });
         return true;
       }
       const next = [...all];
@@ -202,12 +272,95 @@ export function createModuleStateRepository<
         updatedAt: new Date().toISOString(),
       };
       await writeAll(next);
+      mirrorToPostgresApi({
+        op: 'delete',
+        collection: `module:${moduleId}`,
+        recordId: id,
+        hard: false,
+      });
       return true;
     },
     async search(query, fields) {
       const active = await this.list();
       return active.filter((item) => matchesSearch(item, query, fields));
     },
+  };
+}
+
+/**
+ * Pushes a full snapshot of local IndexedDB tables to Neon Postgres (/api/records)
+ * when DATABASE_URL is configured on the server.
+ */
+export async function syncLocalDatabaseToPostgres(): Promise<{
+  ok: boolean;
+  configured: boolean;
+  syncedCount: number;
+}> {
+  const [
+    moduleStates,
+    vaultItems,
+    notesEntries,
+    shoppingLists,
+    shoppingItems,
+    wardrobeItems,
+    wardrobeOutfits,
+    kitchenItems,
+    kitchenRecipes,
+    personalThings,
+    homeRooms,
+    homeItems,
+  ] = await Promise.all([
+    db.moduleStates.toArray(),
+    db.vaultItems.toArray(),
+    db.notesEntries.toArray(),
+    db.shoppingLists.toArray(),
+    db.shoppingItems.toArray(),
+    db.wardrobeItems.toArray(),
+    db.wardrobeOutfits.toArray(),
+    db.kitchenItems.toArray(),
+    db.kitchenRecipes.toArray(),
+    db.personalThings.toArray(),
+    db.homeRooms.toArray(),
+    db.homeItems.toArray(),
+  ]);
+
+  const res = await fetch('/api/records', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'fetch',
+    },
+    body: JSON.stringify({
+      op: 'sync-snapshot',
+      snapshot: {
+        moduleStates,
+        vaultItems,
+        notesEntries,
+        shoppingLists,
+        shoppingItems,
+        wardrobeItems,
+        wardrobeOutfits,
+        kitchenItems,
+        kitchenRecipes,
+        personalThings,
+        homeRooms,
+        homeItems,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    return { ok: false, configured: false, syncedCount: 0 };
+  }
+  const data = (await res.json()) as {
+    ok?: boolean;
+    configured?: boolean;
+    syncedCount?: number;
+  };
+  return {
+    ok: Boolean(data.ok),
+    configured: Boolean(data.configured),
+    syncedCount: data.syncedCount ?? 0,
   };
 }
 

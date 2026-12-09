@@ -30,11 +30,19 @@ function isPublicPath(pathname: string): boolean {
   return false;
 }
 
+export function isPasswordGateEnforced(): boolean {
+  if (process.env.ENFORCE_PASSWORD_GATE === 'true') return true;
+  if (process.env.ENFORCE_PASSWORD_GATE === 'false') return false;
+  return Boolean(
+    process.env.SITE_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD_HASH?.trim(),
+  );
+}
+
 /**
  * Next.js 16 proxy:
- * 1. Emits HTTP 301 Permanent Redirects for all 33 legacy routes to their new canonical target IA routes.
- * 2. Keeps the password gate opt-in (`ENFORCE_PASSWORD_GATE=true`) during the IA restructure phase
- *    per Step Rule 5 ("Do NOT build the password gate, database, or admin in this step").
+ * 1. Emits HTTP 301 Permanent Redirects for all 33 legacy routes to their canonical target IA routes.
+ * 2. Enforces the server-side password gate automatically whenever SITE_PASSWORD_HASH,
+ *    ADMIN_PASSWORD_HASH, or ENFORCE_PASSWORD_GATE=true is configured.
  */
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
@@ -46,8 +54,8 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(redirectUrl, 301);
   }
 
-  // 2. Password gate is only enforced when explicitly enabled via ENFORCE_PASSWORD_GATE=true
-  if (process.env.ENFORCE_PASSWORD_GATE !== 'true') {
+  // 2. Enforce password gate when SITE_PASSWORD_HASH / ADMIN_PASSWORD_HASH / ENFORCE_PASSWORD_GATE=true is set
+  if (!isPasswordGateEnforced()) {
     return NextResponse.next();
   }
 

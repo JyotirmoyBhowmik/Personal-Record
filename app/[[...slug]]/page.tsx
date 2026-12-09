@@ -6,6 +6,7 @@ import {
   sanitizeRedirectPath,
   verifySessionToken,
 } from '../../src/lib/auth-token';
+import { isPasswordGateEnforced } from '../../proxy';
 import { ClientApp } from '../../src/ClientApp';
 
 export const dynamic = 'force-dynamic';
@@ -15,7 +16,7 @@ export default async function CatchAllHubPage({
 }: {
   params: Promise<{ slug?: string[] }>;
 }) {
-  if (process.env.ENFORCE_PASSWORD_GATE === 'true') {
+  if (isPasswordGateEnforced()) {
     const cookieStore = await cookies();
     const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
     const session = await verifySessionToken(token);

@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { checkRateLimit } from '../../api/_lib/security';
+import { isPasswordGateEnforced } from '../../proxy';
 import { verifyRequestSession, verifySameOriginRequest } from './auth-server';
 import type { SessionPayload } from './auth-token';
 
@@ -24,7 +25,7 @@ export interface GuardFailure {
 
 /**
  * Defense-in-depth guard for all protected mutating /api/* routes:
- * 1. Verifies signed HttpOnly session cookie when ENFORCE_PASSWORD_GATE=true
+ * 1. Verifies signed HttpOnly session cookie when password gate is enforced
  * 2. Verifies same-origin Origin/Host (or X-Requested-With) to prevent CSRF
  * 3. Enforces per-IP sliding-window rate limiting
  */
@@ -33,7 +34,7 @@ export async function requireAuthenticatedApiPost(
   routeKey: string,
   maxPerMinute: number,
 ): Promise<GuardResult | GuardFailure> {
-  const enforceGate = process.env.ENFORCE_PASSWORD_GATE === 'true';
+  const enforceGate = isPasswordGateEnforced();
   let session = await verifyRequestSession(request.headers);
 
   if (enforceGate && !session) {

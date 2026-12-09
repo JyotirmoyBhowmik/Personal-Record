@@ -354,10 +354,10 @@ export default function App() {
                    ========================================================= */}
                 <Route path="/admin" element={<AdminModulesPage />} />
                 <Route path="/admin/modules" element={<AdminModulesPage />} />
-                <Route path="/admin/settings" element={<SettingsPage />} />
-                <Route path="/admin/email-alerts" element={<SettingsPage />} />
-                <Route path="/admin/security" element={<SettingsPage />} />
-                <Route path="/admin/data" element={<SettingsPage />} />
+                <Route path="/admin/settings" element={<AdminModulesPage />} />
+                <Route path="/admin/email-alerts" element={<AdminModulesPage />} />
+                <Route path="/admin/security" element={<AdminModulesPage />} />
+                <Route path="/admin/data" element={<AdminModulesPage />} />
                 <Route path="/admin/audit-log" element={<AdminModulesPage />} />
 
                 {/* Planned Module Slots */}
