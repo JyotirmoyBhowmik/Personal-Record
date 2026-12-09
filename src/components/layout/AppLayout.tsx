@@ -1,11 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
+  ChevronDown,
+  ChevronRight,
   Download,
   Home,
+  LayoutGrid,
   Lock,
   Menu,
   Moon,
+  Plus,
   Search,
   Settings,
   Sun,
@@ -13,10 +17,18 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { MODULES, PERSONAL_CATEGORIES, PROFESSIONAL_CATEGORIES } from '../../lib/modules';
+import {
+  ACCENT_ICON_CLASSES,
+  ACCENT_SURFACE_CLASSES,
+  HOME_QUICK_ADD_ACTIONS,
+  MODULE_GROUPS,
+  MODULE_REGISTRY_BY_ID,
+  getModulesByGroup,
+} from '../../core/moduleRegistry';
 import { useOnlineStatus, usePWAInstall } from '../../hooks/usePWAInstall';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/primitives';
+import { CommandPalette, GlobalSearchInput } from './GlobalSearch';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -27,7 +39,7 @@ export const PWAInstallButton: React.FC = () => {
   if (isInstallable) {
     return (
       <Button variant="outline" size="sm" onClick={() => void install()}>
-        <Download className="h-3.5 w-3.5" />
+        <Download className="h-3.5 w-3.5" aria-hidden="true" />
         Install App
       </Button>
     );
@@ -37,7 +49,7 @@ export const PWAInstallButton: React.FC = () => {
     return (
       <>
         <Button variant="outline" size="sm" onClick={() => setShowIOSGuide(true)}>
-          <Download className="h-3.5 w-3.5" />
+          <Download className="h-3.5 w-3.5" aria-hidden="true" />
           Install iOS
         </Button>
         {showIOSGuide && (
@@ -46,8 +58,12 @@ export const PWAInstallButton: React.FC = () => {
             role="dialog"
             aria-modal="true"
             aria-label="Install on iPhone or iPad"
+            onClick={() => setShowIOSGuide(false)}
           >
-            <div className="w-full max-w-sm rounded-lg border border-border bg-card p-6">
+            <div
+              className="w-full max-w-sm rounded-lg border border-border bg-card p-6"
+              onClick={(e) => e.stopPropagation()}
+            >
               <h3 className="text-base font-semibold text-foreground">Install on iPhone / iPad</h3>
               <p className="mt-2 text-sm text-muted-foreground">
                 1. Tap the <strong>Share</strong> icon in Safari.
@@ -70,14 +86,32 @@ export const PWAInstallButton: React.FC = () => {
 };
 
 export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { theme, toggleTheme, pinConfig, pinUnlocked, lockSession, searchOpen, setSearchOpen } = useApp();
+  const {
+    theme,
+    toggleTheme,
+    pinConfig,
+    pinUnlocked,
+    lockSession,
+    homePrefs,
+    collapsedGroups,
+    toggleGroupCollapsed,
+    searchOpen,
+    setSearchOpen,
+    searchInputRef,
+    focusGlobalSearch,
+    mobileAddOpen,
+    setMobileAddOpen,
+  } = useApp();
   const isOnline = useOnlineStatus();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [query, setQuery] = useState('');
+  const mobileSheetRef = useRef<HTMLDivElement>(null);
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K or '/' opens quick jump; Escape closes; Alt+H Home; Alt+S Settings
+  // Global keyboard shortcuts:
+  // `/` focuses global search field
+  // `Ctrl/Cmd+K` opens command palette
+  // `Alt+H` Home, `Alt+S` Settings, `Escape` closes drawers/sheets
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -91,11 +125,13 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen(!searchOpen);
-      } else if (e.key === '/' && !inInput) {
+      } else if (e.key === '/' && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        setSearchOpen(true);
-      } else if (e.key === 'Escape' && searchOpen) {
-        setSearchOpen(false);
+        focusGlobalSearch();
+      } else if (e.key === 'Escape') {
+        if (searchOpen) setSearchOpen(false);
+        if (mobileAddOpen) setMobileAddOpen(false);
+        if (mobileMenuOpen) setMobileMenuOpen(false);
       } else if (e.altKey && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         navigate('/');
@@ -106,49 +142,40 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigate, searchOpen, setSearchOpen]);
+  }, [focusGlobalSearch, mobileAddOpen, mobileMenuOpen, navigate, searchOpen, setMobileAddOpen, setSearchOpen]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
-  }, [location.pathname]);
+    setMobileAddOpen(false);
+  }, [location.pathname, setMobileAddOpen]);
 
   const activeModule = useMemo(
-    () => MODULES.find((m) => location.pathname === m.route),
+    () => Object.values(MODULE_REGISTRY_BY_ID).find((m) => location.pathname === m.route),
     [location.pathname],
   );
 
-  const filteredModules = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return MODULES;
-    return MODULES.filter(
-      (m) =>
-        m.title.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q) ||
-        m.shortDesc.toLowerCase().includes(q) ||
-        m.section.includes(q),
-    );
-  }, [query]);
+  const includePlanned = homePrefs.visibleSections.showPlannedModules;
 
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col">
       <div className="flex h-14 items-center justify-between border-b border-border px-4 shrink-0">
         <Link
           to="/"
-          className="font-display text-sm font-bold tracking-tight text-foreground whitespace-nowrap truncate"
+          className="font-display text-sm font-bold tracking-tight text-foreground whitespace-nowrap truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
         >
-          personal.jyotirmoyb.com
+          Personal Record
         </Link>
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-          aria-label="Close navigation menu"
+          className="lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label="Close modules drawer"
         >
-          <X className="h-4 w-4" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6" aria-label="Main navigation">
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Module navigation">
         <div className="space-y-1">
           <NavLink
             to="/"
@@ -162,8 +189,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               )
             }
           >
-            <Home className="h-4 w-4 shrink-0" />
-            <span>Dashboard</span>
+            <Home className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Home</span>
           </NavLink>
           <NavLink
             to="/settings"
@@ -176,82 +203,75 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               )
             }
           >
-            <Settings className="h-4 w-4 shrink-0" />
+            <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Settings &amp; Backup</span>
           </NavLink>
         </div>
 
-        {/* Section A: Personal */}
-        <div>
-          <p className="px-2.5 text-xs font-semibold text-foreground">Personal</p>
-          <div className="mt-2 space-y-3">
-            {PERSONAL_CATEGORIES.map((cat) => (
-              <div key={cat}>
-                <p className="px-2.5 text-[11px] font-medium text-muted-foreground">{cat}</p>
-                <div className="mt-1 space-y-0.5">
-                  {MODULES.filter((m) => m.section === 'personal' && m.category === cat).map((m) => {
-                    const Icon = m.icon;
-                    return (
-                      <NavLink
-                        key={m.id}
-                        to={m.route}
-                        className={({ isActive }) =>
-                          cn(
-                            'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                            isActive
-                              ? 'bg-primary/10 text-primary'
-                              : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-                          )
-                        }
-                      >
-                        <Icon className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{m.title}</span>
-                      </NavLink>
-                    );
-                  })}
-                </div>
+        {/* Data-driven groups generated directly from MODULE_GROUPS & MODULE_REGISTRY */}
+        <div className="space-y-4">
+          {MODULE_GROUPS.map((group) => {
+            const mods = getModulesByGroup(group.id, { includePlanned });
+            if (mods.length === 0) return null;
+            const collapsed = Boolean(collapsedGroups[group.id]);
+            return (
+              <div key={group.id}>
+                <button
+                  type="button"
+                  onClick={() => toggleGroupCollapsed(group.id)}
+                  aria-expanded={!collapsed}
+                  className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs font-semibold text-foreground hover:bg-muted/70 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="truncate">{group.title}</span>
+                  <span className="flex items-center gap-1.5 text-muted-foreground shrink-0">
+                    <span className="font-mono tabular-nums text-[11px]">{mods.length}</span>
+                    {collapsed ? (
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </span>
+                </button>
+                {!collapsed && (
+                  <div className="mt-1 space-y-0.5">
+                    {mods.map((m) => {
+                      const Icon = m.icon;
+                      return (
+                        <NavLink
+                          key={m.id}
+                          to={m.route}
+                          className={({ isActive }) =>
+                            cn(
+                              'flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                              isActive
+                                ? 'bg-primary/10 text-primary'
+                                : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                            )
+                          }
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Icon
+                              className={cn('h-3.5 w-3.5 shrink-0', ACCENT_ICON_CLASSES[m.accentColor])}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{m.title}</span>
+                          </span>
+                          {m.planned && (
+                            <span className="text-[10px] text-muted-foreground shrink-0">Soon</span>
+                          )}
+                        </NavLink>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Section B: Professional */}
-        <div>
-          <p className="px-2.5 text-xs font-semibold text-foreground">Professional</p>
-          <div className="mt-2 space-y-3">
-            {PROFESSIONAL_CATEGORIES.map((cat) => (
-              <div key={cat}>
-                <p className="px-2.5 text-[11px] font-medium text-muted-foreground">{cat}</p>
-                <div className="mt-1 space-y-0.5">
-                  {MODULES.filter((m) => m.section === 'professional' && m.category === cat).map((m) => {
-                    const Icon = m.icon;
-                    return (
-                      <NavLink
-                        key={m.id}
-                        to={m.route}
-                        className={({ isActive }) =>
-                          cn(
-                            'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                            isActive
-                              ? 'bg-primary/10 text-primary'
-                              : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-                          )
-                        }
-                      >
-                        <Icon className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{m.title}</span>
-                      </NavLink>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
+            );
+          })}
         </div>
       </nav>
 
       <div className="border-t border-border p-3 flex items-center justify-between text-xs text-muted-foreground shrink-0">
-        <span>Local IndexedDB</span>
+        <span>personal.jyotirmoyb.com</span>
         <span>India · INR</span>
       </div>
     </div>
@@ -259,14 +279,25 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
   return (
     <div className="min-h-screen bg-background text-foreground flex">
+      {/* Skip to main content link for keyboard & screen-reader users */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       {/* Desktop sidebar */}
-      <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-border bg-card">
+      <aside
+        aria-label="Sidebar"
+        className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-border bg-card"
+      >
         {renderSidebarContent()}
       </aside>
 
-      {/* Mobile drawer */}
+      {/* Mobile modules drawer */}
       {mobileMenuOpen && (
-        <div className="no-print fixed inset-0 z-50 lg:hidden flex">
+        <div className="no-print fixed inset-0 z-50 lg:hidden flex" role="dialog" aria-modal="true" aria-label="Modules menu">
           <div
             className="fixed inset-0 bg-black/50"
             onClick={() => setMobileMenuOpen(false)}
@@ -280,55 +311,65 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
       {/* Main content area */}
       <div className="flex-1 flex flex-col lg:pl-64 min-w-0">
-        {/* Top bar */}
-        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-border bg-card/95 backdrop-blur-xs px-4 lg:px-8">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
-              aria-label="Open navigation menu"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-            <div className="flex items-center gap-2 text-sm min-w-0 truncate">
-              <Link
-                to="/"
-                className="text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap shrink-0"
-              >
-                Hub
-              </Link>
-              {activeModule ? (
-                <>
-                  <span className="text-muted-foreground" aria-hidden="true">/</span>
-                  <span className="text-muted-foreground capitalize hidden sm:inline whitespace-nowrap shrink-0">
-                    {activeModule.section}
-                  </span>
-                  <span className="text-muted-foreground hidden sm:inline" aria-hidden="true">/</span>
-                  <span className="font-medium text-foreground truncate">{activeModule.title}</span>
-                </>
-              ) : location.pathname === '/settings' ? (
-                <>
-                  <span className="text-muted-foreground" aria-hidden="true">/</span>
-                  <span className="font-medium text-foreground whitespace-nowrap">Settings</span>
-                </>
-              ) : null}
-            </div>
-          </div>
-
+        {/* Top bar: App name, Global search field, Theme toggle, Settings */}
+        <header className="no-print sticky top-0 z-30 flex h-12 lg:h-14 items-center justify-between gap-3 border-b border-border bg-card/95 backdrop-blur-xs px-3 sm:px-4 lg:px-8">
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setSearchOpen(true)}
-              className="inline-flex items-center gap-2 h-9 rounded-md border border-border bg-background px-3 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-              aria-label="Search modules"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label="Open modules navigation"
             >
-              <Search className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline whitespace-nowrap">Search modules</span>
-              <kbd className="hidden md:inline font-mono text-[11px] text-muted-foreground">Ctrl K</kbd>
+              <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
+            <Link
+              to="/"
+              className="lg:hidden font-display text-sm font-bold tracking-tight text-foreground whitespace-nowrap shrink-0"
+            >
+              Personal Record
+            </Link>
+            <div className="hidden lg:flex items-center gap-2 text-sm min-w-0">
+              <Link
+                to="/"
+                className="font-display font-semibold text-foreground hover:text-primary transition-colors whitespace-nowrap shrink-0"
+              >
+                Home
+              </Link>
+              {activeModule && (
+                <>
+                  <span className="text-muted-foreground" aria-hidden="true">/</span>
+                  <span className="font-medium text-muted-foreground truncate max-w-[200px]">
+                    {activeModule.title}
+                  </span>
+                </>
+              )}
+              {location.pathname === '/settings' && (
+                <>
+                  <span className="text-muted-foreground" aria-hidden="true">/</span>
+                  <span className="font-medium text-muted-foreground whitespace-nowrap">Settings</span>
+                </>
+              )}
+            </div>
+          </div>
 
-            <PWAInstallButton />
+          {/* Inline global search field (desktop & tablet; mobile uses bottom Search tab or compact trigger) */}
+          <div className="hidden sm:flex flex-1 justify-center min-w-0 px-2">
+            <GlobalSearchInput
+              inputRef={searchInputRef}
+              onOpenPalette={() => setSearchOpen(true)}
+            />
+          </div>
+
+          {/* Right controls: Theme toggle, Lock (if unlocked), Settings */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              className="sm:hidden inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label="Search modules and records"
+            >
+              <Search className="h-4 w-4" aria-hidden="true" />
+            </button>
 
             {pinConfig?.enabled && pinUnlocked && (
               <Button
@@ -336,108 +377,175 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                 size="sm"
                 onClick={lockSession}
                 title="Lock sensitive modules"
+                aria-label="Lock sensitive modules"
               >
-                <Lock className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Lock</span>
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden md:inline">Lock</span>
               </Button>
             )}
 
             <button
               type="button"
               onClick={toggleTheme}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
             >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {theme === 'dark' ? (
+                <Sun className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Moon className="h-4 w-4" aria-hidden="true" />
+              )}
             </button>
+
+            <Link
+              to="/settings"
+              aria-label="Settings and backup"
+              className={cn(
+                'inline-flex h-10 w-10 items-center justify-center rounded-md border border-border bg-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                location.pathname === '/settings'
+                  ? 'text-primary border-primary/40 bg-primary/5'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <Settings className="h-4 w-4" aria-hidden="true" />
+            </Link>
           </div>
         </header>
 
-        <main className="flex-1 px-4 py-6 lg:px-8 lg:py-8 max-w-[1280px] w-full mx-auto">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 px-4 pt-5 pb-20 lg:px-8 lg:py-8 max-w-[1360px] w-full mx-auto focus:outline-none"
+        >
           {children}
         </main>
       </div>
+
+      {/* Mobile Bottom Navigation Bar: Home, Search, Add, Modules */}
+      <nav
+        aria-label="Mobile navigation"
+        className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 border-t border-border bg-card/95 backdrop-blur-md"
+      >
+        <div className="grid h-full grid-cols-4 items-center">
+          <Link
+            to="/"
+            aria-current={location.pathname === '/' ? 'page' : undefined}
+            className={cn(
+              'flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[11px] font-medium transition-colors',
+              location.pathname === '/' ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Home className="h-5 w-5" aria-hidden="true" />
+            <span>Home</span>
+          </Link>
+
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            className={cn(
+              'flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+              searchOpen ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Search className="h-5 w-5" aria-hidden="true" />
+            <span>Search</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileAddOpen(true)}
+            className={cn(
+              'flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+              mobileAddOpen ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Plus className="h-5 w-5" aria-hidden="true" />
+            <span>Add</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className={cn(
+              'flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+              mobileMenuOpen ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <LayoutGrid className="h-5 w-5" aria-hidden="true" />
+            <span>Modules</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Mobile Quick Add Bottom Sheet */}
+      {mobileAddOpen && (
+        <div
+          className="no-print lg:hidden fixed inset-0 z-50 flex items-end bg-black/50 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick add item"
+          onClick={() => setMobileAddOpen(false)}
+        >
+          <div
+            ref={mobileSheetRef}
+            className="w-full rounded-t-2xl border-t border-border bg-card p-5 pb-8 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-border" aria-hidden="true" />
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-semibold text-foreground">Quick Add</h2>
+              <button
+                type="button"
+                onClick={() => setMobileAddOpen(false)}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                aria-label="Close quick add sheet"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              {HOME_QUICK_ADD_ACTIONS.map((action) => {
+                const Icon = action.icon;
+                return (
+                  <button
+                    key={action.moduleId}
+                    type="button"
+                    onClick={() => {
+                      setMobileAddOpen(false);
+                      navigate(action.route);
+                    }}
+                    className="flex min-h-[48px] items-center gap-3 rounded-lg border border-border bg-background px-4 py-3 text-left text-sm font-medium text-foreground hover:bg-muted transition-colors cursor-pointer"
+                  >
+                    <span
+                      className={cn(
+                        'flex h-8 w-8 items-center justify-center rounded-md shrink-0',
+                        ACCENT_SURFACE_CLASSES[action.accentColor],
+                      )}
+                    >
+                      <Icon className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <span className="truncate">{action.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Offline indicator */}
       {!isOnline && (
         <div
           role="status"
-          className="no-print fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-600 px-3 py-2 text-xs font-medium text-white shadow-sm"
+          className="no-print fixed bottom-16 lg:bottom-4 left-4 z-50 flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-600 px-3 py-2 text-xs font-medium text-white shadow-sm"
         >
-          <WifiOff className="h-3.5 w-3.5" />
-          <span>Offline Mode — Local personal modules remain available.</span>
+          <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Offline Mode — Local modules remain available.</span>
         </div>
       )}
 
-      {/* Command palette quick jump */}
-      {searchOpen && (
-        <div
-          className="no-print fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-16 px-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Quick module search"
-          onClick={() => setSearchOpen(false)}
-        >
-          <div
-            className="w-full max-w-lg rounded-lg border border-border bg-card shadow-lg overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center border-b border-border px-3">
-              <Search className="h-4 w-4 text-muted-foreground shrink-0" />
-              <input
-                autoFocus
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Jump to module (e.g. tax, firewall, vault, gst)..."
-                className="h-12 w-full bg-transparent px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setSearchOpen(false)}
-                className="rounded p-1 text-muted-foreground hover:text-foreground"
-                aria-label="Close search"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="max-h-80 overflow-y-auto divide-y divide-border">
-              {filteredModules.length === 0 ? (
-                <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-                  No modules match &ldquo;{query}&rdquo;.
-                </p>
-              ) : (
-                filteredModules.map((m) => {
-                  const Icon = m.icon;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        setSearchOpen(false);
-                        setQuery('');
-                        navigate(m.route);
-                      }}
-                      className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-muted transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <Icon className="h-4 w-4 text-primary shrink-0" />
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-foreground truncate">{m.title}</div>
-                          <div className="text-xs text-muted-foreground truncate">{m.shortDesc}</div>
-                        </div>
-                      </div>
-                      <span className="text-xs text-muted-foreground capitalize whitespace-nowrap shrink-0">
-                        {m.section}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Command Palette (Ctrl/Cmd + K) */}
+      <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   );
 };

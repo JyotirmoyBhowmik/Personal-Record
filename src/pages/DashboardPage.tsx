@@ -1,310 +1,672 @@
-import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { ArrowRight, Clock, Lock, Search, Star } from 'lucide-react';
 import {
-  MODULES,
-  MODULE_BY_ID,
-  PERSONAL_CATEGORIES,
-  PROFESSIONAL_CATEGORIES,
-  type ModuleDefinition,
-} from '../lib/modules';
-import { db, toggleFavoriteModule } from '../lib/db';
-import { Card, Input, SegmentedTabs } from '../components/ui/primitives';
+  AlertTriangle,
+  ArrowRight,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  GripVertical,
+  Lock,
+  Plus,
+  Star,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  ACCENT_ICON_CLASSES,
+  ACCENT_SURFACE_CLASSES,
+  HOME_QUICK_ADD_ACTIONS,
+  MODULE_GROUPS,
+  MODULE_REGISTRY_BY_ID,
+  getAllModuleSummaries,
+  getModulesByGroup,
+  getNeedsAttentionItems,
+  getRecentRecords,
+  recordRecentRecord,
+  type AttentionItem,
+  type ModuleRegistryEntry,
+  type RecentRecordEntry,
+} from '../core/moduleRegistry';
+import { db } from '../lib/db';
+import { useApp } from '../context/AppContext';
+import { Card, StatusText } from '../components/ui/primitives';
+import { cn } from '../lib/utils';
 
-export const DashboardPage: React.FC = () => {
-  const [search, setSearch] = useState('');
-  const [sectionFilter, setSectionFilter] = useState<'all' | 'personal' | 'professional'>('all');
+function getGreetingAndDate(): { greeting: string; dateLabel: string } {
+  const now = new Date();
+  const hour = now.getHours();
+  const greeting =
+    hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const dateLabel = new Intl.DateTimeFormat('en-IN', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(now);
+  return { greeting, dateLabel };
+}
 
-  const favorites = useLiveQuery(() => db.favorites.toArray(), [], []);
-  const recents = useLiveQuery(
-    () => db.recents.orderBy('visitedAt').reverse().limit(6).toArray(),
-    [],
-    [],
-  );
-  const storedCount = useLiveQuery(() => db.moduleStates.count(), [], 0);
-  const vaultCount = useLiveQuery(() => db.vaultItems.count(), [], 0);
+function formatRelativeTime(iso: string): string {
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(ms) || ms < 60_000) return 'Just now';
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+}
 
-  const favIds = useMemo(() => new Set(favorites.map((f) => f.moduleId)), [favorites]);
+interface ModuleLauncherCardProps {
+  mod: ModuleRegistryEntry;
+  summary: string | undefined;
+  summariesLoading: boolean;
+  isPinned: boolean;
+  onTogglePin: (moduleId: string, title: string) => void;
+}
 
-  const filteredModules = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return MODULES.filter((m) => {
-      if (sectionFilter !== 'all' && m.section !== sectionFilter) return false;
-      if (!q) return true;
-      return (
-        m.title.toLowerCase().includes(q) ||
-        m.shortDesc.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q)
-      );
-    });
-  }, [search, sectionFilter]);
+const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
+  mod,
+  summary,
+  summariesLoading,
+  isPinned,
+  onTogglePin,
+}) => {
+  const navigate = useNavigate();
+  const Icon = mod.icon;
+  const pressTimerRef = useRef<number | null>(null);
+  const longPressedRef = useRef(false);
 
-  const favoriteModules = useMemo(
-    () => favorites.map((f) => MODULE_BY_ID[f.moduleId]).filter(Boolean),
-    [favorites],
-  );
-
-  const recentModules = useMemo(
-    () => recents.map((r) => MODULE_BY_ID[r.moduleId]).filter(Boolean),
-    [recents],
-  );
-
-  const renderCard = (m: ModuleDefinition) => {
-    const Icon = m.icon;
-    const isFav = favIds.has(m.id);
-    return (
-      <div
-        key={m.id}
-        className="group relative flex flex-col justify-between rounded-lg border border-border bg-card p-4 transition-colors duration-150 hover:border-primary/50"
-      >
-        <div>
-          <div className="flex items-start justify-between gap-2">
-            <Link
-              to={m.route}
-              className="flex items-center gap-2.5 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
-            >
-              <Icon className="h-4 w-4 text-primary shrink-0" />
-              <h3 className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors truncate">
-                {m.title}
-              </h3>
-            </Link>
-            <button
-              type="button"
-              onClick={() => void toggleFavoriteModule(m.id)}
-              aria-label={isFav ? `Remove ${m.title} from favorites` : `Favorite ${m.title}`}
-              className="rounded p-1 text-muted-foreground hover:text-amber-500 transition-colors shrink-0 cursor-pointer"
-            >
-              <Star className={isFav ? 'h-3.5 w-3.5 fill-amber-500 text-amber-500' : 'h-3.5 w-3.5'} />
-            </button>
-          </div>
-          <p className="mt-2 text-xs leading-relaxed text-muted-foreground line-clamp-2">
-            {m.shortDesc}
-          </p>
-        </div>
-
-        <div className="mt-4 pt-3 border-t border-border/70 flex items-center justify-between text-xs text-muted-foreground">
-          <div className="flex items-center gap-1.5 truncate">
-            <span>{m.offlineCapable ? 'Offline' : 'Server'}</span>
-            {m.aiPowered && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>AI</span>
-              </>
-            )}
-            {m.sensitive && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1">
-                  <Lock className="h-3 w-3" />
-                  PIN
-                </span>
-              </>
-            )}
-          </div>
-          <Link
-            to={m.route}
-            className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary transition-colors whitespace-nowrap shrink-0"
-          >
-            Open
-            <ArrowRight className="h-3 w-3" />
-          </Link>
-        </div>
-      </div>
-    );
+  const clearTimer = () => {
+    if (pressTimerRef.current !== null) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
+    }
   };
 
-  const renderSection = (
-    title: string,
-    subtitle: string,
-    section: 'personal' | 'professional',
-    categories: readonly string[],
-  ) => {
-    const inSection = filteredModules.filter((m) => m.section === section);
-    if (inSection.length === 0) return null;
+  const handlePointerDown = (e: React.PointerEvent) => {
+    // Only trigger long-press on primary button / touch on card surface (not nested buttons)
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    longPressedRef.current = false;
+    clearTimer();
+    pressTimerRef.current = window.setTimeout(() => {
+      longPressedRef.current = true;
+      onTogglePin(mod.id, mod.title);
+    }, 520);
+  };
 
-    return (
-      <section className="space-y-6">
-        <div className="border-b border-border pb-3">
-          <h2 className="text-lg font-bold tracking-tight text-foreground">{title}</h2>
-          <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>
-        </div>
-
-        <div className="space-y-6">
-          {categories.map((cat) => {
-            const items = inSection.filter((m) => m.category === cat);
-            if (items.length === 0) return null;
-            return (
-              <div key={cat} className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-foreground">{cat}</h3>
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {items.length} {items.length === 1 ? 'module' : 'modules'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-                  {items.map(renderCard)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-    );
+  const handleCardClick = (e: React.MouseEvent) => {
+    if (longPressedRef.current) {
+      e.preventDefault();
+      longPressedRef.current = false;
+    }
   };
 
   return (
-    <div className="space-y-8">
-      {/* Header & Workspace Controls */}
-      <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <p className="text-xs text-muted-foreground">
-            personal.jyotirmoyb.com · Local-First Workspace · India (INR / GST)
-          </p>
-          <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
-            Personal &amp; Architecture Command Hub
-          </h1>
-          <p className="mt-1.5 text-sm text-muted-foreground max-w-2xl">
-            27 self-contained tools for Indian personal finance, household logistics, network security auditing, cloud reliability, and consulting operations.
-          </p>
-        </div>
+    <div
+      onPointerDown={handlePointerDown}
+      onPointerUp={clearTimer}
+      onPointerCancel={clearTimer}
+      onPointerLeave={clearTimer}
+      className={cn(
+        'group relative flex flex-col justify-between rounded-lg border border-border bg-card p-3.5 sm:p-4 transition-colors duration-150 hover:border-primary/50',
+        mod.planned && 'bg-card/70',
+      )}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <Link
+          to={mod.route}
+          onClick={handleCardClick}
+          className="flex items-center gap-2.5 min-w-0 flex-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+        >
+          <span
+            className={cn(
+              'flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-md shrink-0',
+              ACCENT_SURFACE_CLASSES[mod.accentColor],
+            )}
+          >
+            <Icon className="h-4 w-4" aria-hidden="true" />
+          </span>
+          <span className="min-w-0">
+            <span className="block text-sm font-semibold text-foreground group-hover:text-primary transition-colors truncate">
+              {mod.title}
+            </span>
+          </span>
+        </Link>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter modules..."
-              className="pl-9"
-              aria-label="Filter modules"
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onTogglePin(mod.id, mod.title)}
+            aria-label={isPinned ? `Unpin ${mod.title}` : `Pin ${mod.title}`}
+            aria-pressed={isPinned}
+            title={isPinned ? 'Unpin module' : 'Pin module (or long-press card)'}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-amber-500 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Star
+              aria-hidden="true"
+              className={isPinned ? 'h-3.5 w-3.5 fill-amber-500 text-amber-500' : 'h-3.5 w-3.5'}
             />
-          </div>
-          <SegmentedTabs
-            value={sectionFilter}
-            onChange={setSectionFilter}
-            options={[
-              { value: 'all', label: 'All (27)' },
-              { value: 'personal', label: 'Personal (12)' },
-              { value: 'professional', label: 'Professional (15)' },
-            ]}
+          </button>
+
+          {mod.quickAdd && (
+            <button
+              type="button"
+              onClick={() => navigate(mod.quickAdd!.route)}
+              aria-label={mod.quickAdd.label}
+              title={mod.quickAdd.label}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-primary/10 hover:text-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* One-line live summary from getSummary() */}
+      <div className="mt-3 pt-2.5 border-t border-border/70 flex items-center justify-between gap-2 text-xs">
+        {summariesLoading ? (
+          <div
+            className="h-4 w-24 rounded bg-muted animate-pulse"
+            aria-hidden="true"
           />
-        </div>
-      </div>
+        ) : (
+          <Link
+            to={mod.route}
+            onClick={handleCardClick}
+            className="text-muted-foreground hover:text-foreground transition-colors truncate font-mono tabular-nums"
+          >
+            {summary ?? 'Ready'}
+          </Link>
+        )}
 
-      {/* Summary strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Total Modules</div>
-          <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-foreground">
-            {MODULES.length}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">12 Personal · 15 Professional</div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Active Datasets</div>
-          <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-foreground">
-            {storedCount}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">Stored in browser IndexedDB</div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Encrypted Vault Docs</div>
-          <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-foreground">
-            {vaultCount}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">AES-256-GCM local cipher</div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Favorites Pinned</div>
-          <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-foreground">
-            {favoriteModules.length}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">Quick access shortcuts</div>
-        </Card>
+        <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground shrink-0">
+          {mod.sensitive && (
+            <Lock className="h-3 w-3" aria-label="PIN-protectable" />
+          )}
+          {mod.planned && <span>Planned</span>}
+        </span>
       </div>
+    </div>
+  );
+};
 
-      {/* Favorites & Recently Used */}
-      {!search && (favoriteModules.length > 0 || recentModules.length > 0) && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {favoriteModules.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                <Star className="h-4 w-4 text-amber-500" />
-                <span>Favorites</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {favoriteModules.map((m) => {
-                  const Icon = m.icon;
-                  return (
-                    <Link
-                      key={m.id}
-                      to={m.route}
-                      className="flex items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 hover:border-primary/50 transition-colors"
-                    >
-                      <Icon className="h-4 w-4 text-primary shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-foreground truncate">{m.title}</div>
-                        <div className="text-xs text-muted-foreground truncate">{m.category}</div>
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
+export const DashboardPage: React.FC = () => {
+  const {
+    homePrefs,
+    collapsedGroups,
+    toggleGroupCollapsed,
+    pinnedIds,
+    togglePinModule,
+    reorderPinnedModules,
+  } = useApp();
+
+  const { greeting, dateLabel } = useMemo(() => getGreetingAndDate(), []);
+
+  // Re-run async summaries, attention items, and recent records whenever IndexedDB changes
+  const dbVersionTick = useLiveQuery(async () => {
+    const [sCount, vCount, fCount, rCount] = await Promise.all([
+      db.moduleStates.count(),
+      db.vaultItems.count(),
+      db.favorites.count(),
+      db.settings.count(),
+    ]);
+    return `${sCount}:${vCount}:${fCount}:${rCount}`;
+  }, [], 'init');
+
+  const [summaries, setSummaries] = useState<Record<string, string>>({});
+  const [summariesLoading, setSummariesLoading] = useState(true);
+  const [attentionItems, setAttentionItems] = useState<AttentionItem[]>([]);
+  const [attentionLoading, setAttentionLoading] = useState(true);
+  const [recentRecords, setRecentRecords] = useState<RecentRecordEntry[]>([]);
+  const [recentLoading, setRecentLoading] = useState(true);
+
+  // Drag-and-drop state for Pinned row
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setSummariesLoading(true);
+    setAttentionLoading(true);
+    setRecentLoading(true);
+
+    void getAllModuleSummaries().then((map) => {
+      if (!active) return;
+      setSummaries(map);
+      setSummariesLoading(false);
+    });
+
+    void getNeedsAttentionItems().then((items) => {
+      if (!active) return;
+      setAttentionItems(items);
+      setAttentionLoading(false);
+    });
+
+    void getRecentRecords(6).then((recs) => {
+      if (!active) return;
+      setRecentRecords(recs);
+      setRecentLoading(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [dbVersionTick]);
+
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const pinnedModules = useMemo(
+    () => pinnedIds.map((id) => MODULE_REGISTRY_BY_ID[id]).filter(Boolean),
+    [pinnedIds],
+  );
+
+  const handleTogglePin = useCallback(
+    (moduleId: string, title: string) => {
+      void togglePinModule(moduleId).then((nowPinned) => {
+        toast.success(nowPinned ? `Pinned ${title}` : `Unpinned ${title}`);
+      });
+    },
+    [togglePinModule],
+  );
+
+  const { visibleSections } = homePrefs;
+
+  return (
+    <div className="space-y-8">
+      {/* Greeting line with the date */}
+      <section aria-labelledby="home-greeting" className="space-y-1">
+        <p className="text-xs font-medium text-muted-foreground">{dateLabel}</p>
+        <h1
+          id="home-greeting"
+          className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground"
+        >
+          {greeting}
+        </h1>
+      </section>
+
+      {/* Quick Add row */}
+      {visibleSections.quickAdd && (
+        <section aria-labelledby="section-quick-add" className="space-y-3">
+          <h2 id="section-quick-add" className="text-sm font-semibold text-foreground">
+            Quick Add
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+            {HOME_QUICK_ADD_ACTIONS.map((action) => {
+              const Icon = action.icon;
+              return (
+                <Link
+                  key={action.moduleId}
+                  to={action.route}
+                  className="flex min-h-[52px] items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-left transition-colors duration-150 hover:border-primary/50 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span
+                    className={cn(
+                      'flex h-8 w-8 items-center justify-center rounded-md shrink-0',
+                      ACCENT_SURFACE_CLASSES[action.accentColor],
+                    )}
+                  >
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <span className="text-xs sm:text-sm font-medium text-foreground leading-snug line-clamp-2">
+                    {action.label}
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Pinned row (star or long-press, drag to reorder) */}
+      {visibleSections.pinned && (
+        <section aria-labelledby="section-pinned" className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 id="section-pinned" className="flex items-center gap-2 text-sm font-semibold text-foreground">
+              <Star className="h-4 w-4 text-amber-500" aria-hidden="true" />
+              <span>Pinned</span>
+            </h2>
+            {pinnedModules.length > 1 && (
+              <span className="text-xs text-muted-foreground">Drag or use arrows to reorder</span>
+            )}
+          </div>
+
+          {pinnedModules.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-border bg-card/50 px-5 py-6 text-center">
+              <p className="text-sm font-medium text-foreground">No pinned modules yet</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Click the star icon or long-press any module card below to pin it here.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+              {pinnedModules.map((mod, idx) => {
+                const Icon = mod.icon;
+                const isOver = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
+                return (
+                  <div
+                    key={mod.id}
+                    draggable
+                    onDragStart={() => setDragIndex(idx)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverIndex(idx);
+                    }}
+                    onDragLeave={() => setDragOverIndex(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragIndex !== null && dragIndex !== idx) {
+                        void reorderPinnedModules(dragIndex, idx);
+                      }
+                      setDragIndex(null);
+                      setDragOverIndex(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragIndex(null);
+                      setDragOverIndex(null);
+                    }}
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5 transition-colors',
+                      isOver && 'border-primary bg-primary/5',
+                    )}
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <GripVertical
+                        className="h-4 w-4 text-muted-foreground shrink-0 cursor-grab hidden sm:block"
+                        aria-hidden="true"
+                      />
+                      <Link
+                        to={mod.route}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+                      >
+                        <Icon
+                          className={cn('h-4 w-4 shrink-0', ACCENT_ICON_CLASSES[mod.accentColor])}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-foreground truncate">{mod.title}</div>
+                          <div className="text-xs text-muted-foreground font-mono tabular-nums truncate">
+                            {summariesLoading ? '...' : (summaries[mod.id] ?? 'Ready')}
+                          </div>
+                        </div>
+                      </Link>
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {pinnedModules.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => void reorderPinnedModules(idx, idx - 1)}
+                            aria-label={`Move ${mod.title} earlier`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30 cursor-pointer"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === pinnedModules.length - 1}
+                            onClick={() => void reorderPinnedModules(idx, idx + 1)}
+                            aria-label={`Move ${mod.title} later`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30 cursor-pointer"
+                          >
+                            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePin(mod.id, mod.title)}
+                        aria-label={`Unpin ${mod.title}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded text-amber-500 hover:bg-muted cursor-pointer"
+                      >
+                        <Star className="h-3.5 w-3.5 fill-amber-500" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
+        </section>
+      )}
 
-          {recentModules.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                <Clock className="h-4 w-4 text-muted-foreground" />
-                <span>Recently Used</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {recentModules.map((m) => {
-                  const Icon = m.icon;
-                  return (
-                    <Link
-                      key={m.id}
-                      to={m.route}
-                      className="flex items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 hover:border-primary/50 transition-colors"
-                    >
-                      <Icon className="h-4 w-4 text-primary shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-foreground truncate">{m.title}</div>
-                        <div className="text-xs text-muted-foreground truncate">{m.category}</div>
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            </div>
+      {/* Needs Attention & Recent Row */}
+      {(visibleSections.needsAttention || visibleSections.recent) && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Needs Attention Card */}
+          {visibleSections.needsAttention && (
+            <section
+              aria-labelledby="section-attention"
+              className={cn(visibleSections.recent ? 'lg:col-span-6' : 'lg:col-span-12')}
+            >
+              <Card className="p-4 sm:p-5">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-border">
+                  <h2
+                    id="section-attention"
+                    className="flex items-center gap-2 text-sm font-semibold text-foreground"
+                  >
+                    <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    <span>Needs Attention</span>
+                  </h2>
+                  {!attentionLoading && (
+                    <span className="text-xs font-mono tabular-nums text-muted-foreground">
+                      {attentionItems.length} {attentionItems.length === 1 ? 'item' : 'items'}
+                    </span>
+                  )}
+                </div>
+
+                {attentionLoading ? (
+                  <div className="mt-3 space-y-2.5" aria-label="Loading attention items">
+                    {[0, 1, 2].map((i) => (
+                      <div key={i} className="h-11 rounded-md bg-muted animate-pulse" />
+                    ))}
+                  </div>
+                ) : attentionItems.length === 0 ? (
+                  <div className="py-6 text-center">
+                    <p className="text-sm font-medium text-foreground">All clear</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      No unchecked shopping items, low kitchen stock, laundry/repair tasks, or warranties expiring within 60 days.
+                    </p>
+                  </div>
+                ) : (
+                  <ul className="mt-2 divide-y divide-border/70">
+                    {attentionItems.slice(0, 8).map((item) => {
+                      const tone =
+                        item.severity === 'high'
+                          ? 'danger'
+                          : item.severity === 'medium'
+                            ? 'warn'
+                            : 'neutral';
+                      const label =
+                        item.severity === 'high'
+                          ? 'Urgent'
+                          : item.severity === 'medium'
+                            ? 'Soon'
+                            : 'Check';
+                      return (
+                        <li key={item.id}>
+                          <Link
+                            to={item.route}
+                            className="flex items-center justify-between gap-3 py-2.5 px-1.5 -mx-1.5 rounded-md hover:bg-muted/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-sm font-medium text-foreground truncate">
+                                {item.title}
+                              </div>
+                              <div className="text-xs text-muted-foreground truncate">
+                                {item.moduleTitle} · {item.detail}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <StatusText tone={tone}>{label}</StatusText>
+                              <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            </div>
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </Card>
+            </section>
+          )}
+
+          {/* Recent Records Row (Last 6 opened or edited across all modules) */}
+          {visibleSections.recent && (
+            <section
+              aria-labelledby="section-recent"
+              className={cn(visibleSections.needsAttention ? 'lg:col-span-6' : 'lg:col-span-12')}
+            >
+              <Card className="p-4 sm:p-5">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-border">
+                  <h2
+                    id="section-recent"
+                    className="flex items-center gap-2 text-sm font-semibold text-foreground"
+                  >
+                    <Clock className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                    <span>Recent Records</span>
+                  </h2>
+                  <span className="text-xs text-muted-foreground">Last 6 touched</span>
+                </div>
+
+                {recentLoading ? (
+                  <div className="mt-3 space-y-2.5" aria-label="Loading recent records">
+                    {[0, 1, 2].map((i) => (
+                      <div key={i} className="h-11 rounded-md bg-muted animate-pulse" />
+                    ))}
+                  </div>
+                ) : recentRecords.length === 0 ? (
+                  <div className="py-6 text-center">
+                    <p className="text-sm font-medium text-foreground">No recent records yet</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Records you open or edit in any module will show up here for fast return.
+                    </p>
+                  </div>
+                ) : (
+                  <ul className="mt-2 divide-y divide-border/70">
+                    {recentRecords.map((rec) => {
+                      const mod = MODULE_REGISTRY_BY_ID[rec.moduleId];
+                      const Icon = mod?.icon;
+                      return (
+                        <li key={rec.key}>
+                          <Link
+                            to={rec.route}
+                            onClick={() => {
+                              void recordRecentRecord({
+                                moduleId: rec.moduleId,
+                                recordId: rec.recordId,
+                                title: rec.title,
+                                subtitle: rec.subtitle,
+                                route: rec.route,
+                              });
+                            }}
+                            className="flex items-center justify-between gap-3 py-2.5 px-1.5 -mx-1.5 rounded-md hover:bg-muted/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {Icon && (
+                                <Icon
+                                  aria-hidden="true"
+                                  className={cn(
+                                    'h-4 w-4 shrink-0',
+                                    mod ? ACCENT_ICON_CLASSES[mod.accentColor] : 'text-primary',
+                                  )}
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-foreground truncate">
+                                  {rec.title}
+                                </div>
+                                <div className="text-xs text-muted-foreground truncate">
+                                  {mod?.title ?? rec.moduleId}
+                                  {rec.subtitle ? ` · ${rec.subtitle}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="text-[11px] font-mono tabular-nums text-muted-foreground whitespace-nowrap shrink-0">
+                              {formatRelativeTime(rec.touchedAt)}
+                            </span>
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </Card>
+            </section>
           )}
         </div>
       )}
 
-      {/* Section A: PERSONAL (strictly first) */}
-      {renderSection(
-        'A. Personal',
-        'Indian personal finance (INR / New & Old Tax Regime), household maintenance, encrypted vault, and learning.',
-        'personal',
-        PERSONAL_CATEGORIES,
-      )}
+      {/* Module Grid by Data-Driven Collapsible Groups */}
+      <div className="space-y-6">
+        {MODULE_GROUPS.map((group) => {
+          const mods = getModulesByGroup(group.id, {
+            includePlanned: visibleSections.showPlannedModules,
+          });
+          if (mods.length === 0) return null;
+          const isCollapsed = Boolean(collapsedGroups[group.id]);
+          const panelId = `group-panel-${group.id}`;
 
-      {/* Section B: PROFESSIONAL (strictly second) */}
-      {renderSection(
-        'B. Professional',
-        'Network & security auditing, cloud platform engineering, AI productivity, and GST small-business operations.',
-        'professional',
-        PROFESSIONAL_CATEGORIES,
-      )}
+          return (
+            <section key={group.id} aria-labelledby={`group-heading-${group.id}`} className="space-y-3">
+              <div className="border-b border-border pb-2.5">
+                <button
+                  type="button"
+                  onClick={() => toggleGroupCollapsed(group.id)}
+                  aria-expanded={!isCollapsed}
+                  aria-controls={panelId}
+                  className="flex w-full items-center justify-between gap-3 text-left group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs py-0.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h2
+                        id={`group-heading-${group.id}`}
+                        className="text-base font-bold tracking-tight text-foreground group-hover:text-primary transition-colors"
+                      >
+                        {group.title}
+                      </h2>
+                      <span className="text-xs font-mono tabular-nums text-muted-foreground">
+                        {mods.length}
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-0.5">{group.description}</p>
+                  </div>
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground group-hover:bg-muted group-hover:text-foreground shrink-0">
+                    {isCollapsed ? (
+                      <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </span>
+                </button>
+              </div>
 
-      {filteredModules.length === 0 && (
-        <Card className="p-10 text-center">
-          <p className="text-sm font-medium text-foreground">No modules found for &ldquo;{search}&rdquo;</p>
-          <p className="mt-1 text-xs text-muted-foreground">Try searching by keyword like tax, firewall, vault, or invoice.</p>
-        </Card>
-      )}
+              {!isCollapsed && (
+                <div
+                  id={panelId}
+                  className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 lg:gap-4"
+                >
+                  {mods.map((mod) => (
+                    <ModuleLauncherCard
+                      key={mod.id}
+                      mod={mod}
+                      summary={summaries[mod.id]}
+                      summariesLoading={summariesLoading}
+                      isPinned={pinnedSet.has(mod.id)}
+                      onTogglePin={handleTogglePin}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 };

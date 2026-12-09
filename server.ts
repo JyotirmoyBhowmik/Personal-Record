@@ -18,7 +18,7 @@ const isProd = process.env.NODE_ENV === 'production';
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '8mb' }));
 
   // Baseline security headers (CSP relaxed slightly in dev for Vite inline scripts, strict in prod/vercel.json)
   app.use((_req, res, next) => {

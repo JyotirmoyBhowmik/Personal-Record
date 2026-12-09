@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Eye, Lock, Plus, Trash2, Unlock } from 'lucide-react';
+import { Download, Eye, Lock, Paperclip, Plus, Trash2, Unlock } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import { Button, Card, EmptyState, Input, Label, Select, StatusText, Textarea } from '../../components/ui/primitives';
@@ -12,12 +12,18 @@ interface VaultSecretPayload {
   documentNumber: string;
   issuer: string;
   notes: string;
+  attachmentName?: string;
+  attachmentMime?: string;
+  attachmentBase64?: string;
 }
 
 export const DocumentVaultModule: React.FC = () => {
   const items = useLiveQuery(() => db.vaultItems.orderBy('expiryDate').toArray(), [], []);
   const [passphrase, setPassphrase] = useState('');
   const [unlockedMap, setUnlockedMap] = useState<Record<string, VaultSecretPayload>>({});
+  const [attachment, setAttachment] = useState<{ name: string; mime: string; base64: string } | null>(null);
+  const attachRef = useRef<HTMLInputElement>(null);
+
   const [form, setForm] = useState({
     title: '',
     category: 'Passport' as VaultItemRecord['category'],
@@ -27,6 +33,37 @@ export const DocumentVaultModule: React.FC = () => {
     issuer: '',
     notes: '',
   });
+
+  const handleAttachFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    if (f.size > 2 * 1024 * 1024) {
+      toast.error('Keep encrypted file attachments under 2 MB for fast browser decryption.');
+      return;
+    }
+    const buf = await f.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+    setAttachment({ name: f.name, mime: f.type || 'application/octet-stream', base64: btoa(binary) });
+    if (attachRef.current) attachRef.current.value = '';
+  };
+
+  const handleDownloadAttachment = (payload: VaultSecretPayload) => {
+    if (!payload.attachmentBase64 || !payload.attachmentName) return;
+    const binary = atob(payload.attachmentBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: payload.attachmentMime || 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = payload.attachmentName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,6 +77,13 @@ export const DocumentVaultModule: React.FC = () => {
         documentNumber: form.documentNumber.trim(),
         issuer: form.issuer.trim(),
         notes: form.notes.trim(),
+        ...(attachment
+          ? {
+              attachmentName: attachment.name,
+              attachmentMime: attachment.mime,
+              attachmentBase64: attachment.base64,
+            }
+          : {}),
       };
       const envelope = await encryptString(JSON.stringify(secretPayload), passphrase);
       const now = new Date().toISOString();
@@ -63,6 +107,7 @@ export const DocumentVaultModule: React.FC = () => {
         issuer: '',
         notes: '',
       });
+      setAttachment(null);
       toast.success('Document encrypted with AES-256-GCM and stored locally.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Encryption failed.');
@@ -120,7 +165,7 @@ export const DocumentVaultModule: React.FC = () => {
           </div>
         </div>
         <p className="text-xs text-muted-foreground">
-          Zero-knowledge client encryption: document numbers and notes are encrypted via Web Crypto before touching IndexedDB. Only title and expiry date stay readable for renewal reminders.
+          Zero-knowledge client encryption: document numbers, notes, and attached scans are encrypted via Web Crypto before touching IndexedDB. Only title and expiry date stay readable for renewal reminders.
         </p>
       </Card>
 
@@ -159,14 +204,21 @@ export const DocumentVaultModule: React.FC = () => {
             <Label htmlFor="v-rem">Remind Before (Days)</Label>
             <Input id="v-rem" type="number" min={1} value={form.reminderDays} onChange={(e) => setForm({ ...form, reminderDays: Number(e.target.value) || 30 })} />
           </div>
+          <div>
+            <input ref={attachRef} type="file" onChange={(e) => void handleAttachFile(e)} className="hidden" />
+            <Button type="button" variant="outline" className="w-full" onClick={() => attachRef.current?.click()}>
+              <Paperclip className="h-3.5 w-3.5" />
+              {attachment ? attachment.name.slice(0, 16) : 'Attach Scan (≤2MB)'}
+            </Button>
+          </div>
+          <div className="sm:col-span-2 lg:col-span-3">
+            <Label htmlFor="v-notes">Private Notes / Nominee / Claim Helpline (Encrypted)</Label>
+            <Textarea id="v-notes" rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Stored strictly as AES-256-GCM ciphertext" />
+          </div>
           <Button type="submit" className="w-full">
             <Plus className="h-4 w-4" />
             Encrypt &amp; Save
           </Button>
-          <div className="sm:col-span-2 lg:col-span-4">
-            <Label htmlFor="v-notes">Private Notes / Nominee / Claim Helpline (Encrypted)</Label>
-            <Textarea id="v-notes" rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Stored strictly as AES-256-GCM ciphertext" />
-          </div>
         </form>
       </Card>
 
@@ -196,7 +248,7 @@ export const DocumentVaultModule: React.FC = () => {
                 </div>
 
                 {decrypted ? (
-                  <div className="rounded-md bg-muted/50 border border-border p-3 text-xs space-y-1">
+                  <div className="rounded-md bg-muted/50 border border-border p-3 text-xs space-y-1.5">
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Number:</span>
                       <span className="font-mono font-medium text-foreground">{decrypted.documentNumber || '—'}</span>
@@ -209,6 +261,15 @@ export const DocumentVaultModule: React.FC = () => {
                       <p className="pt-1.5 border-t border-border/60 text-muted-foreground whitespace-pre-wrap">
                         {decrypted.notes}
                       </p>
+                    )}
+                    {decrypted.attachmentName && (
+                      <div className="pt-1.5 border-t border-border/60 flex items-center justify-between">
+                        <span className="text-muted-foreground truncate">{decrypted.attachmentName}</span>
+                        <Button variant="outline" size="sm" onClick={() => handleDownloadAttachment(decrypted)}>
+                          <Download className="h-3 w-3" />
+                          Download
+                        </Button>
+                      </div>
                     )}
                   </div>
                 ) : (

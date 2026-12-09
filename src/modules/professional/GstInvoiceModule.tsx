@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Printer, Trash2 } from 'lucide-react';
+import { Bell, Plus, Printer, Save, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import { Button, Card, Input, Label, Select, StatusText } from '../../components/ui/primitives';
 import { useModuleState } from '../../hooks/useModuleState';
@@ -24,13 +25,19 @@ interface GstDoc {
   supplierGstin: string;
   supplierStateCode: string;
   clientName: string;
+  clientEmail: string;
   clientGstin: string;
   clientStateCode: string;
   status: 'Draft' | 'Sent' | 'Paid';
   lines: InvoiceLine[];
 }
 
-const DEFAULT_DOC: GstDoc = {
+interface GstLedgerState {
+  activeId: string;
+  docs: GstDoc[];
+}
+
+const SAMPLE_DOC: GstDoc = {
   id: 'inv-1',
   docType: 'Tax Invoice',
   docNumber: 'JB/2026-27/001',
@@ -40,6 +47,7 @@ const DEFAULT_DOC: GstDoc = {
   supplierGstin: '29ABCDE1234F1Z5',
   supplierStateCode: '29',
   clientName: 'Acme Enterprise India Pvt. Ltd.',
+  clientEmail: 'accounts@acme.example.in',
   clientGstin: '27AAACR5055K1Z2',
   clientStateCode: '27',
   status: 'Sent',
@@ -49,33 +57,120 @@ const DEFAULT_DOC: GstDoc = {
   ],
 };
 
+const DEFAULT_LEDGER: GstLedgerState = {
+  activeId: 'inv-1',
+  docs: [SAMPLE_DOC],
+};
+
+function computeDocTotals(doc: GstDoc) {
+  const isInterState = doc.supplierStateCode.trim() !== doc.clientStateCode.trim();
+  let taxable = 0;
+  let totalGst = 0;
+  for (const l of doc.lines) {
+    const sub = l.qty * l.rate;
+    taxable += sub;
+    totalGst += (sub * l.gstPct) / 100;
+  }
+  return {
+    isInterState,
+    taxable,
+    cgst: isInterState ? 0 : totalGst / 2,
+    sgst: isInterState ? 0 : totalGst / 2,
+    igst: isInterState ? totalGst : 0,
+    grandTotal: taxable + totalGst,
+  };
+}
+
+function inrWords(num: number): string {
+  const rounded = Math.round(Math.max(0, num));
+  if (rounded === 0) return 'Zero Rupees Only';
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const twoDigits = (n: number) => (n < 20 ? ones[n] : `${tens[Math.floor(n / 10)]}${n % 10 ? ' ' + ones[n % 10] : ''}`);
+  const parts: string[] = [];
+  const crore = Math.floor(rounded / 10_000_000);
+  const lakh = Math.floor((rounded % 10_000_000) / 100_000);
+  const thousand = Math.floor((rounded % 100_000) / 1000);
+  const hundred = Math.floor((rounded % 1000) / 100);
+  const rem = rounded % 100;
+  if (crore) parts.push(`${twoDigits(crore)} Crore`);
+  if (lakh) parts.push(`${twoDigits(lakh)} Lakh`);
+  if (thousand) parts.push(`${twoDigits(thousand)} Thousand`);
+  if (hundred) parts.push(`${ones[hundred]} Hundred`);
+  if (rem) parts.push(twoDigits(rem));
+  return `Rupees ${parts.join(' ')} Only`;
+}
+
 export const GstInvoiceModule: React.FC = () => {
-  const { data: doc, setData, replace } = useModuleState<GstDoc>('gst-invoice', DEFAULT_DOC);
+  const { data: rawState, setData, replace } = useModuleState<GstLedgerState>('gst-invoice', DEFAULT_LEDGER);
+  // Normalize gracefully if an older single-doc record was persisted
+  const state: GstLedgerState = Array.isArray(rawState?.docs)
+    ? rawState
+    : { activeId: SAMPLE_DOC.id, docs: [SAMPLE_DOC] };
+
+  const doc = state.docs.find((d) => d.id === state.activeId) || state.docs[0] || SAMPLE_DOC;
   const [newLine, setNewLine] = useState({ description: '', hsnSac: '998313', qty: 1, rate: 10_000, gstPct: 18 });
 
-  const isInterState = doc.supplierStateCode.trim() !== doc.clientStateCode.trim();
+  const updateDoc = (updater: (d: GstDoc) => GstDoc) => {
+    setData((prev) => {
+      const safe = Array.isArray(prev?.docs) ? prev : DEFAULT_LEDGER;
+      return {
+        ...safe,
+        docs: safe.docs.map((x) => (x.id === doc.id ? updater(x) : x)),
+      };
+    });
+  };
 
-  const totals = useMemo(() => {
-    let taxable = 0;
-    let totalGst = 0;
-    for (const l of doc.lines) {
-      const sub = l.qty * l.rate;
-      taxable += sub;
-      totalGst += (sub * l.gstPct) / 100;
+  const totals = useMemo(() => computeDocTotals(doc), [doc]);
+
+  const ledgerStats = useMemo(() => {
+    let paid = 0;
+    let pending = 0;
+    let overdueCount = 0;
+    for (const d of state.docs) {
+      const t = computeDocTotals(d).grandTotal;
+      if (d.status === 'Paid') paid += t;
+      else if (d.docType === 'Tax Invoice') {
+        pending += t;
+        if (daysUntil(d.dueDate) < 0) overdueCount++;
+      }
     }
-    return {
-      taxable,
-      cgst: isInterState ? 0 : totalGst / 2,
-      sgst: isInterState ? 0 : totalGst / 2,
-      igst: isInterState ? totalGst : 0,
-      grandTotal: taxable + totalGst,
+    return { paid, pending, overdueCount };
+  }, [state.docs]);
+
+  const createNewDoc = () => {
+    const num = `JB/2026-27/${String(state.docs.length + 1).padStart(3, '0')}`;
+    const created: GstDoc = {
+      ...SAMPLE_DOC,
+      id: generateId(),
+      docNumber: num,
+      issueDate: new Date().toISOString().slice(0, 10),
+      dueDate: new Date(Date.now() + 15 * 86400_000).toISOString().slice(0, 10),
+      clientName: 'New Client',
+      clientEmail: '',
+      status: 'Draft',
+      lines: [{ id: generateId(), description: 'Consulting Services', hsnSac: '998313', qty: 1, rate: 25_000, gstPct: 18 }],
     };
-  }, [doc.lines, isInterState]);
+    setData((prev) => ({
+      activeId: created.id,
+      docs: [created, ...(Array.isArray(prev?.docs) ? prev.docs : [])],
+    }));
+    toast.success(`Created ${num}`);
+  };
+
+  const sendPaymentReminder = (target: GstDoc) => {
+    const t = computeDocTotals(target).grandTotal;
+    const subject = `Payment Reminder: ${target.docNumber} (${formatINR(t, 2)})`;
+    const body = `Hi ${target.clientName},\n\nThis is a friendly reminder regarding ${target.docType} ${target.docNumber} for ${formatINR(t, 2)}, due on ${formatDate(target.dueDate)}.\n\nPlease let me know once processed.\n\nBest regards,\n${target.supplierName}`;
+    const a = document.createElement('a');
+    a.href = `mailto:${encodeURIComponent(target.clientEmail || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    a.click();
+  };
 
   const addLine = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newLine.description.trim()) return;
-    setData((p) => ({ ...p, lines: [...p.lines, { ...newLine, id: generateId() }] }));
+    updateDoc((p) => ({ ...p, lines: [...p.lines, { ...newLine, id: generateId() }] }));
     setNewLine({ description: '', hsnSac: '998313', qty: 1, rate: 10_000, gstPct: 18 });
   };
 
@@ -84,38 +179,85 @@ export const GstInvoiceModule: React.FC = () => {
   return (
     <ModuleShell
       moduleId="gst-invoice"
-      exportData={doc}
+      exportData={state}
       onImportData={(inc) => {
-        if (inc && typeof inc === 'object' && 'lines' in inc) void replace(inc as GstDoc);
+        if (inc && typeof inc === 'object' && 'docs' in inc) void replace(inc as GstLedgerState);
       }}
       actions={
-        <Button size="sm" onClick={() => window.print()}>
-          <Printer className="h-3.5 w-3.5" />
-          Print / Save PDF
-        </Button>
+        <>
+          <Button variant="outline" size="sm" onClick={createNewDoc}>
+            <Save className="h-3.5 w-3.5" />
+            New Invoice
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => sendPaymentReminder(doc)}>
+            <Bell className="h-3.5 w-3.5" />
+            Remind Client
+          </Button>
+          <Button size="sm" onClick={() => window.print()}>
+            <Printer className="h-3.5 w-3.5" />
+            Print / Save PDF
+          </Button>
+        </>
       }
     >
+      {/* Payment Tracking Summary */}
+      <div className="no-print grid grid-cols-1 md:grid-cols-3 gap-4">
+        <Card className="p-4">
+          <div className="text-xs text-muted-foreground">Collected (Paid)</div>
+          <div className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+            {formatINR(ledgerStats.paid)}
+          </div>
+        </Card>
+        <Card className="p-4">
+          <div className="text-xs text-muted-foreground">Outstanding Receivables</div>
+          <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
+            {formatINR(ledgerStats.pending)}
+          </div>
+        </Card>
+        <Card className="p-4">
+          <div className="text-xs text-muted-foreground">Overdue Invoices</div>
+          <div className="mt-1 text-lg font-bold font-mono tabular-nums">{ledgerStats.overdueCount}</div>
+        </Card>
+      </div>
+
+      {/* Saved Invoices Switcher */}
+      {state.docs.length > 1 && (
+        <Card className="no-print p-4 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-muted-foreground mr-2">Saved Documents:</span>
+          {state.docs.map((d) => (
+            <Button
+              key={d.id}
+              variant={d.id === doc.id ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setData((p) => ({ ...p, activeId: d.id }))}
+            >
+              {d.docNumber} · {d.status}
+            </Button>
+          ))}
+        </Card>
+      )}
+
       {/* Controls (hidden when printing) */}
       <Card className="no-print p-5 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
             <Label htmlFor="gst-type">Document Type</Label>
-            <Select id="gst-type" value={doc.docType} onChange={(e) => setData((p) => ({ ...p, docType: e.target.value as GstDoc['docType'] }))}>
+            <Select id="gst-type" value={doc.docType} onChange={(e) => updateDoc((p) => ({ ...p, docType: e.target.value as GstDoc['docType'] }))}>
               <option value="Tax Invoice">Tax Invoice (GST)</option>
               <option value="Quotation">Quotation / Estimate</option>
             </Select>
           </div>
           <div>
             <Label htmlFor="gst-num">Invoice / Quote No.</Label>
-            <Input id="gst-num" value={doc.docNumber} onChange={(e) => setData((p) => ({ ...p, docNumber: e.target.value }))} />
+            <Input id="gst-num" value={doc.docNumber} onChange={(e) => updateDoc((p) => ({ ...p, docNumber: e.target.value }))} />
           </div>
           <div>
             <Label htmlFor="gst-due">Due Date</Label>
-            <Input id="gst-due" type="date" value={doc.dueDate} onChange={(e) => setData((p) => ({ ...p, dueDate: e.target.value }))} />
+            <Input id="gst-due" type="date" value={doc.dueDate} onChange={(e) => updateDoc((p) => ({ ...p, dueDate: e.target.value }))} />
           </div>
           <div>
             <Label htmlFor="gst-st">Payment Status</Label>
-            <Select id="gst-st" value={doc.status} onChange={(e) => setData((p) => ({ ...p, status: e.target.value as GstDoc['status'] }))}>
+            <Select id="gst-st" value={doc.status} onChange={(e) => updateDoc((p) => ({ ...p, status: e.target.value as GstDoc['status'] }))}>
               <option value="Draft">Draft</option>
               <option value="Sent">Sent (Pending)</option>
               <option value="Paid">Paid</option>
@@ -123,24 +265,27 @@ export const GstInvoiceModule: React.FC = () => {
           </div>
           <div>
             <Label htmlFor="gst-sname">Your Business Name</Label>
-            <Input id="gst-sname" value={doc.supplierName} onChange={(e) => setData((p) => ({ ...p, supplierName: e.target.value }))} />
+            <Input id="gst-sname" value={doc.supplierName} onChange={(e) => updateDoc((p) => ({ ...p, supplierName: e.target.value }))} />
           </div>
           <div>
             <Label htmlFor="gst-sgstin">Your GSTIN &amp; State Code (2 digits)</Label>
             <div className="flex gap-2">
-              <Input id="gst-sgstin" className="font-mono text-xs" value={doc.supplierGstin} onChange={(e) => setData((p) => ({ ...p, supplierGstin: e.target.value.toUpperCase() }))} />
-              <Input aria-label="Supplier State Code" className="w-16 font-mono text-xs" value={doc.supplierStateCode} onChange={(e) => setData((p) => ({ ...p, supplierStateCode: e.target.value }))} />
+              <Input id="gst-sgstin" className="font-mono text-xs" value={doc.supplierGstin} onChange={(e) => updateDoc((p) => ({ ...p, supplierGstin: e.target.value.toUpperCase() }))} />
+              <Input aria-label="Supplier State Code" className="w-16 font-mono text-xs" value={doc.supplierStateCode} onChange={(e) => updateDoc((p) => ({ ...p, supplierStateCode: e.target.value }))} />
             </div>
           </div>
           <div>
-            <Label htmlFor="gst-cname">Client Name</Label>
-            <Input id="gst-cname" value={doc.clientName} onChange={(e) => setData((p) => ({ ...p, clientName: e.target.value }))} />
+            <Label htmlFor="gst-cname">Client Name &amp; Email</Label>
+            <div className="flex gap-2">
+              <Input id="gst-cname" value={doc.clientName} onChange={(e) => updateDoc((p) => ({ ...p, clientName: e.target.value }))} />
+              <Input aria-label="Client Email" value={doc.clientEmail} onChange={(e) => updateDoc((p) => ({ ...p, clientEmail: e.target.value }))} placeholder="billing@..." />
+            </div>
           </div>
           <div>
             <Label htmlFor="gst-cgstin">Client GSTIN &amp; State Code</Label>
             <div className="flex gap-2">
-              <Input id="gst-cgstin" className="font-mono text-xs" value={doc.clientGstin} onChange={(e) => setData((p) => ({ ...p, clientGstin: e.target.value.toUpperCase() }))} />
-              <Input aria-label="Client State Code" className="w-16 font-mono text-xs" value={doc.clientStateCode} onChange={(e) => setData((p) => ({ ...p, clientStateCode: e.target.value }))} />
+              <Input id="gst-cgstin" className="font-mono text-xs" value={doc.clientGstin} onChange={(e) => updateDoc((p) => ({ ...p, clientGstin: e.target.value.toUpperCase() }))} />
+              <Input aria-label="Client State Code" className="w-16 font-mono text-xs" value={doc.clientStateCode} onChange={(e) => updateDoc((p) => ({ ...p, clientStateCode: e.target.value }))} />
             </div>
           </div>
         </div>
@@ -185,7 +330,8 @@ export const GstInvoiceModule: React.FC = () => {
             <div className="text-muted-foreground">Due: {formatDate(doc.dueDate)}</div>
             <div className="no-print">
               <StatusText tone={doc.status === 'Paid' ? 'ok' : dueDays < 0 ? 'danger' : 'warn'}>
-                {doc.status} {doc.status !== 'Paid' && (dueDays < 0 ? `(Overdue ${Math.abs(dueDays)}d)` : `(Due in ${dueDays}d)`)}
+                {doc.status}{' '}
+                {doc.status !== 'Paid' && (dueDays < 0 ? `(Overdue ${Math.abs(dueDays)}d)` : `(Due in ${dueDays}d)`)}
               </StatusText>
             </div>
           </div>
@@ -196,7 +342,7 @@ export const GstInvoiceModule: React.FC = () => {
           <div className="text-sm font-semibold text-foreground">{doc.clientName}</div>
           <div className="font-mono text-muted-foreground">
             GSTIN: {doc.clientGstin} · Place of Supply State: {doc.clientStateCode} (
-            {isInterState ? 'Inter-State IGST' : 'Intra-State CGST + SGST'})
+            {totals.isInterState ? 'Inter-State IGST' : 'Intra-State CGST + SGST'})
           </div>
         </div>
 
@@ -225,7 +371,7 @@ export const GstInvoiceModule: React.FC = () => {
                   <td className="no-print px-2 py-2.5 text-right">
                     <button
                       type="button"
-                      onClick={() => setData((p) => ({ ...p, lines: p.lines.filter((x) => x.id !== l.id) }))}
+                      onClick={() => updateDoc((p) => ({ ...p, lines: p.lines.filter((x) => x.id !== l.id) }))}
                       className="text-muted-foreground hover:text-foreground cursor-pointer"
                       aria-label={`Remove ${l.description}`}
                     >
@@ -238,13 +384,17 @@ export const GstInvoiceModule: React.FC = () => {
           </table>
         </div>
 
-        <div className="flex justify-end">
-          <div className="w-full max-w-xs space-y-1.5 text-xs font-mono tabular-nums border-t border-border pt-3">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-t border-border pt-4">
+          <div className="text-xs text-muted-foreground">
+            <div className="font-medium text-foreground">Amount in Words</div>
+            <div>{inrWords(totals.grandTotal)}</div>
+          </div>
+          <div className="w-full max-w-xs space-y-1.5 text-xs font-mono tabular-nums">
             <div className="flex justify-between">
               <span className="font-sans text-muted-foreground">Taxable Subtotal</span>
               <span>{formatINR(totals.taxable, 2)}</span>
             </div>
-            {isInterState ? (
+            {totals.isInterState ? (
               <div className="flex justify-between">
                 <span className="font-sans text-muted-foreground">IGST</span>
                 <span>{formatINR(totals.igst, 2)}</span>

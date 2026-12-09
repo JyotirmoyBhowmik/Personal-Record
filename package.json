@@ -15,6 +15,7 @@
   "dependencies": {
     "@google/genai": "^3.8.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@vercel/analytics": "^2.0.1",
     "@vitejs/plugin-react": "^6.1.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -22,7 +23,9 @@
     "dexie-react-hooks": "^4.4.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "fake-indexeddb": "^6.2.9",
     "lucide-react": "^0.546.0",
+    "minisearch": "^7.2.0",
     "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

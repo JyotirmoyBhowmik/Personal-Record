@@ -77,6 +77,8 @@ export const CertPrepModule: React.FC = () => {
   const [flipped, setFlipped] = useState(false);
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
   const [studyText, setStudyText] = useState('');
+  const [pdfBase64, setPdfBase64] = useState<string | undefined>(undefined);
+  const [pdfName, setPdfName] = useState('');
   const [generating, setGenerating] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -86,18 +88,35 @@ export const CertPrepModule: React.FC = () => {
   const handleUploadStudyFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    // Extract readable ASCII/UTF-8 text cleanly from TXT/MD/PDF streams
-    const raw = await f.text();
-    const cleaned = raw.replace(/[^\x20-\x7E\n\r\t]/g, ' ').replace(/\s{3,}/g, ' ').slice(0, 6000);
-    setStudyText(cleaned);
-    toast.success(`Loaded ${f.name} (${cleaned.length} chars) for question generation.`);
+    if (f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf') {
+      if (f.size > 4 * 1024 * 1024) {
+        toast.error('Please upload PDFs under 4 MB.');
+        return;
+      }
+      const buf = await f.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+      setPdfBase64(btoa(binary));
+      setPdfName(f.name);
+      if (!studyText.trim()) {
+        setStudyText(`Generate ${track} certification exam questions and flashcards from attached PDF: ${f.name}`);
+      }
+      toast.success(`Attached PDF "${f.name}" (${Math.round(f.size / 1024)} KB) for Gemini generation.`);
+    } else {
+      const raw = await f.text();
+      setPdfBase64(undefined);
+      setPdfName('');
+      setStudyText(raw.slice(0, 12000));
+      toast.success(`Loaded ${f.name} (${raw.length} chars) for question generation.`);
+    }
     if (fileRef.current) fileRef.current.value = '';
   };
 
   const handleGenerateCards = async () => {
-    if (!studyText.trim()) return;
+    if (!studyText.trim() && !pdfBase64) return;
     setGenerating(true);
-    const res = await callAiEndpoint('cert_prep', studyText, { track });
+    const res = await callAiEndpoint('cert_prep', studyText || `Generate ${track} exam questions from attached PDF.`, { track }, pdfBase64);
     if (res.provider === 'gemini' && res.text) {
       try {
         const jsonMatch = res.text.match(/\[[\s\S]*\]/);
@@ -289,7 +308,9 @@ export const CertPrepModule: React.FC = () => {
             </Button>
           </div>
           <div>
-            <Label htmlFor="cp-notes">Chapter Notes / Extracted PDF Text ({track})</Label>
+            <Label htmlFor="cp-notes">
+              Chapter Notes / PDF Context ({track}) {pdfName ? `· Attached: ${pdfName}` : ''}
+            </Label>
             <Textarea
               id="cp-notes"
               rows={9}

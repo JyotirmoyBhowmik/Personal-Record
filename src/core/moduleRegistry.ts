@@ -1,0 +1,1952 @@
+import {
+  IndianRupee,
+  CalendarClock,
+  TrendingUp,
+  CreditCard,
+  Repeat,
+  Users,
+  Wrench,
+  Gauge,
+  Lock,
+  UtensilsCrossed,
+  Languages,
+  MailCheck,
+  ShieldAlert,
+  GlobeLock,
+  GitBranch,
+  Fish,
+  KeyRound,
+  CloudCog,
+  BookOpenCheck,
+  DatabaseBackup,
+  Server,
+  TerminalSquare,
+  ListChecks,
+  GraduationCap,
+  FileSpreadsheet,
+  CalendarCheck2,
+  PackageSearch,
+  NotebookPen,
+  ShoppingCart,
+  ChefHat,
+  Shirt,
+  Box,
+  Home,
+  type LucideIcon,
+} from 'lucide-react';
+import { db, getSetting, setSetting } from '../lib/db';
+
+export type TopSection = 'personal' | 'professional';
+
+export type ModuleGroupId =
+  | 'daily'
+  | 'home-and-things'
+  | 'finance'
+  | 'network-security'
+  | 'cloud-ops'
+  | 'work-business';
+
+export type AccentColor =
+  | 'blue'
+  | 'emerald'
+  | 'amber'
+  | 'violet'
+  | 'rose'
+  | 'cyan'
+  | 'indigo'
+  | 'teal'
+  | 'slate';
+
+export const ACCENT_ICON_CLASSES: Record<AccentColor, string> = {
+  blue: 'text-blue-700 dark:text-blue-400',
+  emerald: 'text-emerald-700 dark:text-emerald-400',
+  amber: 'text-amber-700 dark:text-amber-400',
+  violet: 'text-violet-700 dark:text-violet-400',
+  rose: 'text-rose-700 dark:text-rose-400',
+  cyan: 'text-cyan-700 dark:text-cyan-400',
+  indigo: 'text-indigo-700 dark:text-indigo-400',
+  teal: 'text-teal-700 dark:text-teal-400',
+  slate: 'text-slate-700 dark:text-slate-300',
+};
+
+export const ACCENT_SURFACE_CLASSES: Record<AccentColor, string> = {
+  blue: 'bg-blue-500/10 text-blue-700 dark:text-blue-400',
+  emerald: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+  amber: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+  violet: 'bg-violet-500/10 text-violet-700 dark:text-violet-400',
+  rose: 'bg-rose-500/10 text-rose-700 dark:text-rose-400',
+  cyan: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400',
+  indigo: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-400',
+  teal: 'bg-teal-500/10 text-teal-700 dark:text-teal-400',
+  slate: 'bg-slate-500/10 text-slate-700 dark:text-slate-300',
+};
+
+export interface ModuleGroupDefinition {
+  id: ModuleGroupId;
+  title: string;
+  description: string;
+  order: number;
+}
+
+/**
+ * Data-driven group order.
+ * Move any module between groups simply by changing its `group` property in MODULE_REGISTRY.
+ */
+export const MODULE_GROUPS: readonly ModuleGroupDefinition[] = [
+  {
+    id: 'daily',
+    title: 'Daily',
+    description: 'Notes, shopping, kitchen, meals, recurring subscriptions, and daily communication.',
+    order: 1,
+  },
+  {
+    id: 'home-and-things',
+    title: 'Home and Things',
+    description: 'Home inventory, wardrobe, personal belongings, appliances, meters, encrypted docs, and splits.',
+    order: 2,
+  },
+  {
+    id: 'finance',
+    title: 'Personal Finance (India)',
+    description: 'Indian tax regimes, FD & SIP ladders, mutual fund portfolio, and credit card rewards.',
+    order: 3,
+  },
+  {
+    id: 'network-security',
+    title: 'Network & Security',
+    description: 'Firewall audits, TLS/DNS expiry monitoring, network MOPs, phishing analysis, and secret scanning.',
+    order: 4,
+  },
+  {
+    id: 'cloud-ops',
+    title: 'Cloud & Operations',
+    description: 'IaC drift & cost, incident runbooks, DR readiness, homelab nodes, and log analysis.',
+    order: 5,
+  },
+  {
+    id: 'work-business',
+    title: 'Work & Small Business',
+    description: 'Meeting actions, certification prep, India GST invoicing, client bookings, and SKU stock.',
+    order: 6,
+  },
+] as const;
+
+export interface ModuleQuickAdd {
+  label: string;
+  route: string;
+  featuredOnHome?: boolean;
+}
+
+export interface SearchableRecord {
+  recordId: string;
+  moduleId: string;
+  title: string;
+  subtitle?: string;
+  fields: Record<string, string>;
+  route: string;
+  updatedAt?: string;
+}
+
+export interface AttentionItem {
+  id: string;
+  moduleId: string;
+  moduleTitle: string;
+  title: string;
+  detail: string;
+  severity: 'high' | 'medium' | 'info';
+  route: string;
+}
+
+export interface RecentRecordEntry {
+  key: string;
+  moduleId: string;
+  recordId: string;
+  title: string;
+  subtitle?: string;
+  route: string;
+  touchedAt: string;
+}
+
+export interface ModuleRegistryEntry {
+  id: string;
+  title: string;
+  shortDescription: string;
+  icon: LucideIcon;
+  route: string;
+  group: ModuleGroupId;
+  accentColor: AccentColor;
+  keywords: string[];
+  searchableFields: string[];
+  getSummary: () => Promise<string>;
+  quickAdd?: ModuleQuickAdd;
+  extractRecords?: (data: unknown) => SearchableRecord[];
+  getAttentionItems?: (data: unknown) => AttentionItem[];
+  // Backwards-compatible metadata used by ModuleShell & existing modules
+  section: TopSection;
+  category: string;
+  sensitive?: boolean;
+  offlineCapable: boolean;
+  aiPowered?: boolean;
+  planned?: boolean;
+  relatedLiveRoute?: string;
+  relatedLiveTitle?: string;
+  help: {
+    summary: string;
+    tips: string[];
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers for reading existing Dexie module data safely
+// ---------------------------------------------------------------------------
+
+async function readState(moduleId: string): Promise<unknown> {
+  const row = await db.moduleStates.get(moduleId);
+  return row?.data;
+}
+
+function asArray(val: unknown): Record<string, unknown>[] {
+  return Array.isArray(val) ? (val.filter((x) => x && typeof x === 'object') as Record<string, unknown>[]) : [];
+}
+
+function asObj(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
+}
+
+function str(val: unknown): string {
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  return '';
+}
+
+function num(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function plural(count: number, singular: string, pluralForm?: string): string {
+  return `${count} ${count === 1 ? singular : (pluralForm ?? `${singular}s`)}`;
+}
+
+function daysUntilDate(isoDate: string): number | null {
+  if (!isoDate) return null;
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const target = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()).getTime();
+  return Math.round((target - startOfToday) / (1000 * 60 * 60 * 24));
+}
+
+function formatInrCompact(amount: number): string {
+  if (!Number.isFinite(amount) || amount === 0) return '₹0';
+  if (Math.abs(amount) >= 100000) return `₹${(amount / 100000).toFixed(1)}L`;
+  if (Math.abs(amount) >= 1000) return `₹${(amount / 1000).toFixed(1)}k`;
+  return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+}
+
+function recordUrl(route: string, recordId: string): string {
+  return `${route}?record=${encodeURIComponent(recordId)}`;
+}
+
+function buildGenericArrayExtractor(
+  moduleId: string,
+  route: string,
+  titleKeys: string[],
+  subtitleKeys: string[],
+  fieldKeys: string[],
+) {
+  return (data: unknown): SearchableRecord[] => {
+    const items = asArray(data);
+    return items.map((item, idx) => {
+      const recordId = str(item.id) || `${moduleId}-${idx}`;
+      const title =
+        titleKeys.map((k) => str(item[k])).find(Boolean) || `${moduleId} item ${idx + 1}`;
+      const subtitleParts = subtitleKeys.map((k) => str(item[k])).filter(Boolean);
+      const fields: Record<string, string> = {};
+      for (const k of fieldKeys) {
+        const v = item[k];
+        if (Array.isArray(v)) {
+          fields[k] = v.map(str).filter(Boolean).join(', ');
+        } else {
+          const s = str(v);
+          if (s) fields[k] = s;
+        }
+      }
+      return {
+        recordId,
+        moduleId,
+        title,
+        subtitle: subtitleParts.join(' · ') || undefined,
+        fields,
+        route: recordUrl(route, recordId),
+        updatedAt: str(item.updatedAt) || str(item.createdAt) || str(item.date) || undefined,
+      };
+    });
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. EXISTING MODULES (All 27 currently implemented modules — registered first)
+// ---------------------------------------------------------------------------
+
+export const EXISTING_MODULES: ModuleRegistryEntry[] = [
+  // ---- PERSONAL FINANCE (INDIA) ----
+  {
+    id: 'tax-tds',
+    section: 'personal',
+    category: 'Personal Finance',
+    group: 'finance',
+    accentColor: 'emerald',
+    title: 'Tax & TDS Helper',
+    shortDescription: 'India Old vs New regime comparison, salary structure, 80C/80D/HRA & monthly TDS.',
+    route: '/personal/tax-tds',
+    icon: IndianRupee,
+    keywords: ['tax', 'tds', 'india', 'itr', 'salary', 'hra', '80c', '80d', 'new regime', 'old regime'],
+    searchableFields: ['basicSalary', 'tdsAlreadyPaid'],
+    sensitive: true,
+    offlineCapable: true,
+    quickAdd: { label: 'Update Tax Plan', route: '/personal/tax-tds?action=add' },
+    getSummary: async () => {
+      const obj = asObj(await readState('tax-tds'));
+      if (!obj) return 'Not configured';
+      const gross =
+        num(obj.basicSalary) +
+        num(obj.hraReceived) +
+        num(obj.specialAllowance) +
+        num(obj.bonusAndOther);
+      return gross > 0 ? `${formatInrCompact(gross)} gross` : 'Draft saved';
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      if (!obj) return [];
+      const gross =
+        num(obj.basicSalary) +
+        num(obj.hraReceived) +
+        num(obj.specialAllowance) +
+        num(obj.bonusAndOther);
+      return [
+        {
+          recordId: 'tax-profile',
+          moduleId: 'tax-tds',
+          title: 'FY Tax & TDS Profile',
+          subtitle: `Gross salary ${formatInrCompact(gross)}`,
+          fields: {
+            basicSalary: str(obj.basicSalary),
+            tdsAlreadyPaid: str(obj.tdsAlreadyPaid),
+            summary: `Gross ${gross} HRA ${str(obj.hraReceived)} 80C ${str(obj.section80C)}`,
+          },
+          route: '/personal/tax-tds',
+        },
+      ];
+    },
+    help: {
+      summary:
+        'Compare Indian income tax liability under the New Regime (FY 2025-26/2026-27 slabs with ₹75,000 standard deduction and Section 87A rebate up to ₹12L) against the Old Regime with Chapter VI-A deductions.',
+      tips: [
+        'Enter annual salary components (Basic, HRA, Special Allowance, Bonus) and rent paid to compute HRA exemption automatically.',
+        'Include 80C (EPF/PPF/ELSS up to ₹1.5L), 80D health insurance, 80CCD(1B) NPS, and Section 24(b) home loan interest.',
+        'Export your scenario as JSON to archive tax projections across financial years.',
+      ],
+    },
+  },
+  {
+    id: 'fd-sip-ladder',
+    section: 'personal',
+    category: 'Personal Finance',
+    group: 'finance',
+    accentColor: 'emerald',
+    title: 'FD & SIP Ladder Planner',
+    shortDescription: 'Plan Fixed Deposit maturities and monthly SIP rungs with renewal reminders.',
+    route: '/personal/fd-sip-ladder',
+    icon: CalendarClock,
+    keywords: ['fd', 'fixed deposit', 'sip', 'ladder', 'maturity', 'bank', 'interest', 'savings'],
+    searchableFields: ['institution', 'kind', 'notes'],
+    sensitive: true,
+    offlineCapable: true,
+    quickAdd: { label: 'Add FD / SIP Rung', route: '/personal/fd-sip-ladder?action=add' },
+    getSummary: async () => {
+      const list = asArray(await readState('fd-sip-ladder'));
+      return list.length ? plural(list.length, 'rung') : 'No rungs yet';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'fd-sip-ladder',
+      '/personal/fd-sip-ladder',
+      ['institution', 'kind'],
+      ['kind', 'notes'],
+      ['institution', 'kind', 'notes', 'amount', 'startDate'],
+    ),
+    getAttentionItems: (data) => {
+      const items = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const item of items) {
+        if (str(item.kind) !== 'FD') continue;
+        const start = new Date(str(item.startDate));
+        if (Number.isNaN(start.getTime())) continue;
+        const maturity = new Date(start);
+        maturity.setMonth(maturity.getMonth() + num(item.tenureMonths));
+        const days = daysUntilDate(maturity.toISOString());
+        if (days !== null && days >= -7 && days <= 60) {
+          const id = str(item.id) || str(item.institution);
+          alerts.push({
+            id: `fd-${id}`,
+            moduleId: 'fd-sip-ladder',
+            moduleTitle: 'FD & SIP Ladder',
+            title: `${str(item.institution) || 'Fixed Deposit'} matures`,
+            detail: days < 0 ? `Matured ${Math.abs(days)}d ago` : days === 0 ? 'Matures today' : `In ${days} days`,
+            severity: days <= 14 ? 'high' : 'medium',
+            route: recordUrl('/personal/fd-sip-ladder', id),
+          });
+        }
+      }
+      return alerts;
+    },
+    help: {
+      summary:
+        'Track Indian bank Fixed Deposits (quarterly compounding) and Equity/Debt SIP ladders in one chronological maturity timeline.',
+      tips: [
+        'Add FDs with start date, tenure in months, and interest rate to see exact maturity value and upcoming renewal dates.',
+        'Switch to SIP entries to project corpus at expected XIRR/CAGR with optional annual step-up.',
+      ],
+    },
+  },
+  {
+    id: 'portfolio-tracker',
+    section: 'personal',
+    category: 'Personal Finance',
+    group: 'finance',
+    accentColor: 'emerald',
+    title: 'Mutual Fund & Portfolio Tracker',
+    shortDescription: 'Holdings, unrealized gains, CAGR estimates, and asset rebalancing alerts.',
+    route: '/personal/portfolio-tracker',
+    icon: TrendingUp,
+    keywords: ['mutual fund', 'portfolio', 'equity', 'debt', 'gold', 'nifty', 'rebalance', 'nav', 'cagr'],
+    searchableFields: ['name', 'assetClass'],
+    sensitive: true,
+    offlineCapable: true,
+    quickAdd: { label: 'Add Holding', route: '/personal/portfolio-tracker?action=add' },
+    getSummary: async () => {
+      const obj = asObj(await readState('portfolio-tracker'));
+      const holdings = asArray(obj?.holdings);
+      if (!holdings.length) return 'No holdings yet';
+      const total = holdings.reduce((s, h) => s + num(h.currentValue), 0);
+      return `${plural(holdings.length, 'holding')} · ${formatInrCompact(total)}`;
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      const holdings = asArray(obj?.holdings);
+      return holdings.map((h, idx) => {
+        const recordId = str(h.id) || `holding-${idx}`;
+        return {
+          recordId,
+          moduleId: 'portfolio-tracker',
+          title: str(h.name) || `Holding ${idx + 1}`,
+          subtitle: `${str(h.assetClass)} · ${formatInrCompact(num(h.currentValue))}`,
+          fields: { name: str(h.name), assetClass: str(h.assetClass) },
+          route: recordUrl('/personal/portfolio-tracker', recordId),
+        };
+      });
+    },
+    help: {
+      summary:
+        'Monitor Indian mutual funds, ETFs, stocks, EPF/PPF, and gold allocations against your target asset mix.',
+      tips: [
+        'Set target percentages for Equity, Debt, Gold, and International assets to automatically flag drift beyond 5%.',
+        'Update current NAV or market value to view absolute gain, annualized return, and exact buy/sell rupee amounts to rebalance.',
+      ],
+    },
+  },
+  {
+    id: 'card-optimizer',
+    section: 'personal',
+    category: 'Personal Finance',
+    group: 'finance',
+    accentColor: 'emerald',
+    title: 'Credit Card Rewards & Bill Optimizer',
+    shortDescription: 'Billing due dates, reward point values, and best-card picker by spend category.',
+    route: '/personal/card-optimizer',
+    icon: CreditCard,
+    keywords: ['credit card', 'rewards', 'points', 'hdfc', 'axis', 'amex', 'icici', 'bill', 'due date'],
+    searchableFields: ['name', 'issuer'],
+    sensitive: true,
+    offlineCapable: true,
+    quickAdd: { label: 'Add Credit Card', route: '/personal/card-optimizer?action=add' },
+    getSummary: async () => {
+      const cards = asArray(await readState('card-optimizer'));
+      return cards.length ? plural(cards.length, 'card') : 'No cards saved';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'card-optimizer',
+      '/personal/card-optimizer',
+      ['name'],
+      ['issuer'],
+      ['name', 'issuer'],
+    ),
+    help: {
+      summary:
+        'Avoid late fees and maximize effective return rate across Indian credit cards (HDFC, Axis, Amex, ICICI, SBI, etc.).',
+      tips: [
+        'Enter each card statement day, due day, point rupee value, and category earn rates (Dining, Travel, Utility, UPI, Online).',
+        'Use the Spend Optimizer selector to immediately see which card yields the highest rupee value for a purchase.',
+      ],
+    },
+  },
+
+  // ---- DAILY (Existing modules fitting daily routines) ----
+  {
+    id: 'subscriptions',
+    section: 'personal',
+    category: 'Personal Finance',
+    group: 'daily',
+    accentColor: 'blue',
+    title: 'Subscription & Bill Tracker',
+    shortDescription: 'Track renewals, UPI AutoPay mandates, cancel candidates, plus SMS/email parser.',
+    route: '/personal/subscriptions',
+    icon: Repeat,
+    keywords: ['subscriptions', 'bills', 'upi', 'autopay', 'ott', 'netflix', 'renewals', 'sms'],
+    searchableFields: ['name', 'paymentMethod', 'cycle'],
+    offlineCapable: true,
+    quickAdd: { label: 'Add Subscription', route: '/personal/subscriptions?action=add' },
+    getSummary: async () => {
+      const subs = asArray(await readState('subscriptions'));
+      if (!subs.length) return 'No subscriptions';
+      return plural(subs.length, 'active bill');
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'subscriptions',
+      '/personal/subscriptions',
+      ['name'],
+      ['paymentMethod', 'cycle'],
+      ['name', 'paymentMethod', 'cycle', 'nextBillingDate'],
+    ),
+    getAttentionItems: (data) => {
+      const subs = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const s of subs) {
+        const days = daysUntilDate(str(s.nextBillingDate));
+        if (days !== null && days >= 0 && days <= 7) {
+          const id = str(s.id) || str(s.name);
+          alerts.push({
+            id: `sub-${id}`,
+            moduleId: 'subscriptions',
+            moduleTitle: 'Subscriptions',
+            title: `${str(s.name)} renews soon`,
+            detail: `${formatInrCompact(num(s.amount))} · ${days === 0 ? 'Due today' : `In ${days}d`}`,
+            severity: days <= 2 ? 'high' : 'medium',
+            route: recordUrl('/personal/subscriptions', id),
+          });
+        }
+      }
+      return alerts;
+    },
+    help: {
+      summary:
+        'Keep every recurring OTT, SaaS, broadband, and UPI AutoPay debit visible with monthly and annual burn totals.',
+      tips: [
+        'Paste a bank SMS or billing email (e.g., "Rs. 649 debited via UPI AutoPay for Netflix") to extract merchant, amount, and cycle automatically.',
+        'Flag rarely used services as "Cancel Candidate" to quantify annual savings.',
+      ],
+    },
+  },
+  {
+    id: 'meal-planner',
+    section: 'personal',
+    category: 'Home & Family',
+    group: 'daily',
+    accentColor: 'amber',
+    title: 'Meal Planner & Grocery List',
+    shortDescription: 'Weekly breakfast/lunch/dinner grid that generates a categorized grocery list.',
+    route: '/personal/meal-planner',
+    icon: UtensilsCrossed,
+    keywords: ['meal', 'planner', 'grocery', 'recipes', 'food', 'shopping list', 'kitchen', 'dinner'],
+    searchableFields: ['name', 'ingredients'],
+    offlineCapable: true,
+    quickAdd: { label: 'Add Recipe', route: '/personal/meal-planner?action=add' },
+    getSummary: async () => {
+      const obj = asObj(await readState('meal-planner'));
+      const recipes = asArray(obj?.recipes);
+      if (!recipes.length) return 'No weekly plan yet';
+      return plural(recipes.length, 'recipe');
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      const recipes = asArray(obj?.recipes);
+      return recipes.map((r, idx) => {
+        const recordId = str(r.id) || `recipe-${idx}`;
+        const ingredients = Array.isArray(r.ingredients) ? r.ingredients.map(str).join(', ') : '';
+        return {
+          recordId,
+          moduleId: 'meal-planner',
+          title: str(r.name) || `Recipe ${idx + 1}`,
+          subtitle: ingredients ? ingredients.slice(0, 60) : undefined,
+          fields: { name: str(r.name), ingredients },
+          route: recordUrl('/personal/meal-planner', recordId),
+        };
+      });
+    },
+    getAttentionItems: (data) => {
+      const obj = asObj(data);
+      if (!obj) return [];
+      const recipes = asArray(obj.recipes);
+      const plan = asObj(obj.plan);
+      const checked = new Set(Array.isArray(obj.checkedItems) ? obj.checkedItems.map(str) : []);
+      if (!plan || !recipes.length) return [];
+
+      const recipeById = new Map(recipes.map((r) => [str(r.id), r]));
+      const needed = new Set<string>();
+      for (const dayVal of Object.values(plan)) {
+        const dayObj = asObj(dayVal);
+        if (!dayObj) continue;
+        for (const recipeId of Object.values(dayObj)) {
+          const rec = recipeById.get(str(recipeId));
+          if (rec && Array.isArray(rec.ingredients)) {
+            for (const ing of rec.ingredients) {
+              const name = str(ing);
+              if (name && !checked.has(name)) needed.add(name);
+            }
+          }
+        }
+      }
+      if (needed.size === 0) return [];
+      const sample = Array.from(needed).slice(0, 3).join(', ');
+      return [
+        {
+          id: 'meal-groceries-unchecked',
+          moduleId: 'meal-planner',
+          moduleTitle: 'Meal Planner & Groceries',
+          title: `${plural(needed.size, 'grocery item')} unchecked`,
+          detail: needed.size > 3 ? `${sample} +${needed.size - 3} more` : sample,
+          severity: 'info',
+          route: '/personal/meal-planner?section=groceries',
+        },
+      ];
+    },
+    help: {
+      summary:
+        'Plan meals for Monday through Sunday and automatically aggregate required ingredients into a checkable grocery list grouped by aisle.',
+      tips: [
+        'Add custom recipes with comma-separated ingredients or pick from the built-in Indian home meal templates.',
+        'Check off pantry items you already have before heading to the store or ordering online.',
+      ],
+    },
+  },
+  {
+    id: 'language-companion',
+    section: 'personal',
+    category: 'Learning & AI',
+    group: 'daily',
+    accentColor: 'violet',
+    title: 'Language Companion',
+    shortDescription: 'Hindi and Bengali daily phrases, pronunciation guide, and AI dialogue practice.',
+    route: '/personal/language-companion',
+    icon: Languages,
+    keywords: ['hindi', 'bengali', 'language', 'phrases', 'practice', 'learning', 'pronunciation'],
+    searchableFields: ['language', 'text'],
+    offlineCapable: true,
+    aiPowered: true,
+    quickAdd: { label: 'Practice Dialogue', route: '/personal/language-companion?action=add' },
+    getSummary: async () => {
+      const obj = asObj(await readState('language-companion'));
+      if (!obj) return 'Hindi & Bengali ready';
+      const lang = obj.language === 'bn' ? 'Bengali' : 'Hindi';
+      const hist = asObj(obj.history);
+      const msgs = hist ? asArray(hist[str(obj.language) || 'hi']).length : 0;
+      return msgs > 0 ? `${lang} · ${plural(msgs, 'msg')}` : `${lang} phrasebook`;
+    },
+    help: {
+      summary:
+        'Build fluency in Hindi or Bengali using curated everyday phrases with Devanagari/Bengali script, phonetic transliteration, and interactive conversation practice.',
+      tips: [
+        'Switch between Hindi (हिन्दी) and Bengali (বাংলা) at any time; offline phrasebooks always remain accessible.',
+        'Use Conversation Practice to chat in real-life scenarios and receive gentle grammar corrections.',
+      ],
+    },
+  },
+  {
+    id: 'inbox-triage',
+    section: 'personal',
+    category: 'Learning & AI',
+    group: 'daily',
+    accentColor: 'violet',
+    title: 'Smart Inbox Triage',
+    shortDescription: 'Paste an email thread to extract key decisions, actions, and a tailored reply.',
+    route: '/personal/inbox-triage',
+    icon: MailCheck,
+    keywords: ['email', 'inbox', 'triage', 'reply', 'summary', 'draft', 'decisions'],
+    searchableFields: ['inputSnippet', 'output', 'tone'],
+    offlineCapable: false,
+    aiPowered: true,
+    quickAdd: { label: 'Triage Thread', route: '/personal/inbox-triage?action=add' },
+    getSummary: async () => {
+      const list = asArray(await readState('inbox-triage'));
+      return list.length ? plural(list.length, 'triage') : 'Ready to triage';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'inbox-triage',
+      '/personal/inbox-triage',
+      ['inputSnippet'],
+      ['tone', 'createdAt'],
+      ['inputSnippet', 'output', 'tone'],
+    ),
+    help: {
+      summary:
+        'Condense long email chains into a crisp executive summary, action list, urgency rating, and ready-to-send reply matching your chosen tone.',
+      tips: [
+        'Select Direct, Diplomatic, Executive Brief, or Friendly tone before generating the draft.',
+        'Works with AI when configured on the server, and falls back to structured local extraction offline.',
+      ],
+    },
+  },
+
+  // ---- HOME AND THINGS (Existing household & personal asset modules) ----
+  {
+    id: 'home-maintenance',
+    section: 'personal',
+    category: 'Home & Family',
+    group: 'home-and-things',
+    accentColor: 'teal',
+    title: 'Home Maintenance Log',
+    shortDescription: 'Appliances, warranties, AMC service dates, vendors, and recurring reminders.',
+    route: '/personal/home-maintenance',
+    icon: Wrench,
+    keywords: ['home', 'maintenance', 'appliances', 'warranty', 'amc', 'ac', 'ro', 'vendor', 'service'],
+    searchableFields: ['name', 'category', 'vendorName', 'notes'],
+    offlineCapable: true,
+    quickAdd: { label: 'Log Appliance', route: '/personal/home-maintenance?action=add' },
+    getSummary: async () => {
+      const items = asArray(await readState('home-maintenance'));
+      return items.length ? plural(items.length, 'appliance') : 'No appliances logged';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'home-maintenance',
+      '/personal/home-maintenance',
+      ['name'],
+      ['category', 'vendorName'],
+      ['name', 'category', 'vendorName', 'vendorPhone', 'notes', 'warrantyUntil'],
+    ),
+    getAttentionItems: (data) => {
+      const items = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const item of items) {
+        const id = str(item.id) || str(item.name);
+        const name = str(item.name) || 'Appliance';
+        const warrantyDays = daysUntilDate(str(item.warrantyUntil));
+        if (warrantyDays !== null && warrantyDays >= -30 && warrantyDays <= 60) {
+          alerts.push({
+            id: `warranty-${id}`,
+            moduleId: 'home-maintenance',
+            moduleTitle: 'Home Maintenance',
+            title: `${name} warranty`,
+            detail:
+              warrantyDays < 0
+                ? `Expired ${Math.abs(warrantyDays)}d ago`
+                : warrantyDays === 0
+                  ? 'Expires today'
+                  : `Expires in ${warrantyDays} days`,
+            severity: warrantyDays <= 14 ? 'high' : 'medium',
+            route: recordUrl('/personal/home-maintenance', id),
+          });
+        }
+        const lastServiced = new Date(str(item.lastServiced));
+        const interval = num(item.intervalMonths);
+        if (!Number.isNaN(lastServiced.getTime()) && interval > 0) {
+          const nextService = new Date(lastServiced);
+          nextService.setMonth(nextService.getMonth() + interval);
+          const svcDays = daysUntilDate(nextService.toISOString());
+          if (svcDays !== null && svcDays <= 14) {
+            alerts.push({
+              id: `service-${id}`,
+              moduleId: 'home-maintenance',
+              moduleTitle: 'Home Maintenance',
+              title: `${name} service due`,
+              detail: svcDays < 0 ? `Overdue by ${Math.abs(svcDays)}d` : `Due in ${svcDays}d`,
+              severity: svcDays < 0 ? 'high' : 'medium',
+              route: recordUrl('/personal/home-maintenance', id),
+            });
+          }
+        }
+      }
+      return alerts;
+    },
+    help: {
+      summary:
+        'Track RO water purifiers, ACs, invertors, geysers, and vehicles with warranty end dates, service intervals, and trusted vendor contacts.',
+      tips: [
+        'Click "Mark Serviced Today" on any appliance to automatically schedule the next service date based on its interval.',
+        'Filter by overdue or expiring warranties to plan AMC renewals early.',
+      ],
+    },
+  },
+  {
+    id: 'utility-meters',
+    section: 'personal',
+    category: 'Home & Family',
+    group: 'home-and-things',
+    accentColor: 'teal',
+    title: 'Utility Meter & Bill Tracker',
+    shortDescription: 'Electricity, water, and PNG readings with consumption charts and spike detection.',
+    route: '/personal/utility-meters',
+    icon: Gauge,
+    keywords: ['utility', 'meter', 'electricity', 'water', 'gas', 'png', 'kwh', 'bill', 'usage'],
+    searchableFields: ['utility', 'date', 'reading'],
+    offlineCapable: true,
+    quickAdd: { label: 'Log Meter Reading', route: '/personal/utility-meters?action=add' },
+    getSummary: async () => {
+      const readings = asArray(await readState('utility-meters'));
+      return readings.length ? plural(readings.length, 'reading') : 'No readings yet';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'utility-meters',
+      '/personal/utility-meters',
+      ['utility', 'date'],
+      ['date', 'reading'],
+      ['utility', 'date', 'reading', 'billAmount'],
+    ),
+    help: {
+      summary:
+        'Log periodic utility meter readings and bill amounts to spot abnormal usage spikes (>25% above trailing average).',
+      tips: [
+        'Enter cumulative meter readings (kWh, kL, or SCM) and the tool automatically computes delta units and ₹ per unit.',
+        'Use the meter filter to inspect electricity, water, piped gas, or solar export trends independently.',
+      ],
+    },
+  },
+  {
+    id: 'document-vault',
+    section: 'personal',
+    category: 'Home & Family',
+    group: 'home-and-things',
+    accentColor: 'indigo',
+    title: 'Document Vault',
+    shortDescription: 'AES-256-GCM locally encrypted vault for passports, policies, and warranties.',
+    route: '/personal/document-vault',
+    icon: Lock,
+    keywords: ['vault', 'documents', 'passport', 'insurance', 'pan', 'aadhaar', 'encrypted', 'warranty'],
+    searchableFields: ['title', 'category', 'expiryDate'],
+    sensitive: true,
+    offlineCapable: true,
+    quickAdd: { label: 'Add Vault Doc', route: '/personal/document-vault?action=add' },
+    getSummary: async () => {
+      const count = await db.vaultItems.count();
+      return count ? plural(count, 'encrypted doc') : 'Vault empty';
+    },
+    extractRecords: (data) => {
+      const items = asArray(data);
+      return items.map((doc) => {
+        const recordId = str(doc.id);
+        return {
+          recordId,
+          moduleId: 'document-vault',
+          title: str(doc.title) || 'Encrypted Document',
+          subtitle: `${str(doc.category)}${str(doc.expiryDate) ? ` · Exp ${str(doc.expiryDate)}` : ''}`,
+          fields: {
+            title: str(doc.title),
+            category: str(doc.category),
+            expiryDate: str(doc.expiryDate),
+          },
+          route: recordUrl('/personal/document-vault', recordId),
+          updatedAt: str(doc.updatedAt) || str(doc.createdAt) || undefined,
+        };
+      });
+    },
+    getAttentionItems: (data) => {
+      const items = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const doc of items) {
+        const days = daysUntilDate(str(doc.expiryDate));
+        if (days !== null && days >= -30 && days <= 60) {
+          const id = str(doc.id);
+          alerts.push({
+            id: `vault-${id}`,
+            moduleId: 'document-vault',
+            moduleTitle: 'Document Vault',
+            title: `${str(doc.title)} (${str(doc.category)})`,
+            detail:
+              days < 0
+                ? `Expired ${Math.abs(days)}d ago`
+                : days === 0
+                  ? 'Expires today'
+                  : `Expires in ${days} days`,
+            severity: days <= 15 ? 'high' : 'medium',
+            route: recordUrl('/personal/document-vault', id),
+          });
+        }
+      }
+      return alerts;
+    },
+    help: {
+      summary:
+        'Store sensitive document numbers, policy details, and renewal notes encrypted directly in your browser using Web Crypto AES-256-GCM with a PBKDF2-derived key.',
+      tips: [
+        'Your vault passphrase never leaves the browser and is never stored on disk; remember it carefully.',
+        'Expiry dates stay visible on the timeline so you get renewal alerts without exposing encrypted document details.',
+      ],
+    },
+  },
+  {
+    id: 'expense-splitter',
+    section: 'personal',
+    category: 'Personal Finance',
+    group: 'home-and-things',
+    accentColor: 'teal',
+    title: 'Expense Splitter',
+    shortDescription: 'Split household and trip bills offline with INR default and minimal settlements.',
+    route: '/personal/expense-splitter',
+    icon: Users,
+    keywords: ['split', 'expenses', 'trip', 'household', 'settlement', 'upi', 'flatmates', 'bills'],
+    searchableFields: ['description', 'paidBy', 'groupName'],
+    offlineCapable: true,
+    quickAdd: { label: 'Add Shared Expense', route: '/personal/expense-splitter?action=add' },
+    getSummary: async () => {
+      const obj = asObj(await readState('expense-splitter'));
+      const expenses = asArray(obj?.expenses);
+      return expenses.length ? plural(expenses.length, 'expense') : 'No expenses yet';
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      const groupName = str(obj?.groupName);
+      const expenses = asArray(obj?.expenses);
+      return expenses.map((e, idx) => {
+        const recordId = str(e.id) || `exp-${idx}`;
+        return {
+          recordId,
+          moduleId: 'expense-splitter',
+          title: str(e.description) || `Expense ${idx + 1}`,
+          subtitle: `Paid by ${str(e.paidBy)} · ${str(e.currency) || 'INR'} ${str(e.amount)}`,
+          fields: {
+            description: str(e.description),
+            paidBy: str(e.paidBy),
+            groupName,
+          },
+          route: recordUrl('/personal/expense-splitter', recordId),
+          updatedAt: str(e.date) || undefined,
+        };
+      });
+    },
+    help: {
+      summary:
+        'Record group expenses across trips or flatmates in INR or foreign currencies with automatic exchange conversion and minimum-transfer settlement.',
+      tips: [
+        'Create a group (e.g., Goa Trip or Household), add participants, and log expenses with equal or custom splits.',
+        'Review the Settlement Plan to clear all balances in the fewest possible UPI transfers.',
+      ],
+    },
+  },
+
+  // ---- NETWORK & SECURITY ----
+  {
+    id: 'firewall-reviewer',
+    section: 'professional',
+    category: 'Network & Security',
+    group: 'network-security',
+    accentColor: 'rose',
+    title: 'Firewall Rule Reviewer',
+    shortDescription: 'Audit Palo Alto, Fortinet, Azure NSG & AWS SG exports for risk & shadowed rules.',
+    route: '/professional/firewall-reviewer',
+    icon: ShieldAlert,
+    keywords: ['firewall', 'palo alto', 'fortinet', 'nsg', 'aws', 'security group', 'audit', 'rules'],
+    searchableFields: ['vendor', 'rule'],
+    sensitive: true,
+    offlineCapable: true,
+    quickAdd: { label: 'Run Rule Audit', route: '/professional/firewall-reviewer?action=add' },
+    getSummary: async () => 'Local audit ready',
+    help: {
+      summary:
+        'Parse firewall exports 100% locally in the browser to flag overly permissive rules (Any/0.0.0.0/0 on admin ports), shadowed rules, and unused/disabled entries.',
+      tips: [
+        'Upload or paste Palo Alto CSV/XML, FortiGate CLI config, Azure NSG JSON, or AWS Security Group JSON.',
+        'Every finding includes a plain-language explanation and remediation guidance ready for audit tickets.',
+      ],
+    },
+  },
+  {
+    id: 'cert-domain-tracker',
+    section: 'professional',
+    category: 'Network & Security',
+    group: 'network-security',
+    accentColor: 'rose',
+    title: 'Certificate & Domain Tracker',
+    shortDescription: 'Live SSL/TLS & DNS checks with expiry alerts via Email, WhatsApp, or Telegram.',
+    route: '/professional/cert-domain-tracker',
+    icon: GlobeLock,
+    keywords: ['ssl', 'tls', 'certificate', 'domain', 'dns', 'rdap', 'expiry', 'dmarc'],
+    searchableFields: ['hostname', 'issuer', 'dnsSummary'],
+    offlineCapable: false,
+    quickAdd: { label: 'Track Domain', route: '/professional/cert-domain-tracker?action=add' },
+    getSummary: async () => {
+      const domains = asArray(await readState('cert-domain-tracker'));
+      return domains.length ? plural(domains.length, 'domain') : 'No domains tracked';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'cert-domain-tracker',
+      '/professional/cert-domain-tracker',
+      ['hostname'],
+      ['issuer', 'sslExpiry'],
+      ['hostname', 'issuer', 'dnsSummary', 'sslExpiry', 'domainExpiry'],
+    ),
+    getAttentionItems: (data) => {
+      const domains = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const d of domains) {
+        const host = str(d.hostname);
+        const id = str(d.id) || host;
+        const sslDays = daysUntilDate(str(d.sslExpiry));
+        if (sslDays !== null && sslDays <= 30) {
+          alerts.push({
+            id: `ssl-${id}`,
+            moduleId: 'cert-domain-tracker',
+            moduleTitle: 'Cert & Domain Tracker',
+            title: `TLS cert for ${host}`,
+            detail: sslDays < 0 ? `Expired ${Math.abs(sslDays)}d ago` : `Expires in ${sslDays}d`,
+            severity: sslDays <= 14 ? 'high' : 'medium',
+            route: recordUrl('/professional/cert-domain-tracker', id),
+          });
+        }
+      }
+      return alerts;
+    },
+    help: {
+      summary:
+        'Monitor TLS certificate validity, issuer, SANs, domain renewal dates, and DNS records (A, AAAA, MX, TXT/DMARC) via the serverless inspector.',
+      tips: [
+        'Click "Check Live" on any domain to run a real TLS handshake and DNS lookup (private IP ranges are blocked for safety).',
+        'Trigger expiry alerts via Telegram Bot webhook, WhatsApp click-to-chat, or Email.',
+      ],
+    },
+  },
+  {
+    id: 'network-change-planner',
+    section: 'professional',
+    category: 'Network & Security',
+    group: 'network-security',
+    accentColor: 'rose',
+    title: 'Network Change Planner',
+    shortDescription: 'MOP checklists, pre-checks, rollback steps & post-change validation report.',
+    route: '/professional/network-change-planner',
+    icon: GitBranch,
+    keywords: ['mop', 'change', 'cab', 'rollback', 'bgp', 'cutover', 'network', 'checklist'],
+    searchableFields: ['title', 'ticketId', 'scope', 'owner'],
+    offlineCapable: true,
+    quickAdd: { label: 'Edit MOP', route: '/professional/network-change-planner?action=add' },
+    getSummary: async () => {
+      const obj = asObj(await readState('network-change-planner'));
+      const steps = asArray(obj?.steps);
+      if (!steps.length) return 'No active MOP';
+      const done = steps.filter((s) => Boolean(s.done)).length;
+      return `${done}/${steps.length} steps done`;
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      if (!obj || !str(obj.title)) return [];
+      return [
+        {
+          recordId: str(obj.ticketId) || 'active-mop',
+          moduleId: 'network-change-planner',
+          title: str(obj.title),
+          subtitle: `${str(obj.ticketId)} · ${str(obj.riskLevel)}`,
+          fields: {
+            title: str(obj.title),
+            ticketId: str(obj.ticketId),
+            scope: str(obj.scope),
+            owner: str(obj.owner),
+          },
+          route: '/professional/network-change-planner',
+        },
+      ];
+    },
+    help: {
+      summary:
+        'Structure CAB-ready Method of Procedure (MOP) documents for firewall cutovers, BGP migrations, or core switch upgrades.',
+      tips: [
+        'Track pre-change baselines, step-by-step execution checks, trigger criteria for rollback, and post-change validation sign-off.',
+        'Export the completed report directly to Markdown or print cleanly to PDF.',
+      ],
+    },
+  },
+  {
+    id: 'phishing-checker',
+    section: 'professional',
+    category: 'Network & Security',
+    group: 'network-security',
+    accentColor: 'rose',
+    title: 'Phishing & Link Checker',
+    shortDescription: 'Inspect suspicious URLs, redirect chains, email headers & risk verdicts.',
+    route: '/professional/phishing-checker',
+    icon: Fish,
+    keywords: ['phishing', 'url', 'link', 'redirect', 'spf', 'dkim', 'dmarc', 'headers'],
+    searchableFields: ['url'],
+    offlineCapable: false,
+    quickAdd: { label: 'Inspect URL', route: '/professional/phishing-checker?action=add' },
+    getSummary: async () => 'Inspector ready',
+    help: {
+      summary:
+        'Evaluate suspicious links and pasted email headers for redirect hops, punycode/lookalike domains, missing SPF/DKIM/DMARC, and credential-harvesting lures.',
+      tips: [
+        'URL inspection runs server-side with strict private-IP blocking so your browser never directly touches a suspicious destination.',
+        'Paste raw email headers or body text for instant authentication and urgency heuristic scoring.',
+      ],
+    },
+  },
+  {
+    id: 'secrets-scanner',
+    section: 'professional',
+    category: 'Network & Security',
+    group: 'network-security',
+    accentColor: 'rose',
+    title: 'Secrets & Credential Scanner',
+    shortDescription: 'In-browser regex + Shannon entropy scanner for leaked keys, tokens & passwords.',
+    route: '/professional/secrets-scanner',
+    icon: KeyRound,
+    keywords: ['secrets', 'scanner', 'entropy', 'api key', 'env', 'credentials', 'token', 'leak'],
+    searchableFields: ['pattern'],
+    sensitive: true,
+    offlineCapable: true,
+    quickAdd: { label: 'Scan Text / File', route: '/professional/secrets-scanner?action=add' },
+    getSummary: async () => 'Zero-upload ready',
+    help: {
+      summary:
+        'Scan pasted configs, `.env` files, Terraform plans, or uploaded source files entirely inside your browser—zero bytes leave your machine.',
+      tips: [
+        'Detects AWS keys, GCP API keys, GitHub/GitLab PATs, Stripe keys, Slack tokens, private keys, JWTs, DB connection strings, and high-entropy assignments.',
+        'Redacts matched secret previews by default so you can safely share findings in tickets.',
+      ],
+    },
+  },
+
+  // ---- CLOUD & OPERATIONS ----
+  {
+    id: 'iac-drift-cost',
+    section: 'professional',
+    category: 'Cloud & Platform',
+    group: 'cloud-ops',
+    accentColor: 'cyan',
+    title: 'IaC Drift & Cost Guard',
+    shortDescription: 'Compare Terraform/Bicep definitions against live-state exports for drift & waste.',
+    route: '/professional/iac-drift-cost',
+    icon: CloudCog,
+    keywords: ['iac', 'terraform', 'bicep', 'drift', 'cloud', 'cost', 'azure', 'aws'],
+    searchableFields: ['resource'],
+    offlineCapable: true,
+    quickAdd: { label: 'Compare State', route: '/professional/iac-drift-cost?action=add' },
+    getSummary: async () => 'Diff engine ready',
+    help: {
+      summary:
+        'Diff declared Terraform/Bicep infrastructure against live cloud state JSON to catch manual console drift and idle/oversized resources.',
+      tips: [
+        'Load the built-in sample to see how SKU drift, unattached managed disks, public IPs, and oversized NAT gateways are flagged with INR/USD monthly savings.',
+        'Export drift findings as JSON or Markdown for sprint remediation.',
+      ],
+    },
+  },
+  {
+    id: 'runbook-assistant',
+    section: 'professional',
+    category: 'Cloud & Platform',
+    group: 'cloud-ops',
+    accentColor: 'cyan',
+    title: 'Runbook Assistant',
+    shortDescription: 'Convert incident notes into structured runbooks & PIRs searchable by symptom.',
+    route: '/professional/runbook-assistant',
+    icon: BookOpenCheck,
+    keywords: ['runbook', 'incident', 'pir', 'sre', 'on-call', 'symptom', 'troubleshooting'],
+    searchableFields: ['title', 'symptoms', 'body', 'kind'],
+    offlineCapable: true,
+    aiPowered: true,
+    quickAdd: { label: 'New Runbook', route: '/professional/runbook-assistant?action=add' },
+    getSummary: async () => {
+      const items = asArray(await readState('runbook-assistant'));
+      return items.length ? plural(items.length, 'runbook') : 'No runbooks yet';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'runbook-assistant',
+      '/professional/runbook-assistant',
+      ['title'],
+      ['kind', 'symptoms'],
+      ['title', 'kind', 'symptoms', 'body'],
+    ),
+    help: {
+      summary:
+        'Build a personal library of operational runbooks and post-incident reviews (PIRs) indexed by symptom, alert name, and error code.',
+      tips: [
+        'Paste raw incident chat logs or bridge notes to synthesize a structured Runbook or Blameless PIR.',
+        'Search across saved runbooks by symptom keywords during on-call triage.',
+      ],
+    },
+  },
+  {
+    id: 'dr-readiness',
+    section: 'professional',
+    category: 'Cloud & Platform',
+    group: 'cloud-ops',
+    accentColor: 'cyan',
+    title: 'DR Readiness Dashboard',
+    shortDescription: 'Application RTO/RPO targets vs actuals, failover test history & backup health.',
+    route: '/professional/dr-readiness',
+    icon: DatabaseBackup,
+    keywords: ['dr', 'disaster recovery', 'rto', 'rpo', 'failover', 'backup', 'resilience'],
+    searchableFields: ['name', 'tier', 'backupHealth'],
+    offlineCapable: true,
+    quickAdd: { label: 'Add Workload', route: '/professional/dr-readiness?action=add' },
+    getSummary: async () => {
+      const apps = asArray(await readState('dr-readiness'));
+      return apps.length ? plural(apps.length, 'workload') : 'No workloads';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'dr-readiness',
+      '/professional/dr-readiness',
+      ['name'],
+      ['tier', 'backupHealth'],
+      ['name', 'tier', 'backupHealth', 'lastFailoverTest'],
+    ),
+    help: {
+      summary:
+        'Track Tier-0/1/2 workloads against Recovery Time Objective (RTO), Recovery Point Objective (RPO), backup verification, and failover drill freshness.',
+      tips: [
+        'Applications with failover tests older than 180 days or actual RTO exceeding target are flagged automatically.',
+        'Export an audit-ready JSON summary for quarterly resilience reviews.',
+      ],
+    },
+  },
+  {
+    id: 'homelab-dashboard',
+    section: 'professional',
+    category: 'Cloud & Platform',
+    group: 'cloud-ops',
+    accentColor: 'cyan',
+    title: 'Homelab Dashboard',
+    shortDescription: 'Track Proxmox/Linux nodes, Docker containers, DNS/Pi-hole & WireGuard VPN uptime.',
+    route: '/professional/homelab-dashboard',
+    icon: Server,
+    keywords: ['homelab', 'proxmox', 'docker', 'pihole', 'wireguard', 'vlan', 'server', 'uptime'],
+    searchableFields: ['name', 'role', 'address', 'vlan', 'notes'],
+    offlineCapable: true,
+    quickAdd: { label: 'Add Lab Node', route: '/professional/homelab-dashboard?action=add' },
+    getSummary: async () => {
+      const nodes = asArray(await readState('homelab-dashboard'));
+      if (!nodes.length) return 'No nodes logged';
+      const up = nodes.filter((n) => str(n.status).toLowerCase() === 'up').length;
+      return `${up}/${nodes.length} nodes up`;
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'homelab-dashboard',
+      '/professional/homelab-dashboard',
+      ['name'],
+      ['role', 'address', 'status'],
+      ['name', 'role', 'address', 'vlan', 'status', 'notes'],
+    ),
+    help: {
+      summary:
+        'Maintain an operational register of homelab servers, self-hosted containers, internal DNS resolvers, and WireGuard peers with uptime logs.',
+      tips: [
+        'Record quick health checks or status transitions to build a 30-day availability history chart per service.',
+        'Keep static IPs, VLAN IDs, ports, and SSH notes organized locally.',
+      ],
+    },
+  },
+  {
+    id: 'config-log-analyzer',
+    section: 'professional',
+    category: 'Cloud & Platform',
+    group: 'cloud-ops',
+    accentColor: 'cyan',
+    title: 'Config & Log Analyzer',
+    shortDescription: 'Summarize Cisco, Palo Alto, Linux & app logs with likely root causes & next steps.',
+    route: '/professional/config-log-analyzer',
+    icon: TerminalSquare,
+    keywords: ['logs', 'syslog', 'cisco', 'palo alto', 'bgp', 'ospf', 'linux', 'rca'],
+    searchableFields: ['log'],
+    offlineCapable: true,
+    aiPowered: true,
+    quickAdd: { label: 'Analyze Logs', route: '/professional/config-log-analyzer?action=add' },
+    getSummary: async () => 'Parser ready',
+    help: {
+      summary:
+        'Parse syslog bursts, BGP flaps, OSPF drops, firewall denies, or stack traces locally to group recurring signatures and optionally diagnose with AI.',
+      tips: [
+        'Automatically extracts severity counts (Emergency/Critical/Error/Warning), top IPs, and interface/daemon signatures.',
+        'Click "AI Root Cause Analysis" for deeper correlation and CLI verification commands.',
+      ],
+    },
+  },
+
+  // ---- WORK & SMALL BUSINESS ----
+  {
+    id: 'meeting-actions',
+    section: 'professional',
+    category: 'AI & Productivity',
+    group: 'work-business',
+    accentColor: 'indigo',
+    title: 'Meeting-to-Action Converter',
+    shortDescription: 'Turn raw meeting notes into owners, deadlines, risks, and a follow-up email draft.',
+    route: '/professional/meeting-actions',
+    icon: ListChecks,
+    keywords: ['meeting', 'notes', 'actions', 'owners', 'minutes', 'follow-up', 'email'],
+    searchableFields: ['title', 'task', 'owner'],
+    offlineCapable: true,
+    aiPowered: true,
+    quickAdd: { label: 'Convert Notes', route: '/professional/meeting-actions?action=add' },
+    getSummary: async () => {
+      const obj = asObj(await readState('meeting-actions'));
+      const actions = asArray(obj?.actions);
+      if (!actions.length) return 'No action items';
+      const open = actions.filter((a) => !a.done).length;
+      return `${open} open of ${actions.length}`;
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      const actions = asArray(obj?.actions);
+      const meetingTitle = str(obj?.title);
+      return actions.map((a, idx) => {
+        const recordId = str(a.id) || `action-${idx}`;
+        return {
+          recordId,
+          moduleId: 'meeting-actions',
+          title: str(a.task) || `Action ${idx + 1}`,
+          subtitle: `${str(a.owner) || 'Unassigned'}${meetingTitle ? ` · ${meetingTitle}` : ''}`,
+          fields: {
+            title: meetingTitle,
+            task: str(a.task),
+            owner: str(a.owner),
+          },
+          route: recordUrl('/professional/meeting-actions', recordId),
+        };
+      });
+    },
+    help: {
+      summary:
+        'Transform messy architecture review or CAB meeting notes into clear action items with assigned owners, due dates, and a ready-to-send recap email.',
+      tips: [
+        'Save processed meeting records locally to track task completion across recurring syncs.',
+        'Copy the generated Markdown minutes or follow-up email with one click.',
+      ],
+    },
+  },
+  {
+    id: 'cert-prep',
+    section: 'professional',
+    category: 'AI & Productivity',
+    group: 'work-business',
+    accentColor: 'indigo',
+    title: 'Certification Prep Companion',
+    shortDescription: 'Quizzes and flashcards for CCNP, AZ-305 & CISSP from your own study notes/PDFs.',
+    route: '/professional/cert-prep',
+    icon: GraduationCap,
+    keywords: ['cert', 'ccnp', 'az-305', 'cissp', 'flashcards', 'quiz', 'study', 'exam'],
+    searchableFields: ['track', 'question', 'answer'],
+    offlineCapable: true,
+    aiPowered: true,
+    quickAdd: { label: 'Add Study Card', route: '/professional/cert-prep?action=add' },
+    getSummary: async () => {
+      const cards = asArray(await readState('cert-prep'));
+      return cards.length ? plural(cards.length, 'flashcard') : 'Starter decks ready';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'cert-prep',
+      '/professional/cert-prep',
+      ['question'],
+      ['track'],
+      ['track', 'question', 'answer'],
+    ),
+    help: {
+      summary:
+        'Study for CCNP ENCOR, Microsoft AZ-305, and CISSP using interactive flashcards and timed multiple-choice quizzes generated from your own notes or uploaded PDFs.',
+      tips: [
+        'Includes starter exam banks for CCNP, AZ-305, and CISSP out of the box.',
+        'Upload a PDF or paste chapter notes to generate custom scenario questions.',
+      ],
+    },
+  },
+  {
+    id: 'gst-invoice',
+    section: 'professional',
+    category: 'Small Business',
+    group: 'work-business',
+    accentColor: 'blue',
+    title: 'GST Invoice & Quotation',
+    shortDescription: 'India GST-compliant invoices (CGST/SGST/IGST, HSN/SAC), PDF export & payment log.',
+    route: '/professional/gst-invoice',
+    icon: FileSpreadsheet,
+    keywords: ['gst', 'invoice', 'quotation', 'cgst', 'sgst', 'igst', 'hsn', 'sac', 'billing', 'india'],
+    searchableFields: ['docNumber', 'clientName', 'clientGstin', 'status'],
+    sensitive: true,
+    offlineCapable: true,
+    quickAdd: { label: 'New GST Invoice', route: '/professional/gst-invoice?action=add' },
+    getSummary: async () => {
+      const obj = asObj(await readState('gst-invoice'));
+      const docs = asArray(obj?.docs);
+      return docs.length ? plural(docs.length, 'invoice') : 'No invoices yet';
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      const docs = asArray(obj?.docs);
+      return docs.map((d, idx) => {
+        const recordId = str(d.id) || `inv-${idx}`;
+        return {
+          recordId,
+          moduleId: 'gst-invoice',
+          title: `${str(d.docNumber) || `Invoice ${idx + 1}`} — ${str(d.clientName) || 'Client'}`,
+          subtitle: `${str(d.docType)} · ${str(d.status)}`,
+          fields: {
+            docNumber: str(d.docNumber),
+            clientName: str(d.clientName),
+            clientGstin: str(d.clientGstin),
+            status: str(d.status),
+          },
+          route: recordUrl('/professional/gst-invoice', recordId),
+          updatedAt: str(d.issueDate) || undefined,
+        };
+      });
+    },
+    help: {
+      summary:
+        'Create Indian GST-compliant Tax Invoices and Quotations with automatic intra-state (CGST+SGST) vs inter-state (IGST) calculation and HSN/SAC line items.',
+      tips: [
+        'Set supplier and client state codes to automatically toggle CGST+SGST vs IGST tax columns.',
+        'Use "Print / Save PDF" for a clean print-formatted tax invoice and track payment status.',
+      ],
+    },
+  },
+  {
+    id: 'appointment-booking',
+    section: 'professional',
+    category: 'Small Business',
+    group: 'work-business',
+    accentColor: 'blue',
+    title: 'Appointment Booking',
+    shortDescription: 'Manage consulting slots, client bookings, confirmations & follow-up reminders.',
+    route: '/professional/appointment-booking',
+    icon: CalendarCheck2,
+    keywords: ['appointment', 'booking', 'consulting', 'calendar', 'slots', 'client', 'ist'],
+    searchableFields: ['clientName', 'service', 'date', 'status'],
+    offlineCapable: true,
+    quickAdd: { label: 'Book Slot', route: '/professional/appointment-booking?action=add' },
+    getSummary: async () => {
+      const bookings = asArray(await readState('appointment-booking'));
+      if (!bookings.length) return 'No bookings';
+      const upcoming = bookings.filter((b) => str(b.status) !== 'Completed').length;
+      return plural(upcoming, 'upcoming slot');
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'appointment-booking',
+      '/professional/appointment-booking',
+      ['clientName', 'service'],
+      ['date', 'timeSlot', 'status'],
+      ['clientName', 'clientContact', 'service', 'date', 'status'],
+    ),
+    help: {
+      summary:
+        'Configure weekly availability windows and consulting session types, preview your client booking page, and manage confirmed appointments.',
+      tips: [
+        'Toggle "Client Preview Mode" to test booking a slot just like a prospective consulting client.',
+        'Send WhatsApp or Email confirmation reminders directly from any booked slot.',
+      ],
+    },
+  },
+  {
+    id: 'inventory-tracker',
+    section: 'professional',
+    category: 'Small Business',
+    group: 'work-business',
+    accentColor: 'blue',
+    title: 'Inventory & Stock Tracker',
+    shortDescription: 'SKU & barcode scanner, stock movements, low-stock alerts & basic sales reports.',
+    route: '/professional/inventory-tracker',
+    icon: PackageSearch,
+    keywords: ['inventory', 'stock', 'sku', 'barcode', 'reorder', 'sales', 'warehouse'],
+    searchableFields: ['name', 'sku', 'barcode'],
+    offlineCapable: true,
+    quickAdd: { label: 'Add SKU', route: '/professional/inventory-tracker?action=add' },
+    getSummary: async () => {
+      const items = asArray(await readState('inventory-tracker'));
+      if (!items.length) return 'No SKUs yet';
+      const low = items.filter((i) => num(i.stock) <= num(i.reorderLevel)).length;
+      return low > 0 ? `${plural(items.length, 'SKU')} · ${low} low` : plural(items.length, 'SKU');
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'inventory-tracker',
+      '/professional/inventory-tracker',
+      ['name'],
+      ['sku', 'stock'],
+      ['name', 'sku', 'barcode'],
+    ),
+    getAttentionItems: (data) => {
+      const items = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const item of items) {
+        const stock = num(item.stock);
+        const min = num(item.reorderLevel);
+        if (stock <= min) {
+          const id = str(item.id) || str(item.sku);
+          alerts.push({
+            id: `inv-low-${id}`,
+            moduleId: 'inventory-tracker',
+            moduleTitle: 'Inventory & Stock',
+            title: `${str(item.name)} low stock`,
+            detail: `${stock} left (min ${min})`,
+            severity: stock === 0 ? 'high' : 'medium',
+            route: recordUrl('/professional/inventory-tracker', id),
+          });
+        }
+      }
+      return alerts;
+    },
+    help: {
+      summary:
+        'Track product stock levels, purchase/sale prices in INR, barcode lookup, and low-stock reorder thresholds.',
+      tips: [
+        'Log quick Sale or Restock movements to update inventory counts and populate the sales revenue report.',
+        'Use the Low Stock filter to generate a restock list immediately.',
+      ],
+    },
+  },
+];
+
+// ---------------------------------------------------------------------------
+// 2. UPCOMING / NEW MODULES SLOT (Clear extension point for upcoming builds)
+//    Daily: Notes Vault, Shopping, Kitchen
+//    Home and Things: Home Inventory, Wardrobe, Personal Things
+// ---------------------------------------------------------------------------
+
+export const PLANNED_MODULES: ModuleRegistryEntry[] = [
+  {
+    id: 'notes-vault',
+    section: 'personal',
+    category: 'Daily',
+    group: 'daily',
+    accentColor: 'blue',
+    title: 'Notes Vault',
+    shortDescription: 'Quick markdown notes, tagged checklists, pinned thoughts, and optional encryption.',
+    route: '/personal/notes-vault',
+    icon: NotebookPen,
+    keywords: ['notes', 'vault', 'journal', 'memo', 'markdown', 'checklist', 'ideas'],
+    searchableFields: ['title', 'body', 'tags'],
+    sensitive: true,
+    offlineCapable: true,
+    planned: true,
+    relatedLiveRoute: '/personal/document-vault',
+    relatedLiveTitle: 'Document Vault',
+    quickAdd: {
+      label: 'Add Note',
+      route: '/personal/notes-vault?action=add',
+      featuredOnHome: true,
+    },
+    getSummary: async () => {
+      const items = asArray(await readState('notes-vault')).filter((i) => !i.archived);
+      return items.length ? plural(items.length, 'note') : 'Up next · 0 notes';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'notes-vault',
+      '/personal/notes-vault',
+      ['title'],
+      ['tags'],
+      ['title', 'body', 'tags'],
+    ),
+    help: {
+      summary: 'Personal markdown notes and tagged knowledge snippets stored locally in IndexedDB.',
+      tips: ['Scheduled next in the Personal-Record module rollout.'],
+    },
+  },
+  {
+    id: 'shopping',
+    section: 'personal',
+    category: 'Daily',
+    group: 'daily',
+    accentColor: 'emerald',
+    title: 'Shopping',
+    shortDescription: 'Fast everyday shopping list grouped by store and aisle with quick check-off.',
+    route: '/personal/shopping',
+    icon: ShoppingCart,
+    keywords: ['shopping', 'list', 'buy', 'groceries', 'store', 'errands', 'cart'],
+    searchableFields: ['name', 'store', 'category', 'tags'],
+    offlineCapable: true,
+    planned: true,
+    relatedLiveRoute: '/personal/meal-planner',
+    relatedLiveTitle: 'Meal Planner & Grocery List',
+    quickAdd: {
+      label: 'Add to Shopping List',
+      route: '/personal/shopping?action=add',
+      featuredOnHome: true,
+    },
+    getSummary: async () => {
+      const items = asArray(await readState('shopping')).filter((i) => !i.archived);
+      if (!items.length) return 'Up next · 0 items';
+      const unchecked = items.filter((i) => !i.checked).length;
+      return `${unchecked} to buy`;
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'shopping',
+      '/personal/shopping',
+      ['name'],
+      ['store', 'category'],
+      ['name', 'store', 'category', 'tags'],
+    ),
+    getAttentionItems: (data) => {
+      const items = asArray(data).filter((i) => !i.archived && !i.checked);
+      return items.slice(0, 5).map((i, idx) => {
+        const id = str(i.id) || `shop-${idx}`;
+        return {
+          id: `shopping-${id}`,
+          moduleId: 'shopping',
+          moduleTitle: 'Shopping',
+          title: str(i.name) || 'Shopping item',
+          detail: str(i.store) ? `Unchecked · ${str(i.store)}` : 'Unchecked on shopping list',
+          severity: 'info',
+          route: recordUrl('/personal/shopping', id),
+        };
+      });
+    },
+    help: {
+      summary: 'Offline-first shopping checklist with aisle grouping and quick restock capture.',
+      tips: ['Until this module launches, you can also manage groceries in Meal Planner & Grocery List.'],
+    },
+  },
+  {
+    id: 'kitchen',
+    section: 'personal',
+    category: 'Daily',
+    group: 'daily',
+    accentColor: 'amber',
+    title: 'Kitchen',
+    shortDescription: 'Pantry, spice rack, and fridge stock levels with low-quantity reorder thresholds.',
+    route: '/personal/kitchen',
+    icon: ChefHat,
+    keywords: ['kitchen', 'pantry', 'fridge', 'spices', 'groceries', 'stock', 'minimum'],
+    searchableFields: ['name', 'location', 'tags'],
+    offlineCapable: true,
+    planned: true,
+    relatedLiveRoute: '/personal/meal-planner',
+    relatedLiveTitle: 'Meal Planner & Grocery List',
+    quickAdd: {
+      label: 'Add Item to Kitchen List',
+      route: '/personal/kitchen?action=add',
+      featuredOnHome: true,
+    },
+    getSummary: async () => {
+      const items = asArray(await readState('kitchen')).filter((i) => !i.archived);
+      if (!items.length) return 'Up next · 0 items';
+      const low = items.filter((i) => num(i.quantity) <= num(i.minQuantity)).length;
+      return low > 0 ? `${plural(items.length, 'item')} · ${low} low` : plural(items.length, 'item');
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'kitchen',
+      '/personal/kitchen',
+      ['name'],
+      ['location', 'quantity'],
+      ['name', 'location', 'tags'],
+    ),
+    getAttentionItems: (data) => {
+      const items = asArray(data).filter((i) => !i.archived && num(i.quantity) <= num(i.minQuantity));
+      return items.map((i, idx) => {
+        const id = str(i.id) || `kitchen-${idx}`;
+        return {
+          id: `kitchen-low-${id}`,
+          moduleId: 'kitchen',
+          moduleTitle: 'Kitchen',
+          title: `${str(i.name)} at/below minimum`,
+          detail: `${num(i.quantity)} left (min ${num(i.minQuantity)})`,
+          severity: num(i.quantity) === 0 ? 'high' : 'medium',
+          route: recordUrl('/personal/kitchen', id),
+        };
+      });
+    },
+    help: {
+      summary: 'Keep pantry staples and kitchen supplies stocked with minimum threshold alerts.',
+      tips: ['Scheduled next in the Personal-Record module rollout.'],
+    },
+  },
+  {
+    id: 'home-inventory',
+    section: 'personal',
+    category: 'Home & Family',
+    group: 'home-and-things',
+    accentColor: 'teal',
+    title: 'Home Inventory',
+    shortDescription: 'Room-by-room household items, serial numbers, purchase bills, and warranty dates.',
+    route: '/personal/home-inventory',
+    icon: Home,
+    keywords: ['home', 'inventory', 'rooms', 'assets', 'serial', 'warranty', 'furniture', 'electronics'],
+    searchableFields: ['name', 'room', 'serialNumber', 'tags'],
+    offlineCapable: true,
+    planned: true,
+    relatedLiveRoute: '/personal/home-maintenance',
+    relatedLiveTitle: 'Home Maintenance Log',
+    quickAdd: {
+      label: 'Add Home Item',
+      route: '/personal/home-inventory?action=add',
+      featuredOnHome: true,
+    },
+    getSummary: async () => {
+      const items = asArray(await readState('home-inventory')).filter((i) => !i.archived);
+      return items.length ? plural(items.length, 'item') : 'Up next · 0 items';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'home-inventory',
+      '/personal/home-inventory',
+      ['name'],
+      ['room', 'warrantyUntil'],
+      ['name', 'room', 'serialNumber', 'tags'],
+    ),
+    getAttentionItems: (data) => {
+      const items = asArray(data).filter((i) => !i.archived);
+      const alerts: AttentionItem[] = [];
+      for (const item of items) {
+        const days = daysUntilDate(str(item.warrantyUntil));
+        if (days !== null && days >= -30 && days <= 60) {
+          const id = str(item.id) || str(item.name);
+          alerts.push({
+            id: `home-inv-warranty-${id}`,
+            moduleId: 'home-inventory',
+            moduleTitle: 'Home Inventory',
+            title: `${str(item.name)} warranty`,
+            detail: days < 0 ? `Expired ${Math.abs(days)}d ago` : `Expires in ${days} days`,
+            severity: days <= 14 ? 'high' : 'medium',
+            route: recordUrl('/personal/home-inventory', id),
+          });
+        }
+      }
+      return alerts;
+    },
+    help: {
+      summary: 'Catalog household electronics, furniture, and valuables by room with warranty tracking.',
+      tips: ['Until launched, track appliances and AMC warranties in Home Maintenance Log.'],
+    },
+  },
+  {
+    id: 'wardrobe',
+    section: 'personal',
+    category: 'Home & Family',
+    group: 'home-and-things',
+    accentColor: 'violet',
+    title: 'Wardrobe',
+    shortDescription: 'Clothing catalog, seasonal rotation, laundry queue, and tailor/repair tracking.',
+    route: '/personal/wardrobe',
+    icon: Shirt,
+    keywords: ['wardrobe', 'clothes', 'laundry', 'repair', 'outfits', 'tailor', 'shoes'],
+    searchableFields: ['name', 'category', 'color', 'status', 'tags'],
+    offlineCapable: true,
+    planned: true,
+    quickAdd: {
+      label: 'Add Wardrobe Item',
+      route: '/personal/wardrobe?action=add',
+      featuredOnHome: true,
+    },
+    getSummary: async () => {
+      const items = asArray(await readState('wardrobe')).filter((i) => !i.archived);
+      if (!items.length) return 'Up next · 0 items';
+      const care = items.filter((i) => ['laundry', 'repair'].includes(str(i.status).toLowerCase())).length;
+      return care > 0 ? `${plural(items.length, 'piece')} · ${care} care` : plural(items.length, 'piece');
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'wardrobe',
+      '/personal/wardrobe',
+      ['name'],
+      ['category', 'status'],
+      ['name', 'category', 'color', 'status', 'tags'],
+    ),
+    getAttentionItems: (data) => {
+      const items = asArray(data).filter(
+        (i) => !i.archived && ['laundry', 'repair'].includes(str(i.status).toLowerCase()),
+      );
+      return items.map((i, idx) => {
+        const id = str(i.id) || `wardrobe-${idx}`;
+        const status = str(i.status).toLowerCase();
+        return {
+          id: `wardrobe-${id}`,
+          moduleId: 'wardrobe',
+          moduleTitle: 'Wardrobe',
+          title: str(i.name) || 'Wardrobe item',
+          detail: status === 'repair' ? 'Marked for repair' : 'Marked for laundry',
+          severity: status === 'repair' ? 'medium' : 'info',
+          route: recordUrl('/personal/wardrobe', id),
+        };
+      });
+    },
+    help: {
+      summary: 'Organize clothing, track laundry/dry-cleaning cycles, and flag tailoring repairs.',
+      tips: ['Scheduled next in the Personal-Record module rollout.'],
+    },
+  },
+  {
+    id: 'personal-things',
+    section: 'personal',
+    category: 'Home & Family',
+    group: 'home-and-things',
+    accentColor: 'slate',
+    title: 'Personal Things',
+    shortDescription: 'Everyday carry, gadgets, books, lent items, and personal storage box locator.',
+    route: '/personal/personal-things',
+    icon: Box,
+    keywords: ['personal', 'things', 'gadgets', 'edc', 'lent', 'storage', 'books', 'belongings'],
+    searchableFields: ['name', 'location', 'lentTo', 'tags'],
+    offlineCapable: true,
+    planned: true,
+    quickAdd: {
+      label: 'Add Personal Item',
+      route: '/personal/personal-things?action=add',
+    },
+    getSummary: async () => {
+      const items = asArray(await readState('personal-things')).filter((i) => !i.archived);
+      return items.length ? plural(items.length, 'item') : 'Up next · 0 items';
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'personal-things',
+      '/personal/personal-things',
+      ['name'],
+      ['location', 'lentTo'],
+      ['name', 'location', 'lentTo', 'tags'],
+    ),
+    help: {
+      summary: 'Track personal belongings, gadgets, storage locations, and items lent to friends.',
+      tips: ['Scheduled next in the Personal-Record module rollout.'],
+    },
+  },
+];
+
+// ---------------------------------------------------------------------------
+// 3. UNIFIED REGISTRY & HELPERS
+// ---------------------------------------------------------------------------
+
+export const MODULE_REGISTRY: ModuleRegistryEntry[] = [...EXISTING_MODULES, ...PLANNED_MODULES];
+
+export const MODULE_REGISTRY_BY_ID: Record<string, ModuleRegistryEntry> = Object.fromEntries(
+  MODULE_REGISTRY.map((m) => [m.id, m]),
+);
+
+export const MODULE_GROUPS_BY_ID: Record<ModuleGroupId, ModuleGroupDefinition> = Object.fromEntries(
+  MODULE_GROUPS.map((g) => [g.id, g]),
+) as Record<ModuleGroupId, ModuleGroupDefinition>;
+
+/**
+ * The 5 featured Quick Add actions for the Home launcher row, ordered explicitly:
+ * Add Note, Add to Shopping List, Add Item to Kitchen List, Add Wardrobe Item, Add Home Item.
+ */
+const FEATURED_QUICK_ADD_ORDER = ['notes-vault', 'shopping', 'kitchen', 'wardrobe', 'home-inventory'] as const;
+
+export const HOME_QUICK_ADD_ACTIONS = FEATURED_QUICK_ADD_ORDER.map((id) => {
+  const mod = MODULE_REGISTRY_BY_ID[id];
+  return {
+    moduleId: mod.id,
+    label: mod.quickAdd!.label,
+    route: mod.quickAdd!.route,
+    icon: mod.icon,
+    accentColor: mod.accentColor,
+  };
+});
+
+export function getModulesByGroup(
+  groupId: ModuleGroupId,
+  options?: { includePlanned?: boolean },
+): ModuleRegistryEntry[] {
+  const includePlanned = options?.includePlanned ?? true;
+  return MODULE_REGISTRY.filter((m) => {
+    if (m.group !== groupId) return false;
+    if (!includePlanned && m.planned) return false;
+    return true;
+  });
+}
+
+export async function getAllModuleSummaries(
+  entries: ModuleRegistryEntry[] = MODULE_REGISTRY,
+): Promise<Record<string, string>> {
+  const settled = await Promise.all(
+    entries.map(async (m) => {
+      try {
+        const text = await m.getSummary();
+        return [m.id, text] as const;
+      } catch {
+        return [m.id, 'Unavailable'] as const;
+      }
+    }),
+  );
+  return Object.fromEntries(settled);
+}
+
+export async function getNeedsAttentionItems(): Promise<AttentionItem[]> {
+  const [states, vaultItems] = await Promise.all([
+    db.moduleStates.toArray(),
+    db.vaultItems.toArray(),
+  ]);
+  const stateMap = new Map(states.map((s) => [s.moduleId, s.data]));
+  const items: AttentionItem[] = [];
+
+  for (const mod of MODULE_REGISTRY) {
+    if (!mod.getAttentionItems) continue;
+    const rawData = mod.id === 'document-vault' ? vaultItems : stateMap.get(mod.id);
+    if (rawData === undefined) continue;
+    try {
+      items.push(...mod.getAttentionItems(rawData));
+    } catch {
+      // Never let a single malformed module state break the home screen
+    }
+  }
+
+  const weight: Record<AttentionItem['severity'], number> = { high: 0, medium: 1, info: 2 };
+  return items.sort((a, b) => weight[a.severity] - weight[b.severity]);
+}
+
+const RECENT_RECORDS_KEY = 'recentRecords';
+
+export async function recordRecentRecord(entry: Omit<RecentRecordEntry, 'key' | 'touchedAt'>): Promise<void> {
+  const key = `${entry.moduleId}:${entry.recordId}`;
+  const current = await getSetting<RecentRecordEntry[]>(RECENT_RECORDS_KEY, []);
+  const next: RecentRecordEntry[] = [
+    { ...entry, key, touchedAt: new Date().toISOString() },
+    ...current.filter((item) => item.key !== key),
+  ].slice(0, 12);
+  await setSetting(RECENT_RECORDS_KEY, next);
+}
+
+export async function getRecentRecords(limit = 6): Promise<RecentRecordEntry[]> {
+  const stored = await getSetting<RecentRecordEntry[]>(RECENT_RECORDS_KEY, []);
+  const results: RecentRecordEntry[] = [...stored];
+  const seen = new Set(results.map((r) => r.key));
+
+  if (results.length < limit) {
+    // Supplement with latest updated records across Dexie tables so the row is useful right away
+    const [states, vaultItems] = await Promise.all([
+      db.moduleStates.orderBy('updatedAt').reverse().toArray(),
+      db.vaultItems.orderBy('updatedAt').reverse().toArray(),
+    ]);
+
+    for (const v of vaultItems) {
+      if (results.length >= limit) break;
+      const key = `document-vault:${v.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        moduleId: 'document-vault',
+        recordId: v.id,
+        title: v.title,
+        subtitle: v.category,
+        route: recordUrl('/personal/document-vault', v.id),
+        touchedAt: v.updatedAt || v.createdAt,
+      });
+    }
+
+    for (const st of states) {
+      if (results.length >= limit) break;
+      const mod = MODULE_REGISTRY_BY_ID[st.moduleId];
+      if (!mod?.extractRecords) continue;
+      const extracted = mod.extractRecords(st.data);
+      const latest = extracted[extracted.length - 1];
+      if (!latest) continue;
+      const key = `${mod.id}:${latest.recordId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        moduleId: mod.id,
+        recordId: latest.recordId,
+        title: latest.title,
+        subtitle: latest.subtitle || mod.title,
+        route: latest.route,
+        touchedAt: latest.updatedAt || st.updatedAt,
+      });
+    }
+  }
+
+  return results
+    .sort((a, b) => b.touchedAt.localeCompare(a.touchedAt))
+    .slice(0, limit);
+}

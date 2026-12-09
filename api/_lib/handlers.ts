@@ -13,8 +13,9 @@ const aiRequestSchema = z.object({
     'meeting_actions',
     'cert_prep',
   ]),
-  input: z.string().min(1).max(16_000),
+  input: z.string().min(1).max(20_000),
   options: z.record(z.string(), z.string()).optional(),
+  pdfBase64: z.string().max(6_000_000).optional(),
 });
 
 const certRequestSchema = z.object({
@@ -60,7 +61,7 @@ function buildPrompt(task: z.infer<typeof aiRequestSchema>['task'], input: strin
       };
     case 'cert_prep':
       return {
-        system: `Generate 4 realistic multiple-choice exam questions for ${options.track || 'CISSP'} from the provided study notes. Return ONLY a JSON array of objects with keys: "question" (string), "answer" (string explanation), "choices" (array of 4 strings), "correctIndex" (0-3 integer).`,
+        system: `Generate 4 realistic multiple-choice exam questions for ${options.track || 'CISSP'} from the provided study material. Return ONLY a JSON array of objects with keys: "question" (string), "answer" (string explanation), "choices" (array of 4 strings), "correctIndex" (0-3 integer).`,
         contents: input,
       };
   }
@@ -94,9 +95,25 @@ export async function handleAiRequest(body: unknown) {
       },
     });
     const prompt = buildPrompt(parsed.data.task, parsed.data.input, parsed.data.options);
+
+    const contents =
+      parsed.data.task === 'cert_prep' && parsed.data.pdfBase64
+        ? {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: 'application/pdf',
+                  data: parsed.data.pdfBase64,
+                },
+              },
+              { text: prompt.contents },
+            ],
+          }
+        : prompt.contents;
+
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
-      contents: prompt.contents,
+      contents,
       config: {
         systemInstruction: prompt.system,
       },
@@ -114,6 +131,71 @@ export async function handleAiRequest(body: unknown) {
       status: 502,
       json: { error: msg, provider: 'fallback', fallbackText: '' },
     };
+  }
+}
+
+function getRegistrableDomain(hostname: string): string {
+  const parts = hostname.toLowerCase().replace(/\.$/, '').split('.').filter(Boolean);
+  if (parts.length <= 2) return parts.join('.');
+  const secondLevelCc = new Set(['co', 'in', 'org', 'net', 'gov', 'ac', 'edu', 'com']);
+  if (parts[parts.length - 1].length === 2 && secondLevelCc.has(parts[parts.length - 2]) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return parts.slice(-2).join('.');
+}
+
+interface RdapInfo {
+  domain: string;
+  registeredAt: string | null;
+  expiresAt: string | null;
+  ageDays: number | null;
+  registrar: string | null;
+}
+
+async function fetchRdapInfo(hostname: string): Promise<RdapInfo> {
+  const rootDomain = getRegistrableDomain(hostname);
+  const empty: RdapInfo = {
+    domain: rootDomain,
+    registeredAt: null,
+    expiresAt: null,
+    ageDays: null,
+    registrar: null,
+  };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`https://rdap.org/domain/${encodeURIComponent(rootDomain)}`, {
+        signal: controller.signal,
+        headers: { Accept: 'application/rdap+json, application/json' },
+      });
+      if (!res.ok) return empty;
+      const data = (await res.json()) as {
+        events?: { eventAction?: string; eventDate?: string }[];
+        entities?: { roles?: string[]; vcardArray?: unknown[] }[];
+      };
+
+      const regEvent = data.events?.find((e) => e.eventAction === 'registration');
+      const expEvent = data.events?.find((e) => e.eventAction === 'expiration');
+      const registeredAt = regEvent?.eventDate ? regEvent.eventDate.slice(0, 10) : null;
+      const expiresAt = expEvent?.eventDate ? expEvent.eventDate.slice(0, 10) : null;
+      const ageDays = registeredAt
+        ? Math.max(0, Math.floor((Date.now() - new Date(registeredAt).getTime()) / (1000 * 60 * 60 * 24)))
+        : null;
+
+      let registrar: string | null = null;
+      const regEntity = data.entities?.find((e) => e.roles?.includes('registrar'));
+      if (regEntity && Array.isArray(regEntity.vcardArray) && Array.isArray(regEntity.vcardArray[1])) {
+        const fnField = (regEntity.vcardArray[1] as unknown[][]).find((f) => Array.isArray(f) && f[0] === 'fn');
+        if (fnField && typeof fnField[3] === 'string') registrar = fnField[3];
+      }
+
+      return { domain: rootDomain, registeredAt, expiresAt, ageDays, registrar };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return empty;
   }
 }
 
@@ -157,12 +239,14 @@ function inspectTlsCert(hostname: string): Promise<{
 }
 
 async function resolveDnsRecords(hostname: string) {
-  const [a, mx, txt] = await Promise.all([
+  const [a, mx, txt, ns, dmarc] = await Promise.all([
     dns.resolve4(hostname).catch(() => [] as string[]),
     dns.resolveMx(hostname).then((r) => r.map((x) => `${x.priority} ${x.exchange}`)).catch(() => [] as string[]),
     dns.resolveTxt(hostname).then((r) => r.map((chunks) => chunks.join('')).slice(0, 6)).catch(() => [] as string[]),
+    dns.resolveNs(getRegistrableDomain(hostname)).catch(() => [] as string[]),
+    dns.resolveTxt(`_dmarc.${getRegistrableDomain(hostname)}`).then((r) => r.map((c) => c.join(''))).catch(() => [] as string[]),
   ]);
-  return { a, mx, txt };
+  return { a, mx, txt, ns, dmarc };
 }
 
 export async function handleCheckCertRequest(body: unknown) {
@@ -173,10 +257,14 @@ export async function handleCheckCertRequest(body: unknown) {
 
   try {
     const { hostname } = await assertPublicHostname(parsed.data.hostname);
-    const [cert, dnsRecords] = await Promise.all([inspectTlsCert(hostname), resolveDnsRecords(hostname)]);
+    const [cert, dnsRecords, rdap] = await Promise.all([
+      inspectTlsCert(hostname),
+      resolveDnsRecords(hostname),
+      fetchRdapInfo(hostname),
+    ]);
     return {
       status: 200,
-      json: { hostname, cert, dns: dnsRecords, checkedAt: new Date().toISOString() },
+      json: { hostname, cert, dns: dnsRecords, rdap, checkedAt: new Date().toISOString() },
     };
   } catch (err) {
     return { status: 400, json: { error: err instanceof Error ? err.message : 'Host check rejected.' } };
@@ -236,7 +324,7 @@ export async function handleAnalyzeUrlRequest(body: unknown) {
     }
 
     const finalHost = currentUrl.hostname.toLowerCase();
-    const dnsRecords = await resolveDnsRecords(finalHost);
+    const [dnsRecords, rdap] = await Promise.all([resolveDnsRecords(finalHost), fetchRdapInfo(finalHost)]);
 
     let riskScore = 0;
     if (currentUrl.protocol === 'http:') {
@@ -246,6 +334,13 @@ export async function handleAnalyzeUrlRequest(body: unknown) {
     if (finalHost.includes('xn--')) {
       riskScore += 35;
       signals.push('Punycode (IDN) domain detected — inspect carefully for lookalike characters.');
+    }
+    if (rdap.ageDays !== null && rdap.ageDays < 30) {
+      riskScore += 35;
+      signals.push(`Newly registered domain (${rdap.ageDays} days old, created ${rdap.registeredAt}) — high phishing correlation.`);
+    } else if (rdap.ageDays !== null && rdap.ageDays < 180) {
+      riskScore += 15;
+      signals.push(`Relatively young domain (${rdap.ageDays} days old, created ${rdap.registeredAt}).`);
     }
     if (redirects.length >= 3) {
       riskScore += 20;
@@ -260,7 +355,7 @@ export async function handleAnalyzeUrlRequest(body: unknown) {
       signals.push('Destination uses a high-abuse top-level domain.');
     }
     if (signals.length === 0) {
-      signals.push('HTTPS verified with clean DNS resolution and no suspicious redirect loops.');
+      signals.push('HTTPS verified with established DNS/RDAP history and no suspicious redirect loops.');
     }
 
     const verdict = riskScore >= 50 ? 'High Risk' : riskScore >= 20 ? 'Suspicious' : 'Low Risk';
@@ -271,6 +366,7 @@ export async function handleAnalyzeUrlRequest(body: unknown) {
         finalUrl: currentUrl.toString(),
         redirects,
         dns: dnsRecords,
+        rdap,
         securityHeaders,
         verdict,
         signals,

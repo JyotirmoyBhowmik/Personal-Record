@@ -1,9 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Download, HelpCircle, Lock, Star, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { MODULE_BY_ID } from '../../lib/modules';
-import { db, recordModuleVisit, toggleFavoriteModule } from '../../lib/db';
+import { recordModuleVisit } from '../../lib/db';
 import { useApp } from '../../context/AppContext';
 import { downloadTextFile } from '../../lib/utils';
 import { Button, Card, Input } from '../ui/primitives';
@@ -24,17 +23,13 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
   children,
 }) => {
   const mod = MODULE_BY_ID[moduleId];
-  const { pinConfig, pinUnlocked, unlockWithPin } = useApp();
+  const { pinConfig, pinUnlocked, unlockWithPin, pinnedIds, togglePinModule } = useApp();
   const [showHelp, setShowHelp] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const isFavorite = useLiveQuery(
-    async () => Boolean(await db.favorites.get(moduleId)),
-    [moduleId],
-    false,
-  );
+  const isFavorite = pinnedIds.includes(moduleId);
 
   useEffect(() => {
     void recordModuleVisit(moduleId);
@@ -99,7 +94,7 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
             )}
           </div>
           <div className="mt-1.5 flex items-center gap-2.5">
-            <Icon className="h-5 w-5 text-primary shrink-0" />
+            <Icon className="h-5 w-5 text-primary shrink-0" aria-hidden="true" />
             <h1 className="text-2xl font-bold tracking-tight text-foreground">{mod.title}</h1>
           </div>
           <p className="mt-1 text-sm text-muted-foreground max-w-2xl">{mod.shortDesc}</p>
@@ -110,11 +105,12 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void toggleFavoriteModule(moduleId)}
-            aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+            onClick={() => void togglePinModule(moduleId)}
+            aria-label={isFavorite ? 'Unpin from Home' : 'Pin to Home'}
+            aria-pressed={isFavorite}
           >
-            <Star className={isFavorite ? 'h-3.5 w-3.5 fill-amber-500 text-amber-500' : 'h-3.5 w-3.5'} />
-            <span>{isFavorite ? 'Saved' : 'Favorite'}</span>
+            <Star className={isFavorite ? 'h-3.5 w-3.5 fill-amber-500 text-amber-500' : 'h-3.5 w-3.5'} aria-hidden="true" />
+            <span>{isFavorite ? 'Pinned' : 'Pin'}</span>
           </Button>
           {exportData !== undefined && (
             <Button variant="outline" size="sm" onClick={handleExport}>

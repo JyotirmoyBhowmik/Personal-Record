@@ -71,13 +71,15 @@ export const CertDomainTrackerModule: React.FC = () => {
       const dnsParts: string[] = [];
       if (json.dns?.a?.length) dnsParts.push(`A: ${json.dns.a.slice(0, 2).join(', ')}`);
       if (json.dns?.mx?.length) dnsParts.push(`MX: ${json.dns.mx.length}`);
-      if (json.dns?.txt?.length) dnsParts.push(`TXT: ${json.dns.txt.length}`);
+      if (json.dns?.dmarc?.length) dnsParts.push('DMARC: OK');
+      if (json.rdap?.registrar) dnsParts.push(json.rdap.registrar);
 
       setData((prev) =>
         prev.map((d) =>
           d.id === item.id
             ? {
                 ...d,
+                domainExpiry: json.rdap?.expiresAt || d.domainExpiry,
                 sslExpiry: json.cert?.validTo ? new Date(json.cert.validTo).toISOString().slice(0, 10) : d.sslExpiry,
                 issuer: json.cert?.issuer || 'TLS Handshake Unavailable',
                 dnsSummary: dnsParts.join(' · ') || 'No A/MX/TXT found',

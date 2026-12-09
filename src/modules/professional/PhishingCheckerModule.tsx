@@ -7,7 +7,8 @@ interface UrlAnalysisResult {
   url: string;
   finalUrl: string;
   redirects: { url: string; status: number }[];
-  dns: { a: string[]; mx: string[]; txt: string[] };
+  dns: { a: string[]; mx: string[]; txt: string[]; dmarc?: string[] };
+  rdap?: { domain: string; registeredAt: string | null; expiresAt: string | null; ageDays: number | null; registrar: string | null };
   securityHeaders: Record<string, string | null>;
   verdict: 'Low Risk' | 'Suspicious' | 'High Risk';
   signals: string[];
@@ -154,9 +155,18 @@ export const PhishingCheckerModule: React.FC = () => {
                   ))}
                 </ul>
               </div>
-              <div className="font-mono text-[11px] text-muted-foreground">
-                DNS A: {urlResult.dns.a.join(', ') || 'none'} · HSTS:{' '}
-                {urlResult.securityHeaders['strict-transport-security'] ? 'Present' : 'Missing'}
+              <div className="font-mono text-[11px] text-muted-foreground space-y-0.5">
+                <div>
+                  Domain Age:{' '}
+                  {urlResult.rdap?.ageDays !== null && urlResult.rdap?.ageDays !== undefined
+                    ? `${urlResult.rdap.ageDays} days (Registered ${urlResult.rdap.registeredAt}${urlResult.rdap.registrar ? ` · ${urlResult.rdap.registrar}` : ''})`
+                    : 'RDAP unavailable'}
+                </div>
+                <div>
+                  DNS A: {urlResult.dns.a.join(', ') || 'none'} · HSTS:{' '}
+                  {urlResult.securityHeaders['strict-transport-security'] ? 'Present' : 'Missing'} · DMARC:{' '}
+                  {urlResult.dns.dmarc?.length ? 'Present' : 'Missing'}
+                </div>
               </div>
             </div>
           )}

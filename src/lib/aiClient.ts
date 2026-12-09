@@ -9,12 +9,13 @@ export async function callAiEndpoint(
   task: string,
   input: string,
   options?: Record<string, string>,
+  pdfBase64?: string,
 ): Promise<AiTaskResponse> {
   try {
     const res = await fetch('/api/ai', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ task, input, options: options ?? {} }),
+      body: JSON.stringify({ task, input, options: options ?? {}, ...(pdfBase64 ? { pdfBase64 } : {}) }),
     });
     const data = await res.json();
     if (!res.ok) {

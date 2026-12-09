@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import {
+  GlobalSearchEngine,
+  buildIndexedDocuments,
+  getHighlightSegments,
+} from '../src/core/search';
+
+describe('Global Search Engine (MiniSearch)', () => {
+  const snapshot = {
+    moduleStates: [
+      {
+        moduleId: 'home-maintenance',
+        data: [
+          {
+            id: 'ac-living',
+            name: 'Mitsubishi Heavy Inverter AC',
+            category: 'HVAC',
+            vendorName: 'Sharma Cooling Services',
+            notes: 'Filter cleaned before monsoon',
+            warrantyUntil: '2027-06-01',
+          },
+        ],
+      },
+      {
+        moduleId: 'subscriptions',
+        data: [
+          {
+            id: 'sub-fiber',
+            name: 'Airtel Xstream Fiber',
+            amount: 1179,
+            cycle: 'Monthly',
+            paymentMethod: 'UPI AutoPay',
+            nextBillingDate: '2026-12-18',
+          },
+        ],
+      },
+      {
+        moduleId: 'homelab-dashboard',
+        data: [
+          {
+            id: 'node-pve',
+            name: 'pve-node-01',
+            role: 'Proxmox Hypervisor',
+            address: '10.10.20.5',
+            vlan: 'VLAN 20',
+            status: 'Up',
+            notes: 'Hosts Pi-hole and WireGuard',
+          },
+        ],
+      },
+    ],
+    vaultItems: [
+      {
+        id: 'vault-pass-1',
+        title: 'Indian Passport Renewal',
+        category: 'Passport' as const,
+        expiryDate: '2027-01-15',
+        reminderDays: 60,
+        envelope: {
+          v: 1 as const,
+          alg: 'AES-256-GCM' as const,
+          kdf: 'PBKDF2-SHA256' as const,
+          iter: 210000,
+          salt: 'abc',
+          iv: 'def',
+          ciphertext: 'ghi',
+        },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+  };
+
+  const docs = buildIndexedDocuments(snapshot);
+  const engine = new GlobalSearchEngine(docs);
+
+  it('finds stored records across modules via searchableFields and groups by module', () => {
+    const res = engine.search('Mitsubishi');
+    expect(res.totalHits).toBeGreaterThan(0);
+    const group = res.groups.find((g) => g.moduleId === 'home-maintenance');
+    expect(group).toBeDefined();
+    expect(group?.hits[0].kind).toBe('record');
+    expect(group?.hits[0].route).toBe('/personal/home-maintenance?record=ac-living');
+  });
+
+  it('indexes Document Vault metadata without exposing ciphertext', () => {
+    const res = engine.search('Indian Passport');
+    const vaultGroup = res.groups.find((g) => g.moduleId === 'document-vault');
+    expect(vaultGroup).toBeDefined();
+    expect(vaultGroup?.hits[0].recordId).toBe('vault-pass-1');
+
+    const cipherRes = engine.search('ciphertext');
+    expect(cipherRes.groups.find((g) => g.moduleId === 'document-vault')).toBeUndefined();
+  });
+
+  it('returns matching Quick Add actions for command palette queries', () => {
+    const res = engine.search('Add Note', { includeActions: true });
+    expect(res.actions.some((a) => a.moduleId === 'notes-vault')).toBe(true);
+  });
+
+  it('returns empty output for blank queries', () => {
+    const res = engine.search('   ');
+    expect(res.totalHits).toBe(0);
+    expect(res.groups).toEqual([]);
+  });
+
+  it('splits text into safe highlight segments without HTML injection', () => {
+    const segments = getHighlightSegments('Airtel Xstream Fiber <script>', ['xstream', 'fiber']);
+    expect(segments.some((s) => s.match && s.text.toLowerCase() === 'xstream')).toBe(true);
+    expect(segments.some((s) => s.match && s.text.toLowerCase() === 'fiber')).toBe(true);
+    expect(segments.map((s) => s.text).join('')).toBe('Airtel Xstream Fiber <script>');
+  });
+});
