@@ -21,6 +21,7 @@ const cspDirectives = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  distDir: isVercel ? 'dist' : '.next',
   allowedDevOrigins: [
     '**.run.app',
     '*.run.app',
