@@ -36,6 +36,7 @@ import { cn } from '../lib/utils';
 import { QuickAddNoteSheet } from '../modules/notes-vault/components/QuickAddNoteSheet';
 import { QuickAddShoppingSheet } from '../modules/shopping/components/QuickAddShoppingSheet';
 import { QuickAddWardrobeSheet } from '../modules/wardrobe/components/QuickAddWardrobeSheet';
+import { QuickAddKitchenSheet } from '../modules/kitchen/components/QuickAddKitchenSheet';
 
 function getGreetingAndDate(): { greeting: string; dateLabel: string } {
   const now = new Date();
@@ -72,6 +73,7 @@ interface ModuleLauncherCardProps {
   onQuickAddNote: () => void;
   onQuickAddShopping: () => void;
   onQuickAddWardrobe: () => void;
+  onQuickAddKitchen: () => void;
 }
 
 const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
@@ -83,6 +85,7 @@ const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
   onQuickAddNote,
   onQuickAddShopping,
   onQuickAddWardrobe,
+  onQuickAddKitchen,
 }) => {
   const navigate = useNavigate();
   const Icon = mod.icon;
@@ -172,6 +175,8 @@ const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
                   onQuickAddShopping();
                 } else if (mod.id === 'wardrobe') {
                   onQuickAddWardrobe();
+                } else if (mod.id === 'kitchen') {
+                  onQuickAddKitchen();
                 } else {
                   navigate(mod.quickAdd!.route);
                 }
@@ -228,23 +233,36 @@ export const DashboardPage: React.FC = () => {
 
   // Re-run async summaries, attention items, and recent records whenever IndexedDB changes
   const dbVersionTick = useLiveQuery(async () => {
-    const [sCount, vCount, fCount, rCount, nCount, shopListCount, shopItemCount, wardrobeCount] =
-      await Promise.all([
-        db.moduleStates.count(),
-        db.vaultItems.count(),
-        db.favorites.count(),
-        db.settings.count(),
-        db.notesEntries.count(),
-        db.shoppingLists.count(),
-        db.shoppingItems.count(),
-        db.wardrobeItems.count(),
-      ]);
-    return `${sCount}:${vCount}:${fCount}:${rCount}:${nCount}:${shopListCount}:${shopItemCount}:${wardrobeCount}`;
+    const [
+      sCount,
+      vCount,
+      fCount,
+      rCount,
+      nCount,
+      shopListCount,
+      shopItemCount,
+      wardrobeCount,
+      kitchenCount,
+      kitchenLpgCount,
+    ] = await Promise.all([
+      db.moduleStates.count(),
+      db.vaultItems.count(),
+      db.favorites.count(),
+      db.settings.count(),
+      db.notesEntries.count(),
+      db.shoppingLists.count(),
+      db.shoppingItems.count(),
+      db.wardrobeItems.count(),
+      db.kitchenItems.count(),
+      db.kitchenLpgEntries.count(),
+    ]);
+    return `${sCount}:${vCount}:${fCount}:${rCount}:${nCount}:${shopListCount}:${shopItemCount}:${wardrobeCount}:${kitchenCount}:${kitchenLpgCount}`;
   }, [], 'init');
 
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [quickShoppingOpen, setQuickShoppingOpen] = useState(false);
   const [quickWardrobeOpen, setQuickWardrobeOpen] = useState(false);
+  const [quickKitchenOpen, setQuickKitchenOpen] = useState(false);
 
   const [summaries, setSummaries] = useState<Record<string, string>>({});
   const [summariesLoading, setSummariesLoading] = useState(true);
@@ -344,7 +362,8 @@ export const DashboardPage: React.FC = () => {
               if (
                 action.moduleId === 'notes-vault' ||
                 action.moduleId === 'shopping' ||
-                action.moduleId === 'wardrobe'
+                action.moduleId === 'wardrobe' ||
+                action.moduleId === 'kitchen'
               ) {
                 return (
                   <button
@@ -353,7 +372,8 @@ export const DashboardPage: React.FC = () => {
                     onClick={() => {
                       if (action.moduleId === 'notes-vault') setQuickNoteOpen(true);
                       else if (action.moduleId === 'shopping') setQuickShoppingOpen(true);
-                      else setQuickWardrobeOpen(true);
+                      else if (action.moduleId === 'wardrobe') setQuickWardrobeOpen(true);
+                      else setQuickKitchenOpen(true);
                     }}
                     className="flex min-h-[52px] items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-left transition-colors duration-150 hover:border-primary/50 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
                   >
@@ -717,6 +737,7 @@ export const DashboardPage: React.FC = () => {
                       onQuickAddNote={() => setQuickNoteOpen(true)}
                       onQuickAddShopping={() => setQuickShoppingOpen(true)}
                       onQuickAddWardrobe={() => setQuickWardrobeOpen(true)}
+                      onQuickAddKitchen={() => setQuickKitchenOpen(true)}
                     />
                   ))}
                 </div>
@@ -726,12 +747,17 @@ export const DashboardPage: React.FC = () => {
         })}
       </div>
 
-      {/* Quick-Add Note, Shopping & Wardrobe Sheets launched right from Home */}
+      {/* Quick-Add Note, Shopping, Wardrobe & Kitchen Sheets launched right from Home */}
       <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
       <QuickAddShoppingSheet open={quickShoppingOpen} onClose={() => setQuickShoppingOpen(false)} />
       <QuickAddWardrobeSheet
         open={quickWardrobeOpen}
         onClose={() => setQuickWardrobeOpen(false)}
+        showOpenModuleLink
+      />
+      <QuickAddKitchenSheet
+        open={quickKitchenOpen}
+        onClose={() => setQuickKitchenOpen(false)}
         showOpenModuleLink
       />
     </div>

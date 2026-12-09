@@ -32,6 +32,7 @@ import { CommandPalette, GlobalSearchInput } from './GlobalSearch';
 import { QuickAddNoteSheet } from '../../modules/notes-vault/components/QuickAddNoteSheet';
 import { QuickAddShoppingSheet } from '../../modules/shopping/components/QuickAddShoppingSheet';
 import { QuickAddWardrobeSheet } from '../../modules/wardrobe/components/QuickAddWardrobeSheet';
+import { QuickAddKitchenSheet } from '../../modules/kitchen/components/QuickAddKitchenSheet';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -112,6 +113,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [quickShoppingOpen, setQuickShoppingOpen] = useState(false);
   const [quickWardrobeOpen, setQuickWardrobeOpen] = useState(false);
+  const [quickKitchenOpen, setQuickKitchenOpen] = useState(false);
   const mobileSheetRef = useRef<HTMLDivElement>(null);
 
   // Global keyboard shortcuts:
@@ -141,6 +143,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         if (quickNoteOpen) setQuickNoteOpen(false);
         if (quickShoppingOpen) setQuickShoppingOpen(false);
         if (quickWardrobeOpen) setQuickWardrobeOpen(false);
+        if (quickKitchenOpen) setQuickKitchenOpen(false);
       } else if (e.altKey && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         navigate('/');
@@ -151,7 +154,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [focusGlobalSearch, mobileAddOpen, mobileMenuOpen, navigate, quickNoteOpen, quickShoppingOpen, quickWardrobeOpen, searchOpen, setMobileAddOpen, setSearchOpen]);
+  }, [focusGlobalSearch, mobileAddOpen, mobileMenuOpen, navigate, quickKitchenOpen, quickNoteOpen, quickShoppingOpen, quickWardrobeOpen, searchOpen, setMobileAddOpen, setSearchOpen]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -159,6 +162,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     setQuickNoteOpen(false);
     setQuickShoppingOpen(false);
     setQuickWardrobeOpen(false);
+    setQuickKitchenOpen(false);
   }, [location.pathname, setMobileAddOpen]);
 
   const activeModule = useMemo(
@@ -530,6 +534,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                         setQuickShoppingOpen(true);
                       } else if (action.moduleId === 'wardrobe') {
                         setQuickWardrobeOpen(true);
+                      } else if (action.moduleId === 'kitchen') {
+                        setQuickKitchenOpen(true);
                       } else {
                         navigate(action.route);
                       }
@@ -567,12 +573,17 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       {/* Command Palette (Ctrl/Cmd + K) */}
       <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
 
-      {/* Mobile Quick-Add Note, Shopping & Wardrobe Sheets */}
+      {/* Mobile Quick-Add Note, Shopping, Wardrobe & Kitchen Sheets */}
       <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
       <QuickAddShoppingSheet open={quickShoppingOpen} onClose={() => setQuickShoppingOpen(false)} />
       <QuickAddWardrobeSheet
         open={quickWardrobeOpen}
         onClose={() => setQuickWardrobeOpen(false)}
+        showOpenModuleLink
+      />
+      <QuickAddKitchenSheet
+        open={quickKitchenOpen}
+        onClose={() => setQuickKitchenOpen(false)}
         showOpenModuleLink
       />
     </div>

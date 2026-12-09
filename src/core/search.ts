@@ -3,6 +3,7 @@ import { db, type ModuleStateRecord, type VaultItemRecord } from '../lib/db';
 import type { NoteEntry } from '../modules/notes-vault/types';
 import type { ShoppingItem, ShoppingList, WishlistItem } from '../modules/shopping/types';
 import type { Outfit, WardrobeItem } from '../modules/wardrobe/types';
+import type { KitchenItem, KitchenRecipe } from '../modules/kitchen/types';
 import {
   MODULE_GROUPS_BY_ID,
   MODULE_REGISTRY,
@@ -64,6 +65,10 @@ export interface SearchSnapshot {
   wardrobe?: {
     items: WardrobeItem[];
     outfits: Outfit[];
+  };
+  kitchen?: {
+    items: KitchenItem[];
+    recipes: KitchenRecipe[];
   };
 }
 
@@ -127,7 +132,9 @@ export function buildIndexedDocuments(
               ? (snapshot.shopping ?? stateMap.get('shopping'))
               : mod.id === 'wardrobe'
                 ? (snapshot.wardrobe ?? stateMap.get('wardrobe'))
-                : stateMap.get(mod.id);
+                : mod.id === 'kitchen'
+                  ? (snapshot.kitchen ?? stateMap.get('kitchen'))
+                  : stateMap.get(mod.id);
       if (rawData !== undefined) {
         try {
           const records = mod.extractRecords(rawData);
@@ -295,6 +302,8 @@ export async function createLiveSearchEngine(
     shoppingWishlist,
     wardrobeItems,
     wardrobeOutfits,
+    kitchenItems,
+    kitchenRecipes,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.vaultItems.toArray(),
@@ -304,6 +313,8 @@ export async function createLiveSearchEngine(
     db.shoppingWishlist.toArray(),
     db.wardrobeItems.toArray(),
     db.wardrobeOutfits.toArray(),
+    db.kitchenItems.toArray(),
+    db.kitchenRecipes.toArray(),
   ]);
   const docs = buildIndexedDocuments(
     {
@@ -312,6 +323,7 @@ export async function createLiveSearchEngine(
       notesEntries,
       shopping: { lists: shoppingLists, items: shoppingItems, wishlist: shoppingWishlist },
       wardrobe: { items: wardrobeItems, outfits: wardrobeOutfits },
+      kitchen: { items: kitchenItems, recipes: kitchenRecipes },
     },
     registry,
   );

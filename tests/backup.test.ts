@@ -25,6 +25,10 @@ async function resetDb() {
   await db.wardrobeWearLogs.clear();
   await db.wardrobeWishlist.clear();
   await db.wardrobePhotos.clear();
+  await db.kitchenItems.clear();
+  await db.kitchenLogs.clear();
+  await db.kitchenLpgEntries.clear();
+  await db.kitchenRecipes.clear();
 }
 
 describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
@@ -340,5 +344,75 @@ describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
     expect(res.added).toBeGreaterThanOrEqual(4);
     expect((await db.wardrobeItems.get('w-item-1'))?.brand).toBe('Fabindia');
     expect((await db.wardrobeOutfits.get('w-outfit-1'))?.name).toBe('Summer Office');
+  });
+
+  it('includes Kitchen items, logs, LPG entries, and recipes in global backup and restore', async () => {
+    const now = '2026-12-08T09:00:00.000Z';
+    await db.kitchenItems.put({
+      id: 'k-item-1',
+      type: 'consumable',
+      name: 'Desi Ghee',
+      category: 'Oils and ghee',
+      unit: 'ml',
+      currentQuantity: 500,
+      baselineQuantity: 500,
+      minimumQuantity: 100,
+      typicalPurchaseQuantity: 500,
+      storageLocation: 'cabinet',
+      brand: 'Amul',
+      lastPrice: 360,
+      perishable: false,
+      tags: ['staple'],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.kitchenLogs.put({
+      id: 'k-log-1',
+      itemId: 'k-item-1',
+      change: 500,
+      reason: 'purchased',
+      date: now,
+      price: 360,
+    });
+    await db.kitchenLpgEntries.put({
+      id: 'k-lpg-1',
+      changedDate: '2026-11-20',
+      price: 903,
+      provider: 'Indane',
+      cylinderWeightKg: 14.2,
+      tags: [],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.kitchenRecipes.put({
+      id: 'k-rec-1',
+      name: 'Dal Tadka',
+      servings: 3,
+      ingredients: [{ name: 'Desi Ghee', quantity: 20, unit: 'ml' }],
+      tags: [],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const raw = await exportVersionedBackup();
+    const parsed = JSON.parse(raw);
+    expect(parsed.payload.kitchenItems).toHaveLength(1);
+    expect(parsed.payload.kitchenLogs).toHaveLength(1);
+    expect(parsed.payload.kitchenLpgEntries).toHaveLength(1);
+    expect(parsed.payload.kitchenRecipes).toHaveLength(1);
+
+    await resetDb();
+    const preview = await previewBackupImport(raw);
+    expect(preview.kitchenRecords).toHaveLength(4);
+    expect(preview.kitchenRecords.every((r) => r.status === 'added')).toBe(true);
+
+    const res = await applyBackupImport(preview, 'merge');
+    expect(res.added).toBeGreaterThanOrEqual(4);
+    expect((await db.kitchenItems.get('k-item-1'))?.brand).toBe('Amul');
+    expect((await db.kitchenLpgEntries.get('k-lpg-1'))?.provider).toBe('Indane');
+    expect((await db.kitchenRecipes.get('k-rec-1'))?.name).toBe('Dal Tadka');
   });
 });

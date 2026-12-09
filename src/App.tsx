@@ -25,6 +25,7 @@ const InboxTriageModule = lazy(() => import('./modules/personal/InboxTriageModul
 const NotesVaultModule = lazy(() => import('./modules/notes-vault').then((m) => ({ default: m.NotesVaultModule })));
 const ShoppingModule = lazy(() => import('./modules/shopping').then((m) => ({ default: m.ShoppingModule })));
 const WardrobeModule = lazy(() => import('./modules/wardrobe').then((m) => ({ default: m.WardrobeModule })));
+const KitchenModule = lazy(() => import('./modules/kitchen').then((m) => ({ default: m.KitchenModule })));
 
 const FirewallReviewerModule = lazy(() => import('./modules/professional/FirewallReviewerModule').then((m) => ({ default: m.FirewallReviewerModule })));
 const CertDomainTrackerModule = lazy(() => import('./modules/professional/CertDomainTrackerModule').then((m) => ({ default: m.CertDomainTrackerModule })));
@@ -107,6 +108,7 @@ export default function App() {
               <Route path="/personal/notes-vault" element={<NotesVaultModule />} />
               <Route path="/personal/shopping" element={<ShoppingModule />} />
               <Route path="/personal/wardrobe" element={<WardrobeModule />} />
+              <Route path="/personal/kitchen" element={<KitchenModule />} />
 
               {/* Existing Section B: Professional (all 15 routes preserved) */}
               <Route path="/professional/firewall-reviewer" element={<FirewallReviewerModule />} />

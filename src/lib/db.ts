@@ -15,6 +15,12 @@ import type {
   WardrobeWishlistItem,
   WearLog,
 } from '../modules/wardrobe/types';
+import type {
+  KitchenItem,
+  KitchenLog,
+  KitchenRecipe,
+  LpgCylinderEntry,
+} from '../modules/kitchen/types';
 
 export interface ModuleStateRecord {
   moduleId: string;
@@ -65,6 +71,10 @@ class HubDatabase extends Dexie {
   wardrobeWearLogs!: Table<WearLog, string>;
   wardrobeWishlist!: Table<WardrobeWishlistItem, string>;
   wardrobePhotos!: Table<WardrobePhotoRecord, string>;
+  kitchenItems!: Table<KitchenItem, string>;
+  kitchenLogs!: Table<KitchenLog, string>;
+  kitchenLpgEntries!: Table<LpgCylinderEntry, string>;
+  kitchenRecipes!: Table<KitchenRecipe, string>;
 
   constructor() {
     super('PersonalJyotirmoyHubDB');
@@ -113,6 +123,28 @@ class HubDatabase extends Dexie {
       wardrobeWearLogs: 'id, itemId, outfitId, date',
       wardrobeWishlist: 'id, category, updatedAt, archived',
       wardrobePhotos: 'id, ownerId, ownerType, updatedAt',
+    });
+    this.version(5).stores({
+      moduleStates: 'moduleId, updatedAt',
+      settings: 'key',
+      recents: 'moduleId, visitedAt',
+      favorites: 'moduleId, addedAt',
+      vaultItems: 'id, category, expiryDate, updatedAt',
+      notesEntries: 'id, type, *tags, pinned, updatedAt, archived, deletedAt',
+      shoppingLists: 'id, status, updatedAt, archived',
+      shoppingItems: 'id, listId, category, priority, checked, source, updatedAt, archived',
+      shoppingCatalogue: 'id, nameKey, category, timesBought, updatedAt',
+      shoppingTrips: 'id, listId, completedAt',
+      shoppingWishlist: 'id, category, updatedAt, archived',
+      wardrobeItems: 'id, category, status, season, location, *tags, updatedAt, archived',
+      wardrobeOutfits: 'id, occasion, season, updatedAt, archived',
+      wardrobeWearLogs: 'id, itemId, outfitId, date',
+      wardrobeWishlist: 'id, category, updatedAt, archived',
+      wardrobePhotos: 'id, ownerId, ownerType, updatedAt',
+      kitchenItems: 'id, type, category, storageLocation, expiryDate, *tags, updatedAt, archived',
+      kitchenLogs: 'id, itemId, reason, date',
+      kitchenLpgEntries: 'id, changedDate, updatedAt, archived',
+      kitchenRecipes: 'id, *tags, updatedAt, archived',
     });
   }
 }

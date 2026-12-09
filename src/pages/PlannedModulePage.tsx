@@ -23,15 +23,6 @@ interface ShoppingBridgeConfig {
 }
 
 const SHOPPING_BRIDGE_BY_MODULE: Record<string, ShoppingBridgeConfig> = {
-  kitchen: {
-    source: 'kitchen-low-stock',
-    heading: 'Send low-stock item to Shopping',
-    description:
-      'Add a pantry or kitchen item directly to your Shopping Quick list tagged as Kitchen low-stock (marked urgent by default).',
-    placeholder: 'e.g. Mustard oil, Toor dal, Ginger',
-    allowWishlist: false,
-    defaultCategory: 'Grocery',
-  },
   'home-inventory': {
     source: 'home-wishlist',
     heading: 'Send household item to Shopping',

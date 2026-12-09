@@ -99,6 +99,30 @@ describe('Global Search Engine (MiniSearch)', () => {
       ],
       outfits: [],
     },
+    kitchen: {
+      items: [
+        {
+          id: 'k-spice-1',
+          type: 'consumable' as const,
+          name: 'Kashmiri Red Chilli Powder',
+          category: 'Spices and masala',
+          unit: 'g',
+          currentQuantity: 150,
+          baselineQuantity: 150,
+          minimumQuantity: 50,
+          typicalPurchaseQuantity: 200,
+          storageLocation: 'shelf' as const,
+          brand: 'Everest',
+          preferredShop: 'DMart',
+          perishable: false,
+          tags: ['tadka', 'masala'],
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-11-01T00:00:00.000Z',
+        },
+      ],
+      recipes: [],
+    },
   };
 
   const docs = buildIndexedDocuments(snapshot);
@@ -148,6 +172,16 @@ describe('Global Search Engine (MiniSearch)', () => {
       expect(group).toBeDefined();
       expect(group?.hits[0].recordId).toBe('w-kurta-1');
       expect(group?.hits[0].route).toBe('/personal/wardrobe?record=w-kurta-1');
+    }
+  });
+
+  it('finds Kitchen items by name, brand, shop, and tags', () => {
+    for (const q of ['Kashmiri', 'Everest', 'DMart', 'tadka']) {
+      const res = engine.search(q);
+      const group = res.groups.find((g) => g.moduleId === 'kitchen');
+      expect(group).toBeDefined();
+      expect(group?.hits[0].recordId).toBe('k-spice-1');
+      expect(group?.hits[0].route).toBe('/personal/kitchen?record=k-spice-1');
     }
   });
 });

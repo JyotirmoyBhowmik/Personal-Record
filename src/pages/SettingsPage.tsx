@@ -29,7 +29,7 @@ const HOME_SECTION_LABELS: { key: keyof HomeSectionVisibility; label: string; de
   { key: 'pinned', label: 'Pinned modules row', desc: 'Starred modules with drag-to-reorder support.' },
   { key: 'recent', label: 'Recent records card', desc: 'Last 6 records opened or edited across all modules.' },
   { key: 'needsAttention', label: 'Needs attention card', desc: 'Unchecked items, low stock, laundry/repairs, and expiring warranties.' },
-  { key: 'showPlannedModules', label: 'Upcoming module slots', desc: 'Display scheduled modules (Kitchen, Home Inventory, Personal Things) in groups.' },
+  { key: 'showPlannedModules', label: 'Upcoming module slots', desc: 'Display scheduled modules (Home Inventory, Personal Things) in groups.' },
 ];
 
 export const SettingsPage: React.FC = () => {
@@ -179,6 +179,10 @@ export const SettingsPage: React.FC = () => {
         db.wardrobeWearLogs,
         db.wardrobeWishlist,
         db.wardrobePhotos,
+        db.kitchenItems,
+        db.kitchenLogs,
+        db.kitchenLpgEntries,
+        db.kitchenRecipes,
       ],
       async () => {
         await db.moduleStates.clear();
@@ -196,6 +200,10 @@ export const SettingsPage: React.FC = () => {
         await db.wardrobeWearLogs.clear();
         await db.wardrobeWishlist.clear();
         await db.wardrobePhotos.clear();
+        await db.kitchenItems.clear();
+        await db.kitchenLogs.clear();
+        await db.kitchenLpgEntries.clear();
+        await db.kitchenRecipes.clear();
       },
     );
     setConfirmClear(false);
@@ -437,6 +445,14 @@ export const SettingsPage: React.FC = () => {
                 Wardrobe: {importPreview.wardrobeRecords.filter((w) => w.status === 'added').length} added,{' '}
                 {importPreview.wardrobeRecords.filter((w) => w.status === 'updated').length} updated,{' '}
                 {importPreview.wardrobeRecords.filter((w) => w.status === 'skipped').length} unchanged.
+              </div>
+            )}
+
+            {importPreview.kitchenRecords.length > 0 && (
+              <div className="text-xs text-muted-foreground">
+                Kitchen: {importPreview.kitchenRecords.filter((k) => k.status === 'added').length} added,{' '}
+                {importPreview.kitchenRecords.filter((k) => k.status === 'updated').length} updated,{' '}
+                {importPreview.kitchenRecords.filter((k) => k.status === 'skipped').length} unchanged.
               </div>
             )}
 

@@ -32,6 +32,10 @@ async function resetDb() {
   await db.wardrobeWearLogs.clear();
   await db.wardrobeWishlist.clear();
   await db.wardrobePhotos.clear();
+  await db.kitchenItems.clear();
+  await db.kitchenLogs.clear();
+  await db.kitchenLpgEntries.clear();
+  await db.kitchenRecipes.clear();
 }
 
 describe('Module Registry & Live Summaries', () => {
@@ -39,9 +43,9 @@ describe('Module Registry & Live Summaries', () => {
     await resetDb();
   });
 
-  it('registers all 30 active modules first plus 3 planned slots with unique IDs and routes', () => {
-    expect(EXISTING_MODULES).toHaveLength(30);
-    expect(PLANNED_MODULES).toHaveLength(3);
+  it('registers all 31 active modules first plus 2 planned slots with unique IDs and routes', () => {
+    expect(EXISTING_MODULES).toHaveLength(31);
+    expect(PLANNED_MODULES).toHaveLength(2);
     expect(MODULE_REGISTRY).toHaveLength(33);
 
     const ids = new Set(MODULE_REGISTRY.map((m) => m.id));
@@ -189,6 +193,43 @@ describe('Module Registry & Live Summaries', () => {
       },
     ]);
 
+    await db.kitchenItems.bulkPut([
+      {
+        id: 'ki-1',
+        type: 'consumable',
+        name: 'Toor Dal',
+        category: 'Grains and pulses',
+        unit: 'kg',
+        currentQuantity: 2,
+        baselineQuantity: 2,
+        minimumQuantity: 0.5,
+        typicalPurchaseQuantity: 1,
+        storageLocation: 'pantry',
+        perishable: false,
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'ki-2',
+        type: 'consumable',
+        name: 'Mustard Oil',
+        category: 'Oils and ghee',
+        unit: 'L',
+        currentQuantity: 0,
+        baselineQuantity: 0,
+        minimumQuantity: 0.5,
+        typicalPurchaseQuantity: 1,
+        storageLocation: 'cabinet',
+        perishable: false,
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+
     const summaries = await getAllModuleSummaries();
     expect(summaries['subscriptions']).toBe('2 active bills');
     expect(summaries['home-maintenance']).toBe('1 appliance');
@@ -196,6 +237,7 @@ describe('Module Registry & Live Summaries', () => {
     expect(summaries['notes-vault']).toBe('1 note');
     expect(summaries['shopping']).toBe('2 to buy · 1 urgent');
     expect(summaries['wardrobe']).toBe('2 pieces · 1 laundry');
+    expect(summaries['kitchen']).toBe('2 items · 1 needed');
   });
 
   it('surfaces Needs Attention items for expiring warranties, urgent unchecked shopping items, low kitchen stock, and wardrobe care', async () => {
@@ -249,8 +291,60 @@ describe('Module Registry & Live Summaries', () => {
         updatedAt: '2026-12-01T00:00:00.000Z',
       },
     ]);
-    await saveModuleData('kitchen', [
-      { id: 'ki-1', name: 'Basmati Rice', quantity: 1, minQuantity: 2, archived: false },
+    const in3Days = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    await db.kitchenItems.bulkPut([
+      {
+        id: 'ki-out',
+        type: 'consumable',
+        name: 'Basmati Rice',
+        category: 'Grains and pulses',
+        unit: 'kg',
+        currentQuantity: 0,
+        baselineQuantity: 0,
+        minimumQuantity: 1,
+        typicalPurchaseQuantity: 5,
+        storageLocation: 'pantry',
+        perishable: false,
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'ki-low',
+        type: 'consumable',
+        name: 'Haldi',
+        category: 'Spices and masala',
+        unit: 'g',
+        currentQuantity: 50,
+        baselineQuantity: 50,
+        minimumQuantity: 100,
+        typicalPurchaseQuantity: 200,
+        storageLocation: 'shelf',
+        perishable: false,
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'ki-exp',
+        type: 'consumable',
+        name: 'Curd',
+        category: 'Dairy',
+        unit: 'g',
+        currentQuantity: 400,
+        baselineQuantity: 400,
+        minimumQuantity: 200,
+        typicalPurchaseQuantity: 400,
+        storageLocation: 'fridge',
+        expiryDate: in3Days,
+        perishable: true,
+        tags: [],
+        archived: false,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
     ]);
     await db.wardrobeItems.put({
       id: 'wa-1',
@@ -278,7 +372,12 @@ describe('Module Registry & Live Summaries', () => {
     expect(ids).toContain('shopping');
     expect(ids).toContain('kitchen');
     expect(ids).toContain('wardrobe');
-    expect(alerts.every((a) => a.route.includes('?record='))).toBe(true);
+    expect(alerts.every((a) => a.route.includes('?'))).toBe(true);
+
+    const kitchenAlerts = alerts.filter((a) => a.moduleId === 'kitchen');
+    expect(kitchenAlerts.some((a) => a.route === '/personal/kitchen?tab=needed&filter=Out')).toBe(true);
+    expect(kitchenAlerts.some((a) => a.route === '/personal/kitchen?tab=needed&filter=Low')).toBe(true);
+    expect(kitchenAlerts.some((a) => a.route === '/personal/kitchen?tab=needed&filter=Expiring')).toBe(true);
 
     const shoppingAlerts = alerts.filter((a) => a.moduleId === 'shopping');
     expect(shoppingAlerts).toHaveLength(1);

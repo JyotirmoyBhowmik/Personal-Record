@@ -28,7 +28,7 @@ import {
   PackageSearch,
   NotebookPen,
   ShoppingCart,
-  ChefHat,
+  Utensils,
   Box,
   Home,
   type LucideIcon,
@@ -37,6 +37,13 @@ import { db, getSetting, setSetting } from '../lib/db';
 import { HangerIcon } from '../modules/wardrobe/components/HangerIcon';
 import { computeCareReminders, isActiveWardrobeStatus } from '../modules/wardrobe/engine';
 import type { Outfit, WardrobeItem } from '../modules/wardrobe/types';
+import {
+  computeKitchenStatus,
+  countKitchenStatuses,
+  estimateLpgCylinder,
+  formatQty as formatKitchenQty,
+} from '../modules/kitchen/engine';
+import type { KitchenItem, KitchenRecipe, LpgCylinderEntry } from '../modules/kitchen/types';
 
 export type TopSection = 'personal' | 'professional';
 
@@ -733,6 +740,210 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
         'Swipe right or left on any item on mobile to move it in or out of the collapsed "In cart" section.',
         'Complete a trip to save actual prices, automatically update your Catalogue, and track per-item price changes over time.',
         'Use Templates (Weekly groceries, Monthly essentials, Festival shopping) or Repeat Last Completed to build lists in one tap.',
+      ],
+    },
+  },
+  {
+    id: 'kitchen',
+    section: 'personal',
+    category: 'Daily',
+    group: 'daily',
+    accentColor: 'amber',
+    title: 'Kitchen',
+    shortDescription: 'Groceries, spices, cooking essentials, utensils, expiry tracking, LPG cylinder & recipes.',
+    route: '/personal/kitchen',
+    icon: Utensils,
+    keywords: [
+      'kitchen',
+      'pantry',
+      'fridge',
+      'spices',
+      'masala',
+      'groceries',
+      'stock',
+      'lpg',
+      'cylinder',
+      'utensils',
+      'expiry',
+      'recipes',
+    ],
+    searchableFields: ['name', 'category', 'location', 'brand', 'preferredShop', 'tags', 'notes'],
+    offlineCapable: true,
+    quickAdd: {
+      label: 'Add Item to Kitchen List',
+      route: '/personal/kitchen?action=add',
+      featuredOnHome: true,
+    },
+    getSummary: async () => {
+      const items = (await db.kitchenItems.toArray()).filter((i) => !i.archived);
+      if (!items.length) return '0 items · Starter pack ready';
+      const counts = countKitchenStatuses(items);
+      if (counts.needed > 0) {
+        return `${plural(items.length, 'item')} · ${counts.needed} needed`;
+      }
+      return `${plural(items.length, 'item')} · All OK`;
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      if (obj && (Array.isArray(obj.items) || Array.isArray(obj.recipes))) {
+        const items = (Array.isArray(obj.items) ? obj.items : []) as KitchenItem[];
+        const recipes = (Array.isArray(obj.recipes) ? obj.recipes : []) as KitchenRecipe[];
+        const records: SearchableRecord[] = [];
+
+        for (const item of items) {
+          if (item.archived) continue;
+          const st = computeKitchenStatus(item);
+          records.push({
+            recordId: item.id,
+            moduleId: 'kitchen',
+            title: item.name,
+            subtitle: `${st.status} · ${formatKitchenQty(item.currentQuantity)} ${item.unit} · ${item.category}`,
+            fields: {
+              name: item.name,
+              category: item.category,
+              location: item.storageLocation,
+              brand: item.brand ?? '',
+              preferredShop: item.preferredShop ?? '',
+              tags: item.tags.join(' '),
+              notes: item.notes ?? '',
+            },
+            route: recordUrl('/personal/kitchen', item.id),
+            updatedAt: item.updatedAt || item.createdAt,
+          });
+        }
+
+        for (const recipe of recipes) {
+          if (recipe.archived) continue;
+          records.push({
+            recordId: recipe.id,
+            moduleId: 'kitchen',
+            title: recipe.name,
+            subtitle: `Recipe · ${recipe.ingredients.length} ingredients`,
+            fields: {
+              name: recipe.name,
+              category: 'Recipe',
+              notes: recipe.ingredients.map((i) => i.name).join(', '),
+              tags: recipe.tags.join(' '),
+            },
+            route: '/personal/kitchen?tab=recipes',
+            updatedAt: recipe.updatedAt || recipe.createdAt,
+          });
+        }
+
+        return records;
+      }
+
+      // Legacy array fallback
+      return buildGenericArrayExtractor(
+        'kitchen',
+        '/personal/kitchen',
+        ['name'],
+        ['location', 'quantity'],
+        ['name', 'location', 'tags'],
+      )(data);
+    },
+    getAttentionItems: (data) => {
+      const obj = asObj(data);
+      const isStructured = obj && Array.isArray(obj.items);
+      const isKitchenItemArray =
+        Array.isArray(data) &&
+        data.length > 0 &&
+        typeof (data[0] as Record<string, unknown>)?.currentQuantity === 'number';
+
+      if (isStructured || isKitchenItemArray) {
+        const items = (isStructured ? obj.items : data) as KitchenItem[];
+        const lpgEntries = (isStructured && Array.isArray(obj.lpgEntries)
+          ? obj.lpgEntries
+          : []) as LpgCylinderEntry[];
+
+        const counts = countKitchenStatuses(items);
+        const lpg = estimateLpgCylinder(lpgEntries);
+        const alerts: AttentionItem[] = [];
+
+        if (counts.out > 0) {
+          alerts.push({
+            id: 'kitchen-count-out',
+            moduleId: 'kitchen',
+            moduleTitle: 'Kitchen',
+            title: `${plural(counts.out, 'item')} out of stock`,
+            detail: `${counts.out} Out · ${counts.low} Low · ${counts.expiring} Expiring`,
+            severity: 'high',
+            route: '/personal/kitchen?tab=needed&filter=Out',
+          });
+        }
+        if (counts.expired > 0) {
+          alerts.push({
+            id: 'kitchen-count-expired',
+            moduleId: 'kitchen',
+            moduleTitle: 'Kitchen',
+            title: `${plural(counts.expired, 'item')} expired`,
+            detail: 'Review and discard or replace',
+            severity: 'high',
+            route: '/personal/kitchen?tab=needed&filter=Expired',
+          });
+        }
+        if (counts.expiring > 0) {
+          alerts.push({
+            id: 'kitchen-count-expiring',
+            moduleId: 'kitchen',
+            moduleTitle: 'Kitchen',
+            title: `${plural(counts.expiring, 'item')} expiring within 7d`,
+            detail: 'Check use-first suggestions',
+            severity: 'medium',
+            route: '/personal/kitchen?tab=needed&filter=Expiring',
+          });
+        }
+        if (counts.low > 0) {
+          alerts.push({
+            id: 'kitchen-count-low',
+            moduleId: 'kitchen',
+            moduleTitle: 'Kitchen',
+            title: `${plural(counts.low, 'item')} low in stock`,
+            detail: 'At or below minimum quantity',
+            severity: 'medium',
+            route: '/personal/kitchen?tab=needed&filter=Low',
+          });
+        }
+        if (lpg.status === 'overdue' || lpg.status === 'due-soon') {
+          alerts.push({
+            id: 'kitchen-lpg-due',
+            moduleId: 'kitchen',
+            moduleTitle: 'Kitchen',
+            title:
+              lpg.status === 'overdue'
+                ? `LPG cylinder overdue (${Math.abs(lpg.daysUntilDue ?? 0)}d)`
+                : `LPG cylinder due in ${lpg.daysUntilDue}d`,
+            detail: `Expected ${lpg.expectedDurationDays}d cycle · target ${lpg.nextDueDate}`,
+            severity: lpg.status === 'overdue' ? 'high' : 'medium',
+            route: '/personal/kitchen?tab=expiry',
+          });
+        }
+
+        return alerts;
+      }
+
+      // Legacy moduleStates['kitchen'] fallback
+      const items = asArray(data).filter((i) => !i.archived && num(i.quantity) <= num(i.minQuantity));
+      return items.map((i, idx) => {
+        const id = str(i.id) || `kitchen-${idx}`;
+        return {
+          id: `kitchen-low-${id}`,
+          moduleId: 'kitchen',
+          moduleTitle: 'Kitchen',
+          title: `${str(i.name)} at/below minimum`,
+          detail: `${num(i.quantity)} left (min ${num(i.minQuantity)})`,
+          severity: num(i.quantity) === 0 ? 'high' : 'medium',
+          route: recordUrl('/personal/kitchen', id),
+        };
+      });
+    },
+    help: {
+      summary:
+        'Track groceries, spices, cooking essentials, LPG cylinders, cleaning supplies, and utensils with Needed-first reorder lists and direct Shopping integration.',
+      tips: [
+        'Use the one-tap Indian kitchen starter pack to seed staples (rice, atta, dals, oils, spices, LPG) in seconds.',
+        'Swipe left on any item on mobile to mark Used up, or tap "Add all to Shopping" on Needed to queue items without duplicates.',
+        'After finishing a Shopping trip, confirm the bulk restock prompt to update quantities and INR prices automatically.',
       ],
     },
   },
@@ -1901,60 +2112,6 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
 
 export const PLANNED_MODULES: ModuleRegistryEntry[] = [
   {
-    id: 'kitchen',
-    section: 'personal',
-    category: 'Daily',
-    group: 'daily',
-    accentColor: 'amber',
-    title: 'Kitchen',
-    shortDescription: 'Pantry, spice rack, and fridge stock levels with low-quantity reorder thresholds.',
-    route: '/personal/kitchen',
-    icon: ChefHat,
-    keywords: ['kitchen', 'pantry', 'fridge', 'spices', 'groceries', 'stock', 'minimum'],
-    searchableFields: ['name', 'location', 'tags'],
-    offlineCapable: true,
-    planned: true,
-    relatedLiveRoute: '/personal/meal-planner',
-    relatedLiveTitle: 'Meal Planner & Grocery List',
-    quickAdd: {
-      label: 'Add Item to Kitchen List',
-      route: '/personal/kitchen?action=add',
-      featuredOnHome: true,
-    },
-    getSummary: async () => {
-      const items = asArray(await readState('kitchen')).filter((i) => !i.archived);
-      if (!items.length) return 'Up next · 0 items';
-      const low = items.filter((i) => num(i.quantity) <= num(i.minQuantity)).length;
-      return low > 0 ? `${plural(items.length, 'item')} · ${low} low` : plural(items.length, 'item');
-    },
-    extractRecords: buildGenericArrayExtractor(
-      'kitchen',
-      '/personal/kitchen',
-      ['name'],
-      ['location', 'quantity'],
-      ['name', 'location', 'tags'],
-    ),
-    getAttentionItems: (data) => {
-      const items = asArray(data).filter((i) => !i.archived && num(i.quantity) <= num(i.minQuantity));
-      return items.map((i, idx) => {
-        const id = str(i.id) || `kitchen-${idx}`;
-        return {
-          id: `kitchen-low-${id}`,
-          moduleId: 'kitchen',
-          moduleTitle: 'Kitchen',
-          title: `${str(i.name)} at/below minimum`,
-          detail: `${num(i.quantity)} left (min ${num(i.minQuantity)})`,
-          severity: num(i.quantity) === 0 ? 'high' : 'medium',
-          route: recordUrl('/personal/kitchen', id),
-        };
-      });
-    },
-    help: {
-      summary: 'Keep pantry staples and kitchen supplies stocked with minimum threshold alerts.',
-      tips: ['Scheduled next in the Personal-Record module rollout.'],
-    },
-  },
-  {
     id: 'home-inventory',
     section: 'personal',
     category: 'Home & Family',
@@ -2107,13 +2264,16 @@ export async function getAllModuleSummaries(
 }
 
 export async function getNeedsAttentionItems(): Promise<AttentionItem[]> {
-  const [states, vaultItems, shoppingItems, shoppingLists, wardrobeItems] = await Promise.all([
-    db.moduleStates.toArray(),
-    db.vaultItems.toArray(),
-    db.shoppingItems.toArray(),
-    db.shoppingLists.toArray(),
-    db.wardrobeItems.toArray(),
-  ]);
+  const [states, vaultItems, shoppingItems, shoppingLists, wardrobeItems, kitchenItems, kitchenLpgEntries] =
+    await Promise.all([
+      db.moduleStates.toArray(),
+      db.vaultItems.toArray(),
+      db.shoppingItems.toArray(),
+      db.shoppingLists.toArray(),
+      db.wardrobeItems.toArray(),
+      db.kitchenItems.toArray(),
+      db.kitchenLpgEntries.toArray(),
+    ]);
   const stateMap = new Map(states.map((s) => [s.moduleId, s.data]));
   const items: AttentionItem[] = [];
 
@@ -2130,7 +2290,11 @@ export async function getNeedsAttentionItems(): Promise<AttentionItem[]> {
             ? wardrobeItems.length > 0
               ? wardrobeItems
               : stateMap.get('wardrobe')
-            : stateMap.get(mod.id);
+            : mod.id === 'kitchen'
+              ? kitchenItems.length > 0 || kitchenLpgEntries.length > 0
+                ? { items: kitchenItems, lpgEntries: kitchenLpgEntries }
+                : stateMap.get('kitchen')
+              : stateMap.get(mod.id);
     if (rawData === undefined) continue;
     try {
       items.push(...mod.getAttentionItems(rawData));
@@ -2162,13 +2326,31 @@ export async function getRecentRecords(limit = 6): Promise<RecentRecordEntry[]> 
 
   if (results.length < limit) {
     // Supplement with latest updated records across Dexie tables so the row is useful right away
-    const [states, vaultItems, notesEntries, shoppingItems, wardrobeItems] = await Promise.all([
+    const [states, vaultItems, notesEntries, shoppingItems, wardrobeItems, kitchenItems] = await Promise.all([
       db.moduleStates.orderBy('updatedAt').reverse().toArray(),
       db.vaultItems.orderBy('updatedAt').reverse().toArray(),
       db.notesEntries.orderBy('updatedAt').reverse().toArray(),
       db.shoppingItems.orderBy('updatedAt').reverse().toArray(),
       db.wardrobeItems.orderBy('updatedAt').reverse().toArray(),
+      db.kitchenItems.orderBy('updatedAt').reverse().toArray(),
     ]);
+
+    for (const k of kitchenItems) {
+      if (results.length >= limit) break;
+      if (k.archived) continue;
+      const key = `kitchen:${k.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        moduleId: 'kitchen',
+        recordId: k.id,
+        title: k.name,
+        subtitle: `${formatKitchenQty(k.currentQuantity)} ${k.unit} · ${k.category}`,
+        route: recordUrl('/personal/kitchen', k.id),
+        touchedAt: k.updatedAt || k.createdAt,
+      });
+    }
 
     for (const w of wardrobeItems) {
       if (results.length >= limit) break;

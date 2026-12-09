@@ -32,6 +32,16 @@ import {
   type WardrobeWishlistItem,
   type WearLog,
 } from '../modules/wardrobe/types';
+import {
+  storedKitchenItemSchema,
+  storedKitchenLogSchema,
+  storedKitchenRecipeSchema,
+  storedLpgEntrySchema,
+  type KitchenItem,
+  type KitchenLog,
+  type KitchenRecipe,
+  type LpgCylinderEntry,
+} from '../modules/kitchen/types';
 
 export const BACKUP_SCHEMA_VERSION = 2;
 
@@ -55,6 +65,10 @@ export interface VersionedBackupPayload {
   wardrobeOutfits?: Outfit[];
   wardrobeWearLogs?: WearLog[];
   wardrobeWishlist?: WardrobeWishlistItem[];
+  kitchenItems?: KitchenItem[];
+  kitchenLogs?: KitchenLog[];
+  kitchenLpgEntries?: LpgCylinderEntry[];
+  kitchenRecipes?: KitchenRecipe[];
 }
 
 export type DiffStatus = 'added' | 'updated' | 'skipped';
@@ -75,6 +89,7 @@ export interface BackupImportPreview {
   notesEntries: BackupDiffItem[];
   shoppingRecords: BackupDiffItem[];
   wardrobeRecords: BackupDiffItem[];
+  kitchenRecords: BackupDiffItem[];
   settings: BackupDiffItem[];
   favorites: { added: number; skipped: number };
   recents: { added: number; updated: number; skipped: number };
@@ -154,6 +169,10 @@ const backupPayloadSchema = z.object({
   wardrobeOutfits: z.array(storedOutfitSchema).optional().default([]),
   wardrobeWearLogs: z.array(storedWearLogSchema).optional().default([]),
   wardrobeWishlist: z.array(storedWardrobeWishlistSchema).optional().default([]),
+  kitchenItems: z.array(storedKitchenItemSchema).optional().default([]),
+  kitchenLogs: z.array(storedKitchenLogSchema).optional().default([]),
+  kitchenLpgEntries: z.array(storedLpgEntrySchema).optional().default([]),
+  kitchenRecipes: z.array(storedKitchenRecipeSchema).optional().default([]),
 });
 
 function stableStringify(value: unknown): string {
@@ -181,6 +200,10 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     wardrobeOutfits,
     wardrobeWearLogs,
     wardrobeWishlist,
+    kitchenItems,
+    kitchenLogs,
+    kitchenLpgEntries,
+    kitchenRecipes,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.settings.toArray(),
@@ -197,6 +220,10 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     db.wardrobeOutfits.toArray(),
     db.wardrobeWearLogs.toArray(),
     db.wardrobeWishlist.toArray(),
+    db.kitchenItems.toArray(),
+    db.kitchenLogs.toArray(),
+    db.kitchenLpgEntries.toArray(),
+    db.kitchenRecipes.toArray(),
   ]);
 
   const payload: VersionedBackupPayload = {
@@ -219,6 +246,10 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     wardrobeOutfits,
     wardrobeWearLogs,
     wardrobeWishlist,
+    kitchenItems,
+    kitchenLogs,
+    kitchenLpgEntries,
+    kitchenRecipes,
   };
 
   if (passphrase && passphrase.trim().length > 0) {
@@ -306,6 +337,10 @@ export async function previewBackupImport(
     existingWardrobeOutfits,
     existingWardrobeLogs,
     existingWardrobeWish,
+    existingKitchenItems,
+    existingKitchenLogs,
+    existingKitchenLpg,
+    existingKitchenRecipes,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.vaultItems.toArray(),
@@ -322,6 +357,10 @@ export async function previewBackupImport(
     db.wardrobeOutfits.toArray(),
     db.wardrobeWearLogs.toArray(),
     db.wardrobeWishlist.toArray(),
+    db.kitchenItems.toArray(),
+    db.kitchenLogs.toArray(),
+    db.kitchenLpgEntries.toArray(),
+    db.kitchenRecipes.toArray(),
   ]);
 
   const modMap = new Map(existingModules.map((m) => [m.moduleId, m]));
@@ -339,6 +378,10 @@ export async function previewBackupImport(
   const wardrobeOutfitMap = new Map(existingWardrobeOutfits.map((r) => [r.id, r]));
   const wardrobeLogMap = new Map(existingWardrobeLogs.map((r) => [r.id, r]));
   const wardrobeWishMap = new Map(existingWardrobeWish.map((r) => [r.id, r]));
+  const kitchenItemMap = new Map(existingKitchenItems.map((r) => [r.id, r]));
+  const kitchenLogMap = new Map(existingKitchenLogs.map((r) => [r.id, r]));
+  const kitchenLpgMap = new Map(existingKitchenLpg.map((r) => [r.id, r]));
+  const kitchenRecipeMap = new Map(existingKitchenRecipes.map((r) => [r.id, r]));
 
   const modules: BackupDiffItem[] = payload.moduleStates.map((incoming) => {
     const label = MODULE_REGISTRY_BY_ID[incoming.moduleId]?.title ?? incoming.moduleId;
@@ -420,6 +463,13 @@ export async function previewBackupImport(
     ...diffGeneric('w-wish', 'Wardrobe Wishlist', payload.wardrobeWishlist, wardrobeWishMap, (r) => r.name),
   ];
 
+  const kitchenRecords: BackupDiffItem[] = [
+    ...diffGeneric('k-item', 'Kitchen Item', payload.kitchenItems, kitchenItemMap, (r) => r.name),
+    ...diffGeneric('k-log', 'Kitchen Log', payload.kitchenLogs, kitchenLogMap, (r) => r.reason),
+    ...diffGeneric('k-lpg', 'LPG Entry', payload.kitchenLpgEntries, kitchenLpgMap, (r) => r.changedDate),
+    ...diffGeneric('k-recipe', 'Kitchen Recipe', payload.kitchenRecipes, kitchenRecipeMap, (r) => r.name),
+  ];
+
   const settings: BackupDiffItem[] = payload.settings.map((incoming) => {
     const existing = settingMap.get(incoming.key);
     if (!existing) {
@@ -454,6 +504,7 @@ export async function previewBackupImport(
       countStatus(notesEntries, 'added') +
       countStatus(shoppingRecords, 'added') +
       countStatus(wardrobeRecords, 'added') +
+      countStatus(kitchenRecords, 'added') +
       countStatus(settings, 'added') +
       favAdded +
       recAdded,
@@ -463,6 +514,7 @@ export async function previewBackupImport(
       countStatus(notesEntries, 'updated') +
       countStatus(shoppingRecords, 'updated') +
       countStatus(wardrobeRecords, 'updated') +
+      countStatus(kitchenRecords, 'updated') +
       countStatus(settings, 'updated') +
       recUpdated,
     skipped:
@@ -471,6 +523,7 @@ export async function previewBackupImport(
       countStatus(notesEntries, 'skipped') +
       countStatus(shoppingRecords, 'skipped') +
       countStatus(wardrobeRecords, 'skipped') +
+      countStatus(kitchenRecords, 'skipped') +
       countStatus(settings, 'skipped') +
       favSkipped +
       recSkipped,
@@ -485,6 +538,7 @@ export async function previewBackupImport(
     notesEntries,
     shoppingRecords,
     wardrobeRecords,
+    kitchenRecords,
     settings,
     favorites: { added: favAdded, skipped: favSkipped },
     recents: { added: recAdded, updated: recUpdated, skipped: recSkipped },
@@ -508,6 +562,7 @@ export async function applyBackupImport(
   const noteStatus = new Map(preview.notesEntries.map((n) => [n.id, n.status]));
   const shopStatus = new Map(preview.shoppingRecords.map((s) => [s.id, s.status]));
   const wardrobeStatus = new Map(preview.wardrobeRecords.map((w) => [w.id, w.status]));
+  const kitchenStatus = new Map(preview.kitchenRecords.map((k) => [k.id, k.status]));
   const settingStatus = new Map(preview.settings.map((s) => [s.id, s.status]));
 
   const shouldWrite = (status: DiffStatus | undefined): boolean => {
@@ -538,6 +593,10 @@ export async function applyBackupImport(
       db.wardrobeOutfits,
       db.wardrobeWearLogs,
       db.wardrobeWishlist,
+      db.kitchenItems,
+      db.kitchenLogs,
+      db.kitchenLpgEntries,
+      db.kitchenRecipes,
     ],
     async () => {
       for (const m of payload.moduleStates) {
@@ -617,6 +676,34 @@ export async function applyBackupImport(
       await writeWardrobeTable('w-outfit', payload.wardrobeOutfits, (r) => db.wardrobeOutfits.put(r));
       await writeWardrobeTable('w-log', payload.wardrobeWearLogs, (r) => db.wardrobeWearLogs.put(r));
       await writeWardrobeTable('w-wish', payload.wardrobeWishlist, (r) => db.wardrobeWishlist.put(r));
+
+      const writeKitchenTable = async <T extends { id: string }>(
+        prefix: string,
+        rows: T[] | undefined,
+        putFn: (row: T) => Promise<unknown>,
+      ) => {
+        for (const row of rows ?? []) {
+          const st = kitchenStatus.get(`${prefix}:${row.id}`);
+          if (shouldWrite(st)) {
+            await putFn(row);
+            if (st === 'added') added += 1;
+            else updated += 1;
+          } else {
+            skipped += 1;
+          }
+        }
+      };
+
+      await writeKitchenTable('k-item', payload.kitchenItems, (r) =>
+        db.kitchenItems.put({
+          ...r,
+          baselineQuantity:
+            r.baselineQuantity !== undefined ? r.baselineQuantity : r.currentQuantity,
+        }),
+      );
+      await writeKitchenTable('k-log', payload.kitchenLogs, (r) => db.kitchenLogs.put(r));
+      await writeKitchenTable('k-lpg', payload.kitchenLpgEntries, (r) => db.kitchenLpgEntries.put(r));
+      await writeKitchenTable('k-recipe', payload.kitchenRecipes, (r) => db.kitchenRecipes.put(r));
 
       for (const s of payload.settings) {
         const st = settingStatus.get(s.key);
