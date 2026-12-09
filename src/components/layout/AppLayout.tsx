@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
@@ -29,10 +29,33 @@ import { useOnlineStatus, usePWAInstall } from '../../hooks/usePWAInstall';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/primitives';
 import { CommandPalette, GlobalSearchInput } from './GlobalSearch';
-import { QuickAddNoteSheet } from '../../modules/notes-vault/components/QuickAddNoteSheet';
-import { QuickAddShoppingSheet } from '../../modules/shopping/components/QuickAddShoppingSheet';
-import { QuickAddWardrobeSheet } from '../../modules/wardrobe/components/QuickAddWardrobeSheet';
-import { QuickAddKitchenSheet } from '../../modules/kitchen/components/QuickAddKitchenSheet';
+import { PwaUpdatePrompt } from './PwaUpdatePrompt';
+
+const QuickAddNoteSheet = lazy(() =>
+  import('../../modules/notes-vault/components/QuickAddNoteSheet').then((m) => ({
+    default: m.QuickAddNoteSheet,
+  })),
+);
+const QuickAddShoppingSheet = lazy(() =>
+  import('../../modules/shopping/components/QuickAddShoppingSheet').then((m) => ({
+    default: m.QuickAddShoppingSheet,
+  })),
+);
+const QuickAddWardrobeSheet = lazy(() =>
+  import('../../modules/wardrobe/components/QuickAddWardrobeSheet').then((m) => ({
+    default: m.QuickAddWardrobeSheet,
+  })),
+);
+const QuickAddKitchenSheet = lazy(() =>
+  import('../../modules/kitchen/components/QuickAddKitchenSheet').then((m) => ({
+    default: m.QuickAddKitchenSheet,
+  })),
+);
+const QuickAddHomeItemSheet = lazy(() =>
+  import('../../modules/home-inventory/components/QuickAddHomeItemSheet').then((m) => ({
+    default: m.QuickAddHomeItemSheet,
+  })),
+);
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -114,6 +137,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const [quickShoppingOpen, setQuickShoppingOpen] = useState(false);
   const [quickWardrobeOpen, setQuickWardrobeOpen] = useState(false);
   const [quickKitchenOpen, setQuickKitchenOpen] = useState(false);
+  const [quickHomeItemOpen, setQuickHomeItemOpen] = useState(false);
   const mobileSheetRef = useRef<HTMLDivElement>(null);
 
   // Global keyboard shortcuts:
@@ -144,6 +168,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         if (quickShoppingOpen) setQuickShoppingOpen(false);
         if (quickWardrobeOpen) setQuickWardrobeOpen(false);
         if (quickKitchenOpen) setQuickKitchenOpen(false);
+        if (quickHomeItemOpen) setQuickHomeItemOpen(false);
       } else if (e.altKey && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         navigate('/');
@@ -154,7 +179,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [focusGlobalSearch, mobileAddOpen, mobileMenuOpen, navigate, quickKitchenOpen, quickNoteOpen, quickShoppingOpen, quickWardrobeOpen, searchOpen, setMobileAddOpen, setSearchOpen]);
+  }, [focusGlobalSearch, mobileAddOpen, mobileMenuOpen, navigate, quickHomeItemOpen, quickKitchenOpen, quickNoteOpen, quickShoppingOpen, quickWardrobeOpen, searchOpen, setMobileAddOpen, setSearchOpen]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -163,6 +188,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     setQuickShoppingOpen(false);
     setQuickWardrobeOpen(false);
     setQuickKitchenOpen(false);
+    setQuickHomeItemOpen(false);
   }, [location.pathname, setMobileAddOpen]);
 
   const activeModule = useMemo(
@@ -387,6 +413,10 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               <Search className="h-4 w-4" aria-hidden="true" />
             </button>
 
+            <div className="hidden md:inline-flex">
+              <PWAInstallButton />
+            </div>
+
             {pinConfig?.enabled && pinUnlocked && (
               <Button
                 variant="outline"
@@ -536,6 +566,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                         setQuickWardrobeOpen(true);
                       } else if (action.moduleId === 'kitchen') {
                         setQuickKitchenOpen(true);
+                      } else if (action.moduleId === 'home-inventory') {
+                        setQuickHomeItemOpen(true);
                       } else {
                         navigate(action.route);
                       }
@@ -563,6 +595,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       {!isOnline && (
         <div
           role="status"
+          aria-live="polite"
           className="no-print fixed bottom-16 lg:bottom-4 left-4 z-50 flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-600 px-3 py-2 text-xs font-medium text-white shadow-sm"
         >
           <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -570,22 +603,45 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         </div>
       )}
 
+      {/* PWA Update Prompt (registerType: 'prompt') */}
+      <PwaUpdatePrompt />
+
       {/* Command Palette (Ctrl/Cmd + K) */}
       <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
 
-      {/* Mobile Quick-Add Note, Shopping, Wardrobe & Kitchen Sheets */}
-      <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
-      <QuickAddShoppingSheet open={quickShoppingOpen} onClose={() => setQuickShoppingOpen(false)} />
-      <QuickAddWardrobeSheet
-        open={quickWardrobeOpen}
-        onClose={() => setQuickWardrobeOpen(false)}
-        showOpenModuleLink
-      />
-      <QuickAddKitchenSheet
-        open={quickKitchenOpen}
-        onClose={() => setQuickKitchenOpen(false)}
-        showOpenModuleLink
-      />
+      {/* Lazy-loaded Mobile Quick-Add Sheets */}
+      <Suspense fallback={null}>
+        {quickNoteOpen && (
+          <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
+        )}
+        {quickShoppingOpen && (
+          <QuickAddShoppingSheet
+            open={quickShoppingOpen}
+            onClose={() => setQuickShoppingOpen(false)}
+          />
+        )}
+        {quickWardrobeOpen && (
+          <QuickAddWardrobeSheet
+            open={quickWardrobeOpen}
+            onClose={() => setQuickWardrobeOpen(false)}
+            showOpenModuleLink
+          />
+        )}
+        {quickKitchenOpen && (
+          <QuickAddKitchenSheet
+            open={quickKitchenOpen}
+            onClose={() => setQuickKitchenOpen(false)}
+            showOpenModuleLink
+          />
+        )}
+        {quickHomeItemOpen && (
+          <QuickAddHomeItemSheet
+            open={quickHomeItemOpen}
+            onClose={() => setQuickHomeItemOpen(false)}
+            showOpenModuleLink
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

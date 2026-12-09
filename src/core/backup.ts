@@ -52,6 +52,18 @@ import {
   type PersonalThing,
   type PersonalThingWishlistItem,
 } from '../modules/personal-things/types';
+import {
+  storedHomeItemSchema,
+  storedHomeMaintenanceTaskSchema,
+  storedHomeMoveLogSchema,
+  storedHomeRoomSchema,
+  storedHomeWishlistSchema,
+  type HomeItem,
+  type HomeMaintenanceTask,
+  type HomeMoveLog,
+  type HomeRoom,
+  type HomeWishlistItem,
+} from '../modules/home-inventory/types';
 
 export const BACKUP_SCHEMA_VERSION = 2;
 
@@ -83,6 +95,11 @@ export interface VersionedBackupPayload {
   personalThingLends?: LendRecord[];
   personalThingChecklists?: CarryChecklist[];
   personalThingWishlist?: PersonalThingWishlistItem[];
+  homeRooms?: HomeRoom[];
+  homeItems?: HomeItem[];
+  homeMaintenanceTasks?: HomeMaintenanceTask[];
+  homeMoveLogs?: HomeMoveLog[];
+  homeWishlists?: HomeWishlistItem[];
 }
 
 export type DiffStatus = 'added' | 'updated' | 'skipped';
@@ -105,6 +122,7 @@ export interface BackupImportPreview {
   wardrobeRecords: BackupDiffItem[];
   kitchenRecords: BackupDiffItem[];
   personalThingsRecords: BackupDiffItem[];
+  homeInventoryRecords: BackupDiffItem[];
   settings: BackupDiffItem[];
   favorites: { added: number; skipped: number };
   recents: { added: number; updated: number; skipped: number };
@@ -192,6 +210,11 @@ const backupPayloadSchema = z.object({
   personalThingLends: z.array(storedLendRecordSchema).optional().default([]),
   personalThingChecklists: z.array(storedCarryChecklistSchema).optional().default([]),
   personalThingWishlist: z.array(storedPersonalThingWishlistSchema).optional().default([]),
+  homeRooms: z.array(storedHomeRoomSchema).optional().default([]),
+  homeItems: z.array(storedHomeItemSchema).optional().default([]),
+  homeMaintenanceTasks: z.array(storedHomeMaintenanceTaskSchema).optional().default([]),
+  homeMoveLogs: z.array(storedHomeMoveLogSchema).optional().default([]),
+  homeWishlists: z.array(storedHomeWishlistSchema).optional().default([]),
 });
 
 function stableStringify(value: unknown): string {
@@ -227,6 +250,11 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     personalThingLends,
     personalThingChecklists,
     personalThingWishlist,
+    homeRooms,
+    homeItems,
+    homeMaintenanceTasks,
+    homeMoveLogs,
+    homeWishlists,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.settings.toArray(),
@@ -251,6 +279,11 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     db.personalThingLends.toArray(),
     db.personalThingChecklists.toArray(),
     db.personalThingWishlist.toArray(),
+    db.homeRooms.toArray(),
+    db.homeItems.toArray(),
+    db.homeMaintenanceTasks.toArray(),
+    db.homeMoveLogs.toArray(),
+    db.homeWishlists.toArray(),
   ]);
 
   const payload: VersionedBackupPayload = {
@@ -281,6 +314,11 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     personalThingLends,
     personalThingChecklists,
     personalThingWishlist,
+    homeRooms,
+    homeItems,
+    homeMaintenanceTasks,
+    homeMoveLogs,
+    homeWishlists,
   };
 
   if (passphrase && passphrase.trim().length > 0) {
@@ -376,6 +414,11 @@ export async function previewBackupImport(
     existingPersonalLends,
     existingPersonalChecklists,
     existingPersonalWishlist,
+    existingHomeRooms,
+    existingHomeItems,
+    existingHomeTasks,
+    existingHomeMoves,
+    existingHomeWishlists,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.vaultItems.toArray(),
@@ -400,6 +443,11 @@ export async function previewBackupImport(
     db.personalThingLends.toArray(),
     db.personalThingChecklists.toArray(),
     db.personalThingWishlist.toArray(),
+    db.homeRooms.toArray(),
+    db.homeItems.toArray(),
+    db.homeMaintenanceTasks.toArray(),
+    db.homeMoveLogs.toArray(),
+    db.homeWishlists.toArray(),
   ]);
 
   const modMap = new Map(existingModules.map((m) => [m.moduleId, m]));
@@ -425,6 +473,11 @@ export async function previewBackupImport(
   const ptLendMap = new Map(existingPersonalLends.map((r) => [r.id, r]));
   const ptChecklistMap = new Map(existingPersonalChecklists.map((r) => [r.id, r]));
   const ptWishMap = new Map(existingPersonalWishlist.map((r) => [r.id, r]));
+  const homeRoomMap = new Map(existingHomeRooms.map((r) => [r.id, r]));
+  const homeItemMap = new Map(existingHomeItems.map((r) => [r.id, r]));
+  const homeTaskMap = new Map(existingHomeTasks.map((r) => [r.id, r]));
+  const homeMoveMap = new Map(existingHomeMoves.map((r) => [r.id, r]));
+  const homeWishMap = new Map(existingHomeWishlists.map((r) => [r.id, r]));
 
   const modules: BackupDiffItem[] = payload.moduleStates.map((incoming) => {
     const label = MODULE_REGISTRY_BY_ID[incoming.moduleId]?.title ?? incoming.moduleId;
@@ -520,6 +573,14 @@ export async function previewBackupImport(
     ...diffGeneric('pt-wish', 'Personal Thing Wishlist', payload.personalThingWishlist, ptWishMap, (r) => r.name),
   ];
 
+  const homeInventoryRecords: BackupDiffItem[] = [
+    ...diffGeneric('hi-room', 'Home Room', payload.homeRooms, homeRoomMap, (r) => r.name),
+    ...diffGeneric('hi-item', 'Home Item', payload.homeItems, homeItemMap, (r) => r.name),
+    ...diffGeneric('hi-task', 'Maintenance Task', payload.homeMaintenanceTasks, homeTaskMap, (r) => r.title),
+    ...diffGeneric('hi-move', 'Move Log', payload.homeMoveLogs, homeMoveMap, (r) => r.itemName),
+    ...diffGeneric('hi-wish', 'Home Wishlist', payload.homeWishlists, homeWishMap, (r) => r.name),
+  ];
+
   const settings: BackupDiffItem[] = payload.settings.map((incoming) => {
     const existing = settingMap.get(incoming.key);
     if (!existing) {
@@ -556,6 +617,7 @@ export async function previewBackupImport(
       countStatus(wardrobeRecords, 'added') +
       countStatus(kitchenRecords, 'added') +
       countStatus(personalThingsRecords, 'added') +
+      countStatus(homeInventoryRecords, 'added') +
       countStatus(settings, 'added') +
       favAdded +
       recAdded,
@@ -567,6 +629,7 @@ export async function previewBackupImport(
       countStatus(wardrobeRecords, 'updated') +
       countStatus(kitchenRecords, 'updated') +
       countStatus(personalThingsRecords, 'updated') +
+      countStatus(homeInventoryRecords, 'updated') +
       countStatus(settings, 'updated') +
       recUpdated,
     skipped:
@@ -577,6 +640,7 @@ export async function previewBackupImport(
       countStatus(wardrobeRecords, 'skipped') +
       countStatus(kitchenRecords, 'skipped') +
       countStatus(personalThingsRecords, 'skipped') +
+      countStatus(homeInventoryRecords, 'skipped') +
       countStatus(settings, 'skipped') +
       favSkipped +
       recSkipped,
@@ -593,6 +657,7 @@ export async function previewBackupImport(
     wardrobeRecords,
     kitchenRecords,
     personalThingsRecords,
+    homeInventoryRecords,
     settings,
     favorites: { added: favAdded, skipped: favSkipped },
     recents: { added: recAdded, updated: recUpdated, skipped: recSkipped },
@@ -618,6 +683,7 @@ export async function applyBackupImport(
   const wardrobeStatus = new Map(preview.wardrobeRecords.map((w) => [w.id, w.status]));
   const kitchenStatus = new Map(preview.kitchenRecords.map((k) => [k.id, k.status]));
   const ptStatus = new Map(preview.personalThingsRecords.map((p) => [p.id, p.status]));
+  const hiStatus = new Map(preview.homeInventoryRecords.map((h) => [h.id, h.status]));
   const settingStatus = new Map(preview.settings.map((s) => [s.id, s.status]));
 
   const shouldWrite = (status: DiffStatus | undefined): boolean => {
@@ -656,6 +722,11 @@ export async function applyBackupImport(
       db.personalThingLends,
       db.personalThingChecklists,
       db.personalThingWishlist,
+      db.homeRooms,
+      db.homeItems,
+      db.homeMaintenanceTasks,
+      db.homeMoveLogs,
+      db.homeWishlists,
     ],
     async () => {
       for (const m of payload.moduleStates) {
@@ -792,6 +863,33 @@ export async function applyBackupImport(
       );
       await writePersonalThingsTable('pt-wish', payload.personalThingWishlist, (r) =>
         db.personalThingWishlist.put(r),
+      );
+
+      const writeHomeInventoryTable = async <T extends { id: string }>(
+        prefix: string,
+        rows: T[] | undefined,
+        putFn: (row: T) => Promise<unknown>,
+      ) => {
+        for (const row of rows ?? []) {
+          const st = hiStatus.get(`${prefix}:${row.id}`);
+          if (shouldWrite(st)) {
+            await putFn(row);
+            if (st === 'added') added += 1;
+            else updated += 1;
+          } else {
+            skipped += 1;
+          }
+        }
+      };
+
+      await writeHomeInventoryTable('hi-room', payload.homeRooms, (r) => db.homeRooms.put(r));
+      await writeHomeInventoryTable('hi-item', payload.homeItems, (r) => db.homeItems.put(r));
+      await writeHomeInventoryTable('hi-task', payload.homeMaintenanceTasks, (r) =>
+        db.homeMaintenanceTasks.put(r),
+      );
+      await writeHomeInventoryTable('hi-move', payload.homeMoveLogs, (r) => db.homeMoveLogs.put(r));
+      await writeHomeInventoryTable('hi-wish', payload.homeWishlists, (r) =>
+        db.homeWishlists.put(r),
       );
 
       for (const s of payload.settings) {

@@ -640,6 +640,8 @@ export const ThingDetailView: React.FC<ThingDetailViewProps> = ({
                 <img
                   src={invoicePreviewUrl}
                   alt={invoice.fileName}
+                  loading="lazy"
+                  decoding="async"
                   className="w-full max-h-44 object-contain rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
                 />
               )}

@@ -41,6 +41,12 @@ async function resetDb() {
   await db.personalThingChecklists.clear();
   await db.personalThingWishlist.clear();
   await db.personalThingAttachments.clear();
+  await db.homeRooms.clear();
+  await db.homeItems.clear();
+  await db.homeMaintenanceTasks.clear();
+  await db.homeMoveLogs.clear();
+  await db.homeWishlists.clear();
+  await db.homeAttachments.clear();
 }
 
 describe('Module Registry & Live Summaries', () => {
@@ -48,9 +54,9 @@ describe('Module Registry & Live Summaries', () => {
     await resetDb();
   });
 
-  it('registers all 32 active modules first plus 1 planned slot with unique IDs and routes', () => {
-    expect(EXISTING_MODULES).toHaveLength(32);
-    expect(PLANNED_MODULES).toHaveLength(1);
+  it('registers all 33 active modules with 0 remaining planned slots and unique IDs and routes', () => {
+    expect(EXISTING_MODULES).toHaveLength(33);
+    expect(PLANNED_MODULES).toHaveLength(0);
     expect(MODULE_REGISTRY).toHaveLength(33);
 
     const ids = new Set(MODULE_REGISTRY.map((m) => m.id));
@@ -254,6 +260,32 @@ describe('Module Registry & Live Summaries', () => {
       updatedAt: '2026-12-01T00:00:00.000Z',
     });
 
+    await db.homeRooms.put({
+      id: 'room-study',
+      name: 'Study Room',
+      type: 'study',
+      order: 1,
+      zones: [],
+      tags: [],
+      archived: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await db.homeItems.put({
+      id: 'hi-1',
+      roomId: 'room-study',
+      name: 'APC UPS 1100VA',
+      category: 'Network and IT',
+      quantity: 1,
+      condition: 'Good',
+      status: 'Needs repair',
+      photoIds: [],
+      tags: [],
+      archived: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
     const summaries = await getAllModuleSummaries();
     expect(summaries['subscriptions']).toBe('2 active bills');
     expect(summaries['home-maintenance']).toBe('1 appliance');
@@ -263,6 +295,7 @@ describe('Module Registry & Live Summaries', () => {
     expect(summaries['wardrobe']).toBe('2 pieces · 1 laundry');
     expect(summaries['kitchen']).toBe('2 items · 1 needed');
     expect(summaries['personal-things']).toBe('1 item · 1 lent');
+    expect(summaries['home-inventory']).toBe('1 item · 1 attention');
   });
 
   it('surfaces Needs Attention items for expiring warranties, urgent unchecked shopping items, low kitchen stock, and wardrobe care', async () => {
@@ -425,6 +458,45 @@ describe('Module Registry & Live Summaries', () => {
       updatedAt: '2026-11-20T00:00:00.000Z',
     });
 
+    await db.homeRooms.put({
+      id: 'room-study',
+      name: 'Study Room',
+      type: 'study',
+      order: 1,
+      zones: [],
+      tags: [],
+      archived: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await db.homeItems.put({
+      id: 'hi-rtr-1',
+      roomId: 'room-study',
+      name: 'Core Router',
+      category: 'Network and IT',
+      warrantyExpiry: in20Days,
+      quantity: 1,
+      condition: 'Good',
+      status: 'In use',
+      photoIds: [],
+      tags: [],
+      archived: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await db.homeMaintenanceTasks.put({
+      id: 'hi-task-1',
+      itemId: 'hi-rtr-1',
+      title: 'Firmware check',
+      intervalDays: 90,
+      nextDue: yesterday,
+      history: [],
+      tags: [],
+      archived: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    });
+
     const alerts = await getNeedsAttentionItems();
     const ids = alerts.map((a) => a.moduleId);
     expect(ids).toContain('home-maintenance');
@@ -432,7 +504,12 @@ describe('Module Registry & Live Summaries', () => {
     expect(ids).toContain('kitchen');
     expect(ids).toContain('wardrobe');
     expect(ids).toContain('personal-things');
+    expect(ids).toContain('home-inventory');
     expect(alerts.every((a) => a.route.includes('?'))).toBe(true);
+
+    const hiAlerts = alerts.filter((a) => a.moduleId === 'home-inventory');
+    expect(hiAlerts.some((a) => a.id === 'hi-maint-hi-task-1' && a.severity === 'high')).toBe(true);
+    expect(hiAlerts.some((a) => a.id === 'hi-war-hi-rtr-1')).toBe(true);
 
     const ptAlerts = alerts.filter((a) => a.moduleId === 'personal-things');
     expect(ptAlerts.some((a) => a.id === 'pt-lend-pt-lend-1' && a.severity === 'high')).toBe(true);

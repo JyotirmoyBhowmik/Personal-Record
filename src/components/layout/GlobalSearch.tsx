@@ -1,12 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Plus, Search, X } from 'lucide-react';
-import {
-  createLiveSearchEngine,
-  getHighlightSegments,
-  type GlobalSearchEngine,
-  type SearchHit,
-} from '../../core/search';
+import type { GlobalSearchEngine, SearchHit } from '../../core/search';
 import {
   ACCENT_ICON_CLASSES,
   HOME_QUICK_ADD_ACTIONS,
@@ -16,12 +11,37 @@ import {
 } from '../../core/moduleRegistry';
 import { cn } from '../../lib/utils';
 
+function splitHighlightSegments(
+  text: string,
+  terms: string[],
+): Array<{ text: string; match: boolean }> {
+  if (!text) return [];
+  const cleaned = Array.from(
+    new Set(
+      terms
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2)
+        .sort((a, b) => b.length - a.length),
+    ),
+  );
+  if (cleaned.length === 0) return [{ text, match: false }];
+  const escaped = cleaned.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const re = new RegExp(`(${escaped.join('|')})`, 'gi');
+  return text
+    .split(re)
+    .filter((part) => part.length > 0)
+    .map((part) => ({
+      text: part,
+      match: cleaned.some((t) => t.toLowerCase() === part.toLowerCase()),
+    }));
+}
+
 export const HighlightedText: React.FC<{ text: string; terms: string[]; className?: string }> = ({
   text,
   terms,
   className,
 }) => {
-  const segments = useMemo(() => getHighlightSegments(text, terms), [text, terms]);
+  const segments = useMemo(() => splitHighlightSegments(text, terms), [text, terms]);
   return (
     <span className={className}>
       {segments.map((seg, idx) =>
@@ -70,6 +90,7 @@ export const GlobalSearchInput: React.FC<{
   const debouncedQuery = useDebouncedValue(rawQuery, 150);
 
   const refreshEngine = useCallback(async () => {
+    const { createLiveSearchEngine } = await import('../../core/search');
     const next = await createLiveSearchEngine();
     setEngine(next);
   }, []);
@@ -337,7 +358,9 @@ export const CommandPalette: React.FC<{
   useEffect(() => {
     if (!open) return;
     previousFocusRef.current = document.activeElement as HTMLElement | null;
-    void createLiveSearchEngine().then(setEngine);
+    void import('../../core/search').then(({ createLiveSearchEngine }) =>
+      createLiveSearchEngine().then(setEngine),
+    );
     window.setTimeout(() => inputRef.current?.focus(), 10);
     return () => {
       previousFocusRef.current?.focus();

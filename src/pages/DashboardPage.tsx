@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
@@ -33,11 +33,37 @@ import { db } from '../lib/db';
 import { useApp } from '../context/AppContext';
 import { Card, StatusText } from '../components/ui/primitives';
 import { cn } from '../lib/utils';
-import { QuickAddNoteSheet } from '../modules/notes-vault/components/QuickAddNoteSheet';
-import { QuickAddShoppingSheet } from '../modules/shopping/components/QuickAddShoppingSheet';
-import { QuickAddWardrobeSheet } from '../modules/wardrobe/components/QuickAddWardrobeSheet';
-import { QuickAddKitchenSheet } from '../modules/kitchen/components/QuickAddKitchenSheet';
-import { QuickAddThingSheet } from '../modules/personal-things/components/QuickAddThingSheet';
+
+const QuickAddNoteSheet = lazy(() =>
+  import('../modules/notes-vault/components/QuickAddNoteSheet').then((m) => ({
+    default: m.QuickAddNoteSheet,
+  })),
+);
+const QuickAddShoppingSheet = lazy(() =>
+  import('../modules/shopping/components/QuickAddShoppingSheet').then((m) => ({
+    default: m.QuickAddShoppingSheet,
+  })),
+);
+const QuickAddWardrobeSheet = lazy(() =>
+  import('../modules/wardrobe/components/QuickAddWardrobeSheet').then((m) => ({
+    default: m.QuickAddWardrobeSheet,
+  })),
+);
+const QuickAddKitchenSheet = lazy(() =>
+  import('../modules/kitchen/components/QuickAddKitchenSheet').then((m) => ({
+    default: m.QuickAddKitchenSheet,
+  })),
+);
+const QuickAddThingSheet = lazy(() =>
+  import('../modules/personal-things/components/QuickAddThingSheet').then((m) => ({
+    default: m.QuickAddThingSheet,
+  })),
+);
+const QuickAddHomeItemSheet = lazy(() =>
+  import('../modules/home-inventory/components/QuickAddHomeItemSheet').then((m) => ({
+    default: m.QuickAddHomeItemSheet,
+  })),
+);
 
 function getGreetingAndDate(): { greeting: string; dateLabel: string } {
   const now = new Date();
@@ -76,6 +102,7 @@ interface ModuleLauncherCardProps {
   onQuickAddWardrobe: () => void;
   onQuickAddKitchen: () => void;
   onQuickAddPersonalThing: () => void;
+  onQuickAddHomeItem: () => void;
 }
 
 const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
@@ -89,6 +116,7 @@ const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
   onQuickAddWardrobe,
   onQuickAddKitchen,
   onQuickAddPersonalThing,
+  onQuickAddHomeItem,
 }) => {
   const navigate = useNavigate();
   const Icon = mod.icon;
@@ -182,6 +210,8 @@ const ModuleLauncherCard: React.FC<ModuleLauncherCardProps> = ({
                   onQuickAddKitchen();
                 } else if (mod.id === 'personal-things') {
                   onQuickAddPersonalThing();
+                } else if (mod.id === 'home-inventory') {
+                  onQuickAddHomeItem();
                 } else {
                   navigate(mod.quickAdd!.route);
                 }
@@ -251,6 +281,9 @@ export const DashboardPage: React.FC = () => {
       kitchenLpgCount,
       personalThingsCount,
       personalLendsCount,
+      homeRoomsCount,
+      homeItemsCount,
+      homeTasksCount,
     ] = await Promise.all([
       db.moduleStates.count(),
       db.vaultItems.count(),
@@ -264,8 +297,11 @@ export const DashboardPage: React.FC = () => {
       db.kitchenLpgEntries.count(),
       db.personalThings.count(),
       db.personalThingLends.count(),
+      db.homeRooms.count(),
+      db.homeItems.count(),
+      db.homeMaintenanceTasks.count(),
     ]);
-    return `${sCount}:${vCount}:${fCount}:${rCount}:${nCount}:${shopListCount}:${shopItemCount}:${wardrobeCount}:${kitchenCount}:${kitchenLpgCount}:${personalThingsCount}:${personalLendsCount}`;
+    return `${sCount}:${vCount}:${fCount}:${rCount}:${nCount}:${shopListCount}:${shopItemCount}:${wardrobeCount}:${kitchenCount}:${kitchenLpgCount}:${personalThingsCount}:${personalLendsCount}:${homeRoomsCount}:${homeItemsCount}:${homeTasksCount}`;
   }, [], 'init');
 
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
@@ -273,6 +309,7 @@ export const DashboardPage: React.FC = () => {
   const [quickWardrobeOpen, setQuickWardrobeOpen] = useState(false);
   const [quickKitchenOpen, setQuickKitchenOpen] = useState(false);
   const [quickPersonalThingOpen, setQuickPersonalThingOpen] = useState(false);
+  const [quickHomeItemOpen, setQuickHomeItemOpen] = useState(false);
 
   const [summaries, setSummaries] = useState<Record<string, string>>({});
   const [summariesLoading, setSummariesLoading] = useState(true);
@@ -291,23 +328,35 @@ export const DashboardPage: React.FC = () => {
     setAttentionLoading(true);
     setRecentLoading(true);
 
-    void getAllModuleSummaries().then((map) => {
-      if (!active) return;
-      setSummaries(map);
-      setSummariesLoading(false);
-    });
+    void getAllModuleSummaries()
+      .then((map) => {
+        if (!active) return;
+        setSummaries(map);
+        setSummariesLoading(false);
+      })
+      .catch(() => {
+        if (active) setSummariesLoading(false);
+      });
 
-    void getNeedsAttentionItems().then((items) => {
-      if (!active) return;
-      setAttentionItems(items);
-      setAttentionLoading(false);
-    });
+    void getNeedsAttentionItems()
+      .then((items) => {
+        if (!active) return;
+        setAttentionItems(items);
+        setAttentionLoading(false);
+      })
+      .catch(() => {
+        if (active) setAttentionLoading(false);
+      });
 
-    void getRecentRecords(6).then((recs) => {
-      if (!active) return;
-      setRecentRecords(recs);
-      setRecentLoading(false);
-    });
+    void getRecentRecords(6)
+      .then((recs) => {
+        if (!active) return;
+        setRecentRecords(recs);
+        setRecentLoading(false);
+      })
+      .catch(() => {
+        if (active) setRecentLoading(false);
+      });
 
     return () => {
       active = false;
@@ -373,7 +422,8 @@ export const DashboardPage: React.FC = () => {
                 action.moduleId === 'notes-vault' ||
                 action.moduleId === 'shopping' ||
                 action.moduleId === 'wardrobe' ||
-                action.moduleId === 'kitchen'
+                action.moduleId === 'kitchen' ||
+                action.moduleId === 'home-inventory'
               ) {
                 return (
                   <button
@@ -383,7 +433,8 @@ export const DashboardPage: React.FC = () => {
                       if (action.moduleId === 'notes-vault') setQuickNoteOpen(true);
                       else if (action.moduleId === 'shopping') setQuickShoppingOpen(true);
                       else if (action.moduleId === 'wardrobe') setQuickWardrobeOpen(true);
-                      else setQuickKitchenOpen(true);
+                      else if (action.moduleId === 'kitchen') setQuickKitchenOpen(true);
+                      else setQuickHomeItemOpen(true);
                     }}
                     className="flex min-h-[52px] items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-left transition-colors duration-150 hover:border-primary/50 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
                   >
@@ -749,6 +800,7 @@ export const DashboardPage: React.FC = () => {
                       onQuickAddWardrobe={() => setQuickWardrobeOpen(true)}
                       onQuickAddKitchen={() => setQuickKitchenOpen(true)}
                       onQuickAddPersonalThing={() => setQuickPersonalThingOpen(true)}
+                      onQuickAddHomeItem={() => setQuickHomeItemOpen(true)}
                     />
                   ))}
                 </div>
@@ -758,23 +810,45 @@ export const DashboardPage: React.FC = () => {
         })}
       </div>
 
-      {/* Quick-Add Note, Shopping, Wardrobe, Kitchen & Personal Things Sheets launched right from Home */}
-      <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
-      <QuickAddShoppingSheet open={quickShoppingOpen} onClose={() => setQuickShoppingOpen(false)} />
-      <QuickAddWardrobeSheet
-        open={quickWardrobeOpen}
-        onClose={() => setQuickWardrobeOpen(false)}
-        showOpenModuleLink
-      />
-      <QuickAddKitchenSheet
-        open={quickKitchenOpen}
-        onClose={() => setQuickKitchenOpen(false)}
-        showOpenModuleLink
-      />
-      <QuickAddThingSheet
-        open={quickPersonalThingOpen}
-        onClose={() => setQuickPersonalThingOpen(false)}
-      />
+      {/* Lazy-loaded Quick-Add Sheets (mounted only when opened to keep Home bundle small) */}
+      <Suspense fallback={null}>
+        {quickNoteOpen && (
+          <QuickAddNoteSheet open={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
+        )}
+        {quickShoppingOpen && (
+          <QuickAddShoppingSheet
+            open={quickShoppingOpen}
+            onClose={() => setQuickShoppingOpen(false)}
+          />
+        )}
+        {quickWardrobeOpen && (
+          <QuickAddWardrobeSheet
+            open={quickWardrobeOpen}
+            onClose={() => setQuickWardrobeOpen(false)}
+            showOpenModuleLink
+          />
+        )}
+        {quickKitchenOpen && (
+          <QuickAddKitchenSheet
+            open={quickKitchenOpen}
+            onClose={() => setQuickKitchenOpen(false)}
+            showOpenModuleLink
+          />
+        )}
+        {quickPersonalThingOpen && (
+          <QuickAddThingSheet
+            open={quickPersonalThingOpen}
+            onClose={() => setQuickPersonalThingOpen(false)}
+          />
+        )}
+        {quickHomeItemOpen && (
+          <QuickAddHomeItemSheet
+            open={quickHomeItemOpen}
+            onClose={() => setQuickHomeItemOpen(false)}
+            showOpenModuleLink
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

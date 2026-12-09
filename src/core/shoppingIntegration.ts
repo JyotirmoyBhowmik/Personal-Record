@@ -5,6 +5,7 @@ import {
   createWishlistItem,
   ensureQuickList,
   updateShoppingItem,
+  updateWishlistItem,
 } from '../modules/shopping/storage';
 import {
   QUICK_LIST_ID,
@@ -81,6 +82,30 @@ export async function addToShopping(input: AddToShoppingInput): Promise<AddToSho
     input.estimatedPrice !== undefined ? input.estimatedPrice : catalogueMatch?.lastPrice;
 
   if (input.toWishlist) {
+    const mergeDuplicate = input.mergeDuplicate ?? true;
+    if (mergeDuplicate) {
+      const existingWishlist = await db.shoppingWishlist.toArray();
+      const dupWish = existingWishlist.find(
+        (w) => !w.archived && normalizeItemNameKey(w.name) === nameKey,
+      );
+      if (dupWish) {
+        const mergedNotes =
+          input.notes && !dupWish.notes?.includes(input.notes)
+            ? [dupWish.notes, input.notes].filter(Boolean).join(' · ')
+            : dupWish.notes;
+        const updatedWish = await updateWishlistItem(dupWish.id, {
+          targetPrice: input.targetPrice ?? dupWish.targetPrice,
+          currentPrice: resolvedPrice ?? dupWish.currentPrice,
+          notes: mergedNotes,
+        });
+        return {
+          kind: 'wishlist-item',
+          wishlistItem: updatedWish,
+          duplicateMerged: true,
+        };
+      }
+    }
+
     const wishlistItem = await createWishlistItem({
       name: cleanName,
       category: resolvedCategory,
@@ -113,15 +138,17 @@ export async function addToShopping(input: AddToShoppingInput): Promise<AddToSho
     const existingItems = await db.shoppingItems.where('listId').equals(targetList.id).toArray();
     const duplicate = findDuplicateItem(existingItems, cleanName, targetList.id);
     if (duplicate && !duplicate.checked) {
+      const mergedNotes =
+        input.notes && !duplicate.notes?.includes(input.notes)
+          ? [duplicate.notes, input.notes].filter(Boolean).join(' · ')
+          : duplicate.notes;
       const updated = await updateShoppingItem(duplicate.id, {
         quantity: Math.round((duplicate.quantity + qty) * 100) / 100,
         priority:
           input.priority === 'urgent' || duplicate.priority === 'urgent'
             ? 'urgent'
             : duplicate.priority,
-        notes: input.notes
-          ? [duplicate.notes, input.notes].filter(Boolean).join(' · ')
-          : duplicate.notes,
+        notes: mergedNotes,
       });
       return {
         kind: 'shopping-item',

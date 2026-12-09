@@ -2,14 +2,14 @@
 
 > **Single Source of Truth:** All modules and groups are registered in `src/core/moduleRegistry.ts` (`MODULE_GROUPS`, `EXISTING_MODULES`, `PLANNED_MODULES`, `MODULE_REGISTRY`).  
 > Moving any module between Home screen groups only requires changing its `group` field in `src/core/moduleRegistry.ts`.  
-> **Total:** 32 active modules + 1 upcoming module slot registered for future rollout.
+> **Total:** 33 active modules + 0 upcoming module slots remaining (all 6 core personal modules are now live).
 
 ---
 
 ## Home Screen Group Order (`MODULE_GROUPS`)
 
 1. **Daily** (`daily`) — **Notes Vault**, **Shopping**, **Kitchen**, Meal Planner & Grocery List, Subscription & Bill Tracker, Language Companion, Smart Inbox Triage
-2. **Home and Things** (`home-and-things`) — **Wardrobe**, **Personal Things**, Home Inventory *(planned)*, Home Maintenance Log, Utility Meter & Bill Tracker, Document Vault, Expense Splitter
+2. **Home and Things** (`home-and-things`) — **Wardrobe**, **Personal Things**, **Home Inventory**, Home Maintenance Log, Utility Meter & Bill Tracker, Document Vault, Expense Splitter
 3. **Personal Finance (India)** (`finance`) — Tax & TDS Helper, FD & SIP Ladder Planner, Mutual Fund & Portfolio Tracker, Credit Card Rewards & Bill Optimizer
 4. **Network & Security** (`network-security`) — Firewall Rule Reviewer, Certificate & Domain Tracker, Network Change Planner, Phishing & Link Checker, Secrets & Credential Scanner
 5. **Cloud & Operations** (`cloud-ops`) — IaC Drift & Cost Guard, Runbook Assistant, DR Readiness Dashboard, Homelab Dashboard, Config & Log Analyzer
@@ -17,7 +17,7 @@
 
 ---
 
-## Active Modules (32)
+## Active Modules (33)
 
 | # | Module ID | Group | Route | Purpose | Data Model & Storage | Main Component | Features That Work | Known Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -26,6 +26,7 @@
 | 3 | `kitchen` | Daily | `/personal/kitchen` | Groceries, spices, cooking essentials, utensils, expiry tracking, LPG cylinder & offline recipe readiness | `KitchenItem`, `KitchenLog`, `LpgCylinderEntry`, `KitchenRecipe` in `db.kitchen*` tables (Dexie v5) | `src/modules/kitchen/index.tsx` | Needed-first view grouped by category w/ one-tap Add all to Shopping (duplicate-skip across active lists) & printable Needed list, Inventory w/ 5 filters, large `>=44px` `+`/`-` steppers + Used up + mobile swipes w/ log-consistent Undo, Bulk restock prompt from completed Shopping trips, Expiry use-first tracking, LPG cylinder tracker learning real cycle duration & monthly INR cost, offline "Can I cook this?" recipe readiness w/ unit conversion & Add missing to Shopping, 29-item Indian starter pack, Recharts spend/waste/consumption insights, Home Needs Attention Out/Low/Expiring counts, JSON & CSV export/import, unit-tested | Barcode scanning for packaged groceries not yet built |
 | 4 | `wardrobe` | Home and Things | `/personal/wardrobe` | Photo-first clothing catalog, wear logs, laundry queue, outfit builder, rule-based packing helper, insights, declutter & wishlist | `WardrobeItem`, `Outfit`, `WearLog`, `WardrobeWishlistItem`, `WardrobePhotoRecord` (compressed Blob <=1024px) in `db.wardrobe*` tables | `src/modules/wardrobe/index.tsx` | Photo-first gallery w/ IntersectionObserver lazy loading & 6 filters + 5 sorts, Photo-first Quick Add from Home & mobile drawer, "Wore today" per item & outfit w/ timeline, Laundry queue & bulk "Back from laundry" w/ undo, Outfit builder w/ live laundry/repair warnings, Rule-based Packing Helper saving directly to Notes Vault, Cost-per-wear & Recharts spend/colour insights, 12-month Declutter (Donate/Discard retaining records), Wishlist w/ `addToShopping()` hook, Care & seasonal reminders in Home Needs Attention, JSON & `.zip` backup/restore with separate `photos/` files, unit-tested | Multi-photo per garment gallery not yet built |
 | 5 | `personal-things` | Home and Things | `/personal/personal-things` | Personal gadgets, documents, bags, tools, valuables, warranties, carry checklists & lent/borrowed tracking | `PersonalThing`, `LendRecord`, `CarryChecklist`, `PersonalThingWishlistItem`, `PersonalThingAttachment` (compressed photos <=1024px & PDF invoices <=10MB) in `db.personalThing*` tables (Dexie v6) | `src/modules/personal-things/index.tsx` | Instant "Where is it?" location-first search, Gallery & List views w/ category/status/location/EDC filters, Quick Add (3 fields + optional photo/EDC), Detail view w/ photo carousel, PDF/image invoice preview & download, PBKDF2 310k + AES-256-GCM encrypted sensitive serial numbers (10s auto-hide, 30s clipboard clear, 10m auto-lock), Lend & Borrow tracker w/ automatic item status sync & overdue Home Needs Attention alerts, Warranty tracker (<=60d alerts) & RFC 5545 `.ics` calendar export, Carry Checklists w/ Run Mode, Reset & Duplicate for trip, Recurring maintenance reminders, Value & Insurance INR summary w/ Recharts chart, missing photo/invoice audit, Insurance CSV, printable photo catalog, Wishlist w/ `addToShopping()` hook, JSON & `.zip` backup/restore w/ attachments, unit-tested | Serial passphrase rotation/re-key flow not yet built |
+| 6 | `home-inventory` | Home and Things | `/personal/home-inventory` | Room-by-room household asset catalog, Study Room IT/network inventory & topology, UPS load, maintenance & warranties | `HomeRoom`, `HomeItem`, `HomeMaintenanceTask`, `HomeMoveLog`, `HomeWishlistItem`, `HomeAttachment` (compressed photos <=1024px & PDF invoices <=10MB) in `db.home*` tables (Dexie v7) | `src/modules/home-inventory/index.tsx` | Responsive floor-plan room view w/ 7 seeded rooms (Kitchen directly linked to `/personal/kitchen`), editable Zones, Bedroom mattress/bedding & live Wardrobe links, Drawing Room AV specs, Study Room 19 IT/network device types, LAN IP/MAC/VLAN/port map table, auto-generated Dagre SVG topology diagram, UPS & power strip wattage load calculator, PBKDF2 310k + AES-256-GCM encrypted network secure notes (10s reveal, 30s clipboard clear) or Notes Vault links, recurring maintenance w/ Study IT defaults (90d/180d/30d), 60-day warranty alerts, room move history, persisted per-room checklist audit mode, INR insurance valuation chart & printable per-room/insurance photo sheets, CSV export, Room Wishlist w/ `addToShopping()` hook, Home Quick Add sheet, JSON & `.zip` backup/restore w/ attachments, unit-tested | Multi-floor SVG blueprint drawing editor not yet built |
 | 3 | `subscriptions` | Daily | `/personal/subscriptions` | Recurring OTT/UPI AutoPay tracker with SMS/email text parser | `SubscriptionItem[]` in `db.moduleStates['subscriptions']` | `src/modules/personal/SubscriptionsModule.tsx` | Monthly/annual burn, cancel-candidate toggle, SMS parser, live summary & 7-day renewal attention alerts | SMS parser misses `dd-MMM-yyyy`; hard delete |
 | 2 | `meal-planner` | Daily | `/personal/meal-planner` | Weekly Mon–Sun meal planner auto-generating categorized grocery list | `MealState` in `db.moduleStates['meal-planner']` | `src/modules/personal/MealPlannerModule.tsx` | 7×3 meal grid, custom recipes, ingredient aggregation, unchecked grocery alerts on Home | Cannot delete/edit recipes once added |
 | 3 | `language-companion` | Daily | `/personal/language-companion` | Hindi & Bengali daily phrasebook + AI conversation tutor | `LangState` in `db.moduleStates['language-companion']` | `src/modules/personal/LanguageCompanionModule.tsx` | Hindi/Bengali switcher, offline phrasebook, Web Speech TTS, AI tutor + fallback | Single-turn prompt; fixed 5 phrases |
@@ -58,6 +59,4 @@
 
 ## Upcoming / Planned Module Slots (`PLANNED_MODULES` in `src/core/moduleRegistry.ts`)
 
-| # | Module ID | Group | Route | Quick Add Label | Purpose |
-| --- | --- | --- | --- | --- | --- |
-| 1 | `home-inventory` | Home and Things | `/personal/home-inventory` | Add Home Item | Room-by-room household items, serial numbers, bills, 60-day warranty alerts & Shopping bridge |
+All 6 planned personal modules (`notes-vault`, `shopping`, `kitchen`, `wardrobe`, `personal-things`, `home-inventory`) are now live in `EXISTING_MODULES`. `PLANNED_MODULES` remains exported as `[]` for future extensions.

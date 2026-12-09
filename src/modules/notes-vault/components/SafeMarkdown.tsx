@@ -2,6 +2,7 @@ import React from 'react';
 import { BookA, FileText, Hash, ListChecks, Quote } from 'lucide-react';
 import type { NoteEntryType } from '../types';
 import { cn } from '../../../lib/utils';
+import { sanitizeExternalUrl } from '../../../lib/sanitize';
 
 export const NoteTypeIcon: React.FC<{
   type: NoteEntryType;
@@ -22,9 +23,30 @@ export const NoteTypeIcon: React.FC<{
 };
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
+  const tokenRe = /(\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
   const parts = text.split(tokenRe);
   return parts.map((part, i) => {
+    if (part.startsWith('[') && part.endsWith(')')) {
+      const m = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
+      if (m) {
+        const safeHref = sanitizeExternalUrl(m[2]);
+        if (safeHref) {
+          return (
+            <a
+              key={i}
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-primary underline underline-offset-2 hover:opacity-80"
+            >
+              {m[1]}
+            </a>
+          );
+        }
+        // Unsafe scheme (e.g. javascript:, data:) renders strictly as plain text
+        return <React.Fragment key={i}>{m[1]}</React.Fragment>;
+      }
+    }
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={i} className="font-semibold text-foreground">

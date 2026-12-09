@@ -9,6 +9,7 @@ import type {
   LendRecord,
   PersonalThing,
 } from '../modules/personal-things/types';
+import type { HomeItem, HomeRoom, HomeWishlistItem } from '../modules/home-inventory/types';
 import {
   MODULE_GROUPS_BY_ID,
   MODULE_REGISTRY,
@@ -80,6 +81,11 @@ export interface SearchSnapshot {
     lends: LendRecord[];
     checklists: CarryChecklist[];
   };
+  homeInventory?: {
+    rooms: HomeRoom[];
+    items: HomeItem[];
+    wishlists: HomeWishlistItem[];
+  };
 }
 
 export interface HighlightSegment {
@@ -146,7 +152,9 @@ export function buildIndexedDocuments(
                   ? (snapshot.kitchen ?? stateMap.get('kitchen'))
                   : mod.id === 'personal-things'
                     ? (snapshot.personalThings ?? stateMap.get('personal-things'))
-                    : stateMap.get(mod.id);
+                    : mod.id === 'home-inventory'
+                      ? (snapshot.homeInventory ?? stateMap.get('home-inventory'))
+                      : stateMap.get(mod.id);
       if (rawData !== undefined) {
         try {
           const records = mod.extractRecords(rawData);
@@ -319,6 +327,9 @@ export async function createLiveSearchEngine(
     personalThings,
     personalThingLends,
     personalThingChecklists,
+    homeRooms,
+    homeItems,
+    homeWishlists,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.vaultItems.toArray(),
@@ -333,6 +344,9 @@ export async function createLiveSearchEngine(
     db.personalThings.toArray(),
     db.personalThingLends.toArray(),
     db.personalThingChecklists.toArray(),
+    db.homeRooms.toArray(),
+    db.homeItems.toArray(),
+    db.homeWishlists.toArray(),
   ]);
   const docs = buildIndexedDocuments(
     {
@@ -346,6 +360,11 @@ export async function createLiveSearchEngine(
         things: personalThings,
         lends: personalThingLends,
         checklists: personalThingChecklists,
+      },
+      homeInventory: {
+        rooms: homeRooms,
+        items: homeItems,
+        wishlists: homeWishlists,
       },
     },
     registry,

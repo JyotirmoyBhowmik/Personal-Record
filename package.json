@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "NODE_ENV=production tsx server.ts",
-    "build": "vite build",
+    "build": "NODE_ENV=production vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "clean": "rm -rf dist server.js",
@@ -15,10 +15,12 @@
   "dependencies": {
     "@google/genai": "^3.8.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/dagre": "^0.7.54",
     "@vercel/analytics": "^2.0.1",
     "@vitejs/plugin-react": "^6.1.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "dagre": "^0.8.5",
     "dexie": "^4.4.7",
     "dexie-react-hooks": "^4.4.0",
     "dotenv": "^17.2.3",

@@ -190,6 +190,8 @@ export const QuickAddWardrobeSheet: React.FC<QuickAddWardrobeSheetProps> = ({
                   <img
                     src={previewUrl}
                     alt="Selected garment preview"
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover"
                   />
                   <button

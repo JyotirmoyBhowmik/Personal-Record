@@ -4,10 +4,14 @@ import { Analytics } from '@vercel/analytics/react';
 import { Toaster } from 'sonner';
 import { AppProvider, useApp } from './context/AppContext';
 import { AppLayout } from './components/layout/AppLayout';
+import { ErrorBoundary } from './components/layout/ErrorBoundary';
 import { DashboardPage } from './pages/DashboardPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { PlannedModulePage } from './pages/PlannedModulePage';
 import { PLANNED_MODULES } from './core/moduleRegistry';
+
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const PlannedModulePage = lazy(() =>
+  import('./pages/PlannedModulePage').then((m) => ({ default: m.PlannedModulePage })),
+);
 
 // Lazy-loaded existing modules for fast initial load
 const TaxTdsModule = lazy(() => import('./modules/personal/TaxTdsModule').then((m) => ({ default: m.TaxTdsModule })));
@@ -27,6 +31,7 @@ const ShoppingModule = lazy(() => import('./modules/shopping').then((m) => ({ de
 const WardrobeModule = lazy(() => import('./modules/wardrobe').then((m) => ({ default: m.WardrobeModule })));
 const KitchenModule = lazy(() => import('./modules/kitchen').then((m) => ({ default: m.KitchenModule })));
 const PersonalThingsModule = lazy(() => import('./modules/personal-things'));
+const HomeInventoryModule = lazy(() => import('./modules/home-inventory'));
 
 const FirewallReviewerModule = lazy(() => import('./modules/professional/FirewallReviewerModule').then((m) => ({ default: m.FirewallReviewerModule })));
 const CertDomainTrackerModule = lazy(() => import('./modules/professional/CertDomainTrackerModule').then((m) => ({ default: m.CertDomainTrackerModule })));
@@ -86,61 +91,64 @@ export default function App() {
       <BrowserRouter>
         <DefaultLandingHandler />
         <AppLayout>
-          <Suspense fallback={<RouteFallback />}>
-            <Routes>
-              <Route path="/" element={<DashboardPage />} />
-              <Route path="/home" element={<Navigate to="/" replace />} />
-              <Route path="/dashboard" element={<Navigate to="/" replace />} />
-              <Route path="/settings" element={<SettingsPage />} />
+          <ErrorBoundary>
+            <Suspense fallback={<RouteFallback />}>
+              <Routes>
+                <Route path="/" element={<DashboardPage />} />
+                <Route path="/home" element={<Navigate to="/" replace />} />
+                <Route path="/dashboard" element={<Navigate to="/" replace />} />
+                <Route path="/settings" element={<SettingsPage />} />
 
-              {/* Existing Section A: Personal (all 12 routes preserved) */}
-              <Route path="/personal/tax-tds" element={<TaxTdsModule />} />
-              <Route path="/personal/fd-sip-ladder" element={<FdSipLadderModule />} />
-              <Route path="/personal/portfolio-tracker" element={<PortfolioTrackerModule />} />
-              <Route path="/personal/card-optimizer" element={<CardOptimizerModule />} />
-              <Route path="/personal/subscriptions" element={<SubscriptionsModule />} />
-              <Route path="/personal/expense-splitter" element={<ExpenseSplitterModule />} />
-              <Route path="/personal/home-maintenance" element={<HomeMaintenanceModule />} />
-              <Route path="/personal/utility-meters" element={<UtilityMetersModule />} />
-              <Route path="/personal/document-vault" element={<DocumentVaultModule />} />
-              <Route path="/personal/meal-planner" element={<MealPlannerModule />} />
-              <Route path="/personal/language-companion" element={<LanguageCompanionModule />} />
-              <Route path="/personal/inbox-triage" element={<InboxTriageModule />} />
-              <Route path="/personal/notes-vault" element={<NotesVaultModule />} />
-              <Route path="/personal/shopping" element={<ShoppingModule />} />
-              <Route path="/personal/wardrobe" element={<WardrobeModule />} />
-              <Route path="/personal/kitchen" element={<KitchenModule />} />
-              <Route path="/personal/personal-things" element={<PersonalThingsModule />} />
+                {/* Existing Section A: Personal (all 12 routes preserved) */}
+                <Route path="/personal/tax-tds" element={<TaxTdsModule />} />
+                <Route path="/personal/fd-sip-ladder" element={<FdSipLadderModule />} />
+                <Route path="/personal/portfolio-tracker" element={<PortfolioTrackerModule />} />
+                <Route path="/personal/card-optimizer" element={<CardOptimizerModule />} />
+                <Route path="/personal/subscriptions" element={<SubscriptionsModule />} />
+                <Route path="/personal/expense-splitter" element={<ExpenseSplitterModule />} />
+                <Route path="/personal/home-maintenance" element={<HomeMaintenanceModule />} />
+                <Route path="/personal/utility-meters" element={<UtilityMetersModule />} />
+                <Route path="/personal/document-vault" element={<DocumentVaultModule />} />
+                <Route path="/personal/meal-planner" element={<MealPlannerModule />} />
+                <Route path="/personal/language-companion" element={<LanguageCompanionModule />} />
+                <Route path="/personal/inbox-triage" element={<InboxTriageModule />} />
+                <Route path="/personal/notes-vault" element={<NotesVaultModule />} />
+                <Route path="/personal/shopping" element={<ShoppingModule />} />
+                <Route path="/personal/wardrobe" element={<WardrobeModule />} />
+                <Route path="/personal/kitchen" element={<KitchenModule />} />
+                <Route path="/personal/personal-things" element={<PersonalThingsModule />} />
+                <Route path="/personal/home-inventory" element={<HomeInventoryModule />} />
 
-              {/* Existing Section B: Professional (all 15 routes preserved) */}
-              <Route path="/professional/firewall-reviewer" element={<FirewallReviewerModule />} />
-              <Route path="/professional/cert-domain-tracker" element={<CertDomainTrackerModule />} />
-              <Route path="/professional/network-change-planner" element={<NetworkChangePlannerModule />} />
-              <Route path="/professional/phishing-checker" element={<PhishingCheckerModule />} />
-              <Route path="/professional/secrets-scanner" element={<SecretsScannerModule />} />
-              <Route path="/professional/iac-drift-cost" element={<IacDriftCostModule />} />
-              <Route path="/professional/runbook-assistant" element={<RunbookAssistantModule />} />
-              <Route path="/professional/dr-readiness" element={<DrReadinessModule />} />
-              <Route path="/professional/homelab-dashboard" element={<HomelabDashboardModule />} />
-              <Route path="/professional/config-log-analyzer" element={<ConfigLogAnalyzerModule />} />
-              <Route path="/professional/meeting-actions" element={<MeetingActionsModule />} />
-              <Route path="/professional/cert-prep" element={<CertPrepModule />} />
-              <Route path="/professional/gst-invoice" element={<GstInvoiceModule />} />
-              <Route path="/professional/appointment-booking" element={<AppointmentBookingModule />} />
-              <Route path="/professional/inventory-tracker" element={<InventoryTrackerModule />} />
+                {/* Existing Section B: Professional (all 15 routes preserved) */}
+                <Route path="/professional/firewall-reviewer" element={<FirewallReviewerModule />} />
+                <Route path="/professional/cert-domain-tracker" element={<CertDomainTrackerModule />} />
+                <Route path="/professional/network-change-planner" element={<NetworkChangePlannerModule />} />
+                <Route path="/professional/phishing-checker" element={<PhishingCheckerModule />} />
+                <Route path="/professional/secrets-scanner" element={<SecretsScannerModule />} />
+                <Route path="/professional/iac-drift-cost" element={<IacDriftCostModule />} />
+                <Route path="/professional/runbook-assistant" element={<RunbookAssistantModule />} />
+                <Route path="/professional/dr-readiness" element={<DrReadinessModule />} />
+                <Route path="/professional/homelab-dashboard" element={<HomelabDashboardModule />} />
+                <Route path="/professional/config-log-analyzer" element={<ConfigLogAnalyzerModule />} />
+                <Route path="/professional/meeting-actions" element={<MeetingActionsModule />} />
+                <Route path="/professional/cert-prep" element={<CertPrepModule />} />
+                <Route path="/professional/gst-invoice" element={<GstInvoiceModule />} />
+                <Route path="/professional/appointment-booking" element={<AppointmentBookingModule />} />
+                <Route path="/professional/inventory-tracker" element={<InventoryTrackerModule />} />
 
-              {/* Upcoming / Planned Module Slots generated from registry */}
-              {PLANNED_MODULES.map((mod) => (
-                <Route
-                  key={mod.id}
-                  path={mod.route}
-                  element={<PlannedModulePage moduleId={mod.id} />}
-                />
-              ))}
+                {/* Upcoming / Planned Module Slots generated from registry */}
+                {PLANNED_MODULES.map((mod) => (
+                  <Route
+                    key={mod.id}
+                    path={mod.route}
+                    element={<PlannedModulePage moduleId={mod.id} />}
+                  />
+                ))}
 
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </Suspense>
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
         </AppLayout>
         <Toaster position="bottom-right" richColors />
         <Analytics />

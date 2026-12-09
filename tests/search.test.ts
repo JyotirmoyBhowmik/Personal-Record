@@ -157,6 +157,58 @@ describe('Global Search Engine (MiniSearch)', () => {
       lends: [],
       checklists: [],
     },
+    homeInventory: {
+      rooms: [
+        {
+          id: 'room-study',
+          name: 'Study Room',
+          type: 'study' as const,
+          order: 1,
+          zones: [{ id: 'z-rack', name: 'Wall Rack' }],
+          tags: [],
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+      items: [
+        {
+          id: 'hi-nas-1',
+          roomId: 'room-study',
+          zoneId: 'z-rack',
+          name: 'Synology DS923+ NAS',
+          category: 'Network and IT',
+          brand: 'Synology',
+          model: 'DS923+',
+          quantity: 1,
+          condition: 'New' as const,
+          status: 'In use' as const,
+          photoIds: [],
+          itDetails: {
+            deviceType: 'NAS or external drive' as const,
+            computer: { hostname: 'homelab-nas' },
+            network: {
+              lanIp: '192.168.50.20',
+              encryptedSecureNote: {
+                v: 1 as const,
+                alg: 'AES-256-GCM' as const,
+                kdf: 'PBKDF2-SHA256' as const,
+                iter: 310000 as const,
+                salt: 'c2FsdA==',
+                iv: 'aXY=',
+                ciphertext: 'c3lub2xvZ3ktc2VjcmV0',
+              },
+              portMap: [],
+            },
+          },
+          tags: ['raid', 'homelab'],
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+      wishlists: [],
+    },
   };
 
   const docs = buildIndexedDocuments(snapshot);
@@ -230,5 +282,18 @@ describe('Global Search Engine (MiniSearch)', () => {
 
     const secretHit = engine.search('c2VubmhlaXNlci1zZWNyZXQ=');
     expect(secretHit.groups.find((g) => g.moduleId === 'personal-things')).toBeUndefined();
+  });
+
+  it('finds Home Inventory items by name, room, LAN IP, hostname, and tags without indexing encrypted secure notes', () => {
+    for (const q of ['Synology', 'Wall Rack', '192.168.50.20', 'homelab-nas', 'raid']) {
+      const res = engine.search(q);
+      const group = res.groups.find((g) => g.moduleId === 'home-inventory');
+      expect(group).toBeDefined();
+      expect(group?.hits[0].recordId).toBe('hi-nas-1');
+      expect(group?.hits[0].route).toBe('/personal/home-inventory?record=hi-nas-1');
+    }
+
+    const secretHit = engine.search('c3lub2xvZ3ktc2VjcmV0');
+    expect(secretHit.groups.find((g) => g.moduleId === 'home-inventory')).toBeUndefined();
   });
 });

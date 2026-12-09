@@ -231,7 +231,7 @@ export const ItemEditSheet: React.FC<ItemEditSheetProps> = ({
           <div className="flex items-center gap-4">
             <div className="h-24 w-20 shrink-0 overflow-hidden rounded-lg border border-border">
               {previewUrl ? (
-                <img src={previewUrl} alt="New garment preview" className="h-full w-full object-cover" />
+                <img src={previewUrl} alt="New garment preview" loading="lazy" decoding="async" className="h-full w-full object-cover" />
               ) : (
                 <LazyWardrobePhoto
                   photoId={removePhoto ? undefined : item.photoId}

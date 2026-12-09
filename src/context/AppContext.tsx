@@ -127,33 +127,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore
     }
-    void setSetting('theme', theme);
+    void setSetting('theme', theme).catch(() => {});
   }, [theme]);
 
   useEffect(() => {
-    void getSetting<PinConfig | null>('pinConfig', null).then((cfg) => {
-      if (cfg && cfg.enabled) {
-        setPinConfig(cfg);
-      }
-    });
-    void getSetting<NotificationPrefs>('notificationPrefs', DEFAULT_NOTIF).then((p) => {
-      setNotificationPrefs({ ...DEFAULT_NOTIF, ...p });
-    });
-    void getSetting<HomePreferences>('homePreferences', DEFAULT_HOME_PREFS).then((hp) => {
-      setHomePrefs({
-        defaultLandingRoute: hp?.defaultLandingRoute || '/',
-        visibleSections: { ...DEFAULT_HOME_PREFS.visibleSections, ...(hp?.visibleSections ?? {}) },
+    void getSetting<PinConfig | null>('pinConfig', null)
+      .then((cfg) => {
+        if (cfg && cfg.enabled) {
+          setPinConfig(cfg);
+        }
+      })
+      .catch(() => {});
+    void getSetting<NotificationPrefs>('notificationPrefs', DEFAULT_NOTIF)
+      .then((p) => {
+        setNotificationPrefs({ ...DEFAULT_NOTIF, ...p });
+      })
+      .catch(() => {});
+    void getSetting<HomePreferences>('homePreferences', DEFAULT_HOME_PREFS)
+      .then((hp) => {
+        setHomePrefs({
+          defaultLandingRoute: hp?.defaultLandingRoute || '/',
+          visibleSections: { ...DEFAULT_HOME_PREFS.visibleSections, ...(hp?.visibleSections ?? {}) },
+        });
+        setHomePrefsLoaded(true);
+      })
+      .catch(() => {
+        setHomePrefsLoaded(true);
       });
-      setHomePrefsLoaded(true);
-    });
-    void getSetting<Record<string, boolean>>('collapsedGroups', {}).then((cg) => {
-      if (cg && typeof cg === 'object' && Object.keys(cg).length > 0) {
-        setCollapsedGroups(cg);
-      }
-    });
-    void getSetting<string[]>('pinnedOrder', []).then((order) => {
-      if (Array.isArray(order)) setPinnedOrder(order);
-    });
+    void getSetting<Record<string, boolean>>('collapsedGroups', {})
+      .then((cg) => {
+        if (cg && typeof cg === 'object' && Object.keys(cg).length > 0) {
+          setCollapsedGroups(cg);
+        }
+      })
+      .catch(() => {});
+    void getSetting<string[]>('pinnedOrder', [])
+      .then((order) => {
+        if (Array.isArray(order)) setPinnedOrder(order);
+      })
+      .catch(() => {});
   }, []);
 
   // Reconcile pinned order with Dexie favorites table

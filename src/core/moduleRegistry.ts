@@ -55,6 +55,13 @@ import type {
   LendRecord,
   PersonalThing,
 } from '../modules/personal-things/types';
+import { getHomeInventoryAttentionEntries } from '../modules/home-inventory/engine';
+import type {
+  HomeItem,
+  HomeMaintenanceTask,
+  HomeRoom,
+  HomeWishlistItem,
+} from '../modules/home-inventory/types';
 
 export type TopSection = 'personal' | 'professional';
 
@@ -2312,15 +2319,6 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
       ],
     },
   },
-];
-
-// ---------------------------------------------------------------------------
-// 2. UPCOMING / NEW MODULES SLOT (Clear extension point for upcoming builds)
-//    Daily: Notes Vault, Shopping, Kitchen
-//    Home and Things: Home Inventory, Wardrobe, Personal Things
-// ---------------------------------------------------------------------------
-
-export const PLANNED_MODULES: ModuleRegistryEntry[] = [
   {
     id: 'home-inventory',
     section: 'personal',
@@ -2328,32 +2326,172 @@ export const PLANNED_MODULES: ModuleRegistryEntry[] = [
     group: 'home-and-things',
     accentColor: 'teal',
     title: 'Home Inventory',
-    shortDescription: 'Room-by-room household items, serial numbers, purchase bills, and warranty dates.',
+    shortDescription:
+      'Room-by-room household items, Study Room IT & network diagram, UPS load, maintenance, and warranties.',
     route: '/personal/home-inventory',
     icon: Home,
-    keywords: ['home', 'inventory', 'rooms', 'assets', 'serial', 'warranty', 'furniture', 'electronics'],
-    searchableFields: ['name', 'room', 'serialNumber', 'tags'],
+    keywords: [
+      'home',
+      'inventory',
+      'rooms',
+      'assets',
+      'serial',
+      'warranty',
+      'furniture',
+      'electronics',
+      'study',
+      'network',
+      'topology',
+      'ups',
+      'router',
+      'switch',
+      'bedroom',
+      'drawing',
+    ],
+    searchableFields: [
+      'name',
+      'room',
+      'zone',
+      'category',
+      'brand',
+      'model',
+      'serialNumber',
+      'ip',
+      'mac',
+      'hostname',
+      'deviceType',
+      'tags',
+      'notes',
+    ],
     offlineCapable: true,
-    planned: true,
-    relatedLiveRoute: '/personal/home-maintenance',
-    relatedLiveTitle: 'Home Maintenance Log',
     quickAdd: {
       label: 'Add Home Item',
       route: '/personal/home-inventory?action=add',
       featuredOnHome: true,
     },
     getSummary: async () => {
-      const items = asArray(await readState('home-inventory')).filter((i) => !i.archived);
-      return items.length ? plural(items.length, 'item') : 'Up next · 0 items';
+      const [rooms, items, tasks] = await Promise.all([
+        db.homeRooms.toArray(),
+        db.homeItems.toArray(),
+        db.homeMaintenanceTasks.toArray(),
+      ]);
+      const activeRooms = rooms.filter((r) => !r.archived);
+      const activeItems = items.filter((i) => !i.archived && i.status !== 'Sold' && i.status !== 'Discarded');
+      if (activeItems.length === 0) {
+        return activeRooms.length > 0 ? `${plural(activeRooms.length, 'room')} ready` : '7 rooms ready';
+      }
+      const attention = getHomeInventoryAttentionEntries(activeItems, tasks, activeRooms).length;
+      if (attention > 0) {
+        return `${plural(activeItems.length, 'item')} · ${attention} attention`;
+      }
+      return `${plural(activeItems.length, 'item')}`;
     },
-    extractRecords: buildGenericArrayExtractor(
-      'home-inventory',
-      '/personal/home-inventory',
-      ['name'],
-      ['room', 'warrantyUntil'],
-      ['name', 'room', 'serialNumber', 'tags'],
-    ),
+    extractRecords: (data) => {
+      const records: SearchableRecord[] = [];
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        const bundle = data as {
+          rooms?: HomeRoom[];
+          items?: HomeItem[];
+          wishlists?: HomeWishlistItem[];
+        };
+        const rooms = Array.isArray(bundle.rooms) ? bundle.rooms : [];
+        const items = Array.isArray(bundle.items) ? bundle.items : [];
+        const wishlists = Array.isArray(bundle.wishlists) ? bundle.wishlists : [];
+        const roomMap = new Map(rooms.map((r) => [r.id, r]));
+
+        for (const item of items) {
+          if (item.archived) continue;
+          const room = roomMap.get(item.roomId);
+          const zone = room?.zones.find((z) => z.id === item.zoneId);
+          const sub = [
+            room?.name,
+            zone?.name,
+            item.category,
+            item.itDetails?.network?.lanIp,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+
+          // Never index encryptedSecureNote ciphertext or secret material
+          records.push({
+            moduleId: 'home-inventory',
+            recordId: item.id,
+            title: item.name,
+            subtitle: sub || item.category,
+            route: recordUrl('/personal/home-inventory', item.id),
+            updatedAt: item.updatedAt,
+            fields: {
+              name: item.name,
+              room: room?.name ?? '',
+              zone: zone?.name ?? '',
+              category: item.category,
+              brand: item.brand ?? '',
+              model: item.model ?? '',
+              serialNumber: item.serialNumber ?? '',
+              ip: item.itDetails?.network?.lanIp ?? '',
+              mac: item.itDetails?.macAddress ?? '',
+              hostname: item.itDetails?.computer?.hostname ?? '',
+              deviceType: item.itDetails?.deviceType ?? '',
+              tags: (item.tags ?? []).join(' '),
+              notes: item.notes ?? '',
+            },
+          });
+        }
+
+        for (const wish of wishlists) {
+          if (wish.archived) continue;
+          const room = roomMap.get(wish.roomId);
+          records.push({
+            moduleId: 'home-inventory',
+            recordId: `wish-${wish.id}`,
+            title: `Needed: ${wish.name}`,
+            subtitle: [room?.name, wish.category].filter(Boolean).join(' · '),
+            route: '/personal/home-inventory?tab=reports',
+            updatedAt: wish.updatedAt,
+            fields: {
+              name: wish.name,
+              room: room?.name ?? '',
+              category: wish.category,
+              tags: (wish.tags ?? []).join(' '),
+              notes: wish.notes ?? '',
+            },
+          });
+        }
+        return records;
+      }
+
+      // Fallback for legacy array shape if ever stored in moduleStates
+      return buildGenericArrayExtractor(
+        'home-inventory',
+        '/personal/home-inventory',
+        ['name'],
+        ['room', 'warrantyUntil'],
+        ['name', 'room', 'serialNumber', 'tags'],
+      )(data);
+    },
     getAttentionItems: (data) => {
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        const bundle = data as {
+          rooms?: HomeRoom[];
+          items?: HomeItem[];
+          tasks?: HomeMaintenanceTask[];
+        };
+        const entries = getHomeInventoryAttentionEntries(
+          Array.isArray(bundle.items) ? bundle.items : [],
+          Array.isArray(bundle.tasks) ? bundle.tasks : [],
+          Array.isArray(bundle.rooms) ? bundle.rooms : [],
+        );
+        return entries.map((e) => ({
+          id: e.id,
+          moduleId: 'home-inventory',
+          moduleTitle: 'Home Inventory',
+          title: e.title,
+          detail: e.detail,
+          severity: e.severity,
+          route: e.route,
+        }));
+      }
+
       const items = asArray(data).filter((i) => !i.archived);
       const alerts: AttentionItem[] = [];
       for (const item of items) {
@@ -2374,11 +2512,24 @@ export const PLANNED_MODULES: ModuleRegistryEntry[] = [
       return alerts;
     },
     help: {
-      summary: 'Catalog household electronics, furniture, and valuables by room with warranty tracking.',
-      tips: ['Until launched, track appliances and AMC warranties in Home Maintenance Log.'],
+      summary:
+        'Room-by-room household asset and Study Room IT/network inventory with zones, Dagre topology diagram, UPS load calculation, maintenance reminders, warranties, and printable insurance sheets.',
+      tips: [
+        'Use the Study Room tab to inspect your LAN IP table, auto-generated SVG network diagram, and UPS wattage load.',
+        'Switch on Checklist Audit inside any room to verify items one by one as Found or Missing.',
+        'Store router/switch admin hints using AES-256-GCM encrypted secure notes or link directly to a Notes Vault entry.',
+      ],
     },
   },
 ];
+
+// ---------------------------------------------------------------------------
+// 2. UPCOMING / NEW MODULES SLOT (Clear extension point for upcoming builds)
+//    All 6 planned modules (Notes Vault, Shopping, Kitchen, Wardrobe,
+//    Personal Things, Home Inventory) are now live in EXISTING_MODULES.
+// ---------------------------------------------------------------------------
+
+export const PLANNED_MODULES: ModuleRegistryEntry[] = [];
 
 // ---------------------------------------------------------------------------
 // 3. UNIFIED REGISTRY & HELPERS
@@ -2450,6 +2601,9 @@ export async function getNeedsAttentionItems(): Promise<AttentionItem[]> {
     kitchenLpgEntries,
     personalThings,
     personalThingLends,
+    homeRooms,
+    homeItems,
+    homeMaintenanceTasks,
   ] = await Promise.all([
     db.moduleStates.toArray(),
     db.vaultItems.toArray(),
@@ -2460,6 +2614,9 @@ export async function getNeedsAttentionItems(): Promise<AttentionItem[]> {
     db.kitchenLpgEntries.toArray(),
     db.personalThings.toArray(),
     db.personalThingLends.toArray(),
+    db.homeRooms.toArray(),
+    db.homeItems.toArray(),
+    db.homeMaintenanceTasks.toArray(),
   ]);
   const stateMap = new Map(states.map((s) => [s.moduleId, s.data]));
   const items: AttentionItem[] = [];
@@ -2485,7 +2642,11 @@ export async function getNeedsAttentionItems(): Promise<AttentionItem[]> {
                 ? personalThings.length > 0 || personalThingLends.length > 0
                   ? { things: personalThings, lends: personalThingLends }
                   : stateMap.get('personal-things')
-                : stateMap.get(mod.id);
+                : mod.id === 'home-inventory'
+                  ? homeItems.length > 0 || homeMaintenanceTasks.length > 0
+                    ? { rooms: homeRooms, items: homeItems, tasks: homeMaintenanceTasks }
+                    : stateMap.get('home-inventory')
+                  : stateMap.get(mod.id);
     if (rawData === undefined) continue;
     try {
       items.push(...mod.getAttentionItems(rawData));
@@ -2525,6 +2686,8 @@ export async function getRecentRecords(limit = 6): Promise<RecentRecordEntry[]> 
       wardrobeItems,
       kitchenItems,
       personalThings,
+      homeItems,
+      homeRooms,
     ] = await Promise.all([
       db.moduleStates.orderBy('updatedAt').reverse().toArray(),
       db.vaultItems.orderBy('updatedAt').reverse().toArray(),
@@ -2533,7 +2696,27 @@ export async function getRecentRecords(limit = 6): Promise<RecentRecordEntry[]> 
       db.wardrobeItems.orderBy('updatedAt').reverse().toArray(),
       db.kitchenItems.orderBy('updatedAt').reverse().toArray(),
       db.personalThings.orderBy('updatedAt').reverse().toArray(),
+      db.homeItems.orderBy('updatedAt').reverse().toArray(),
+      db.homeRooms.toArray(),
     ]);
+
+    const homeRoomMap = new Map(homeRooms.map((r) => [r.id, r.name]));
+    for (const hi of homeItems) {
+      if (results.length >= limit) break;
+      if (hi.archived) continue;
+      const key = `home-inventory:${hi.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        moduleId: 'home-inventory',
+        recordId: hi.id,
+        title: hi.name,
+        subtitle: [homeRoomMap.get(hi.roomId), hi.category].filter(Boolean).join(' · '),
+        route: recordUrl('/personal/home-inventory', hi.id),
+        touchedAt: hi.updatedAt || hi.createdAt,
+      });
+    }
 
     for (const pt of personalThings) {
       if (results.length >= limit) break;

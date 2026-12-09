@@ -28,7 +28,7 @@ const urlRequestSchema = z.object({
 
 const notifyRequestSchema = z.object({
   channel: z.enum(['telegram']),
-  chatId: z.string().min(1).max(64),
+  chatId: z.string().regex(/^(?:-?\d{1,32}|@[a-zA-Z0-9_]{5,32})$/, 'Invalid Telegram chat ID format.'),
   message: z.string().min(1).max(1000),
 });
 
@@ -199,7 +199,10 @@ async function fetchRdapInfo(hostname: string): Promise<RdapInfo> {
   }
 }
 
-function inspectTlsCert(hostname: string): Promise<{
+function inspectTlsCert(
+  hostname: string,
+  resolvedIp?: string,
+): Promise<{
   subject: string;
   issuer: string;
   validFrom: string;
@@ -208,7 +211,7 @@ function inspectTlsCert(hostname: string): Promise<{
   return new Promise((resolve) => {
     const socket = tls.connect(
       {
-        host: hostname,
+        host: resolvedIp || hostname,
         port: 443,
         servername: hostname,
         rejectUnauthorized: false,
@@ -256,9 +259,9 @@ export async function handleCheckCertRequest(body: unknown) {
   }
 
   try {
-    const { hostname } = await assertPublicHostname(parsed.data.hostname);
+    const { hostname, addresses } = await assertPublicHostname(parsed.data.hostname);
     const [cert, dnsRecords, rdap] = await Promise.all([
-      inspectTlsCert(hostname),
+      inspectTlsCert(hostname, addresses[0]),
       resolveDnsRecords(hostname),
       fetchRdapInfo(hostname),
     ]);

@@ -11,13 +11,13 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
           name: 'personal.jyotirmoyb.com',
           short_name: 'JB Hub',
-          description: 'Personal and Professional Network & Security Architect Hub — offline-first finance, home, security, cloud, and business modules.',
+          description: 'Personal and Professional Network & Security Architect Hub — 33 offline-first daily, home, finance, security, cloud, and business modules.',
           theme_color: '#0f172a',
           background_color: '#090d16',
           display: 'standalone',
@@ -46,7 +46,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [

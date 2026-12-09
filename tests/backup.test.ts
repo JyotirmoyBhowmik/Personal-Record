@@ -34,6 +34,12 @@ async function resetDb() {
   await db.personalThingChecklists.clear();
   await db.personalThingWishlist.clear();
   await db.personalThingAttachments.clear();
+  await db.homeRooms.clear();
+  await db.homeItems.clear();
+  await db.homeMaintenanceTasks.clear();
+  await db.homeMoveLogs.clear();
+  await db.homeWishlists.clear();
+  await db.homeAttachments.clear();
 }
 
 describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
@@ -506,5 +512,114 @@ describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
     expect((await db.personalThingLends.get('pt-lend-1'))?.person).toBe('Kabir');
     expect((await db.personalThingChecklists.get('pt-chk-1'))?.name).toBe('Office bag');
     expect((await db.personalThingWishlist.get('pt-wish-1'))?.name).toBe('Peak Design Tech Pouch');
+  });
+
+  it('includes Home Inventory rooms, items, maintenance tasks, move logs, and wishlists preserving encrypted secure notes', async () => {
+    const now = '2026-12-09T10:00:00.000Z';
+    await db.homeRooms.put({
+      id: 'hi-room-1',
+      name: 'Study Room',
+      type: 'study',
+      order: 1,
+      zones: [{ id: 'z1', name: 'Wall Rack' }],
+      tags: [],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.homeItems.put({
+      id: 'hi-item-1',
+      roomId: 'hi-room-1',
+      zoneId: 'z1',
+      name: 'MikroTik RB5009',
+      category: 'Network and IT',
+      brand: 'MikroTik',
+      quantity: 1,
+      purchasePrice: 22500,
+      condition: 'New',
+      status: 'In use',
+      photoIds: [],
+      itDetails: {
+        deviceType: 'Router',
+        estimatedWatts: 20,
+        network: {
+          lanIp: '192.168.88.1',
+          encryptedSecureNote: {
+            v: 1,
+            alg: 'AES-256-GCM',
+            kdf: 'PBKDF2-SHA256',
+            iter: 310000,
+            salt: 'c2FsdA==',
+            iv: 'aXY=',
+            ciphertext: 'bWlrcm90aWstc2VjcmV0',
+          },
+          portMap: [],
+        },
+      },
+      tags: ['router'],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.homeMaintenanceTasks.put({
+      id: 'hi-task-1',
+      itemId: 'hi-item-1',
+      title: 'Firmware check',
+      intervalDays: 90,
+      nextDue: '2027-03-01',
+      history: [],
+      tags: [],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.homeMoveLogs.put({
+      id: 'hi-move-1',
+      itemId: 'hi-item-1',
+      itemName: 'MikroTik RB5009',
+      fromRoomId: 'room-drawing',
+      fromRoomName: 'Drawing Room',
+      toRoomId: 'hi-room-1',
+      toRoomName: 'Study Room',
+      movedAt: now,
+    });
+    await db.homeWishlists.put({
+      id: 'hi-wish-1',
+      roomId: 'hi-room-1',
+      name: '1U Brush Cable Panel',
+      category: 'Network and IT',
+      estimatedPrice: 1400,
+      tags: [],
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const raw = await exportVersionedBackup();
+    const parsed = JSON.parse(raw);
+    expect(parsed.payload.homeRooms).toHaveLength(1);
+    expect(parsed.payload.homeItems).toHaveLength(1);
+    expect(parsed.payload.homeItems[0].itDetails.network.encryptedSecureNote.ciphertext).toBe(
+      'bWlrcm90aWstc2VjcmV0',
+    );
+    expect(parsed.payload.homeMaintenanceTasks).toHaveLength(1);
+    expect(parsed.payload.homeMoveLogs).toHaveLength(1);
+    expect(parsed.payload.homeWishlists).toHaveLength(1);
+
+    await resetDb();
+    const preview = await previewBackupImport(raw);
+    expect(preview.homeInventoryRecords).toHaveLength(5);
+    expect(preview.homeInventoryRecords.every((r) => r.status === 'added')).toBe(true);
+
+    const res = await applyBackupImport(preview, 'merge');
+    expect(res.added).toBeGreaterThanOrEqual(5);
+    const restored = await db.homeItems.get('hi-item-1');
+    expect(restored?.itDetails?.network?.lanIp).toBe('192.168.88.1');
+    expect(restored?.itDetails?.network?.encryptedSecureNote?.ciphertext).toBe(
+      'bWlrcm90aWstc2VjcmV0',
+    );
+    expect((await db.homeMaintenanceTasks.get('hi-task-1'))?.title).toBe('Firmware check');
+    expect((await db.homeMoveLogs.get('hi-move-1'))?.toRoomName).toBe('Study Room');
+    expect((await db.homeWishlists.get('hi-wish-1'))?.name).toBe('1U Brush Cable Panel');
   });
 });
