@@ -1,10 +1,13 @@
 /**
- * Web-Crypto HMAC-SHA256 session token signing and verification.
+ * Web-Crypto HS256 JWT session token signing and verification.
  * Runs identically in both Next.js Node.js and Edge runtimes.
+ * Uses the `__Host-session` cookie (HttpOnly, Secure, SameSite=Strict, Path=/).
  */
 
-export const SESSION_COOKIE_NAME = 'pr_session';
-export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
+export const SESSION_COOKIE_NAME = '__Host-session';
+export const LEGACY_SESSION_COOKIE_NAME = 'pr_session';
+export const DEFAULT_SESSION_LIFETIME_HOURS = 12;
+export const SESSION_MAX_AGE_SECONDS = 60 * 60 * DEFAULT_SESSION_LIFETIME_HOURS; // 12 hours default
 
 export type SessionRole = 'user' | 'admin';
 
@@ -19,6 +22,10 @@ export interface SessionPayload {
 const globalForSecret = globalThis as typeof globalThis & {
   __PR_EPHEMERAL_SESSION_SECRET__?: string;
 };
+
+const JWT_HEADER_B64 = bytesToBase64Url(
+  new TextEncoder().encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })),
+);
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -48,19 +55,42 @@ export function getSessionVersion(): string {
   return raw && raw.length > 0 ? raw : '1';
 }
 
+export function getConfiguredSessionMaxAgeSeconds(overrideHours?: number): number {
+  if (typeof overrideHours === 'number' && Number.isFinite(overrideHours) && overrideHours > 0) {
+    return Math.min(Math.max(Math.round(overrideHours * 3600), 300), 60 * 60 * 24 * 30);
+  }
+  const envHours = Number(process.env.SESSION_LIFETIME_HOURS);
+  if (Number.isFinite(envHours) && envHours > 0) {
+    return Math.min(Math.max(Math.round(envHours * 3600), 300), 60 * 60 * 24 * 30);
+  }
+  return SESSION_MAX_AGE_SECONDS;
+}
+
 export function hasConfiguredSessionSecret(): boolean {
   return Boolean(process.env.SESSION_SECRET?.trim());
 }
 
 /**
- * Resolves the HMAC signing secret from `process.env.SESSION_SECRET`, falling
- * back to a cryptographically random per-process secret in unconfigured local
- * previews (never hardcoded, never persisted to disk).
+ * Resolves the HMAC signing secret from `process.env.SESSION_SECRET` (or derives
+ * a deterministic server-only key from `SITE_PASSWORD_HASH` / `ADMIN_PASSWORD_HASH`
+ * + `CONFIG_ENCRYPTION_KEY` when present so stateless Edge and Node isolates on
+ * Vercel share the same signing key), falling back to a cryptographically random
+ * per-process secret in unconfigured local previews.
  */
 export function getSessionSigningSecret(): string {
   const envSecret = process.env.SESSION_SECRET?.trim();
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
+  }
+  const fallbackMaterial = [
+    process.env.CONFIG_ENCRYPTION_KEY?.trim() || '',
+    process.env.SITE_PASSWORD_HASH?.trim() || '',
+    process.env.ADMIN_PASSWORD_HASH?.trim() || '',
+  ]
+    .filter(Boolean)
+    .join('|');
+  if (fallbackMaterial.length >= 16) {
+    return `pr-hmac-key::${fallbackMaterial}`;
   }
   if (!globalForSecret.__PR_EPHEMERAL_SESSION_SECRET__) {
     const random = new Uint8Array(32);
@@ -81,6 +111,9 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
   );
 }
 
+/**
+ * Signs an HS256 JWT (`header.payload.signature`) containing `{ role, sid?, v, iat, exp }`.
+ */
 export async function signSessionToken(
   role: SessionRole,
   options?: {
@@ -92,7 +125,7 @@ export async function signSessionToken(
   },
 ): Promise<string> {
   const now = options?.nowSeconds ?? Math.floor(Date.now() / 1000);
-  const maxAge = options?.maxAgeSeconds ?? SESSION_MAX_AGE_SECONDS;
+  const maxAge = options?.maxAgeSeconds ?? getConfiguredSessionMaxAgeSeconds();
   const payload: SessionPayload = {
     role,
     ...(options?.sid ? { sid: options.sid } : {}),
@@ -102,24 +135,45 @@ export async function signSessionToken(
   };
   const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
   const payloadPart = bytesToBase64Url(payloadBytes);
+  const signingInput = `${JWT_HEADER_B64}.${payloadPart}`;
 
   const key = await importHmacKey(options?.secret ?? getSessionSigningSecret());
-  const sigBuffer = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payloadPart));
+  const sigBuffer = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signingInput));
   const sigPart = bytesToBase64Url(new Uint8Array(sigBuffer));
-  return `${payloadPart}.${sigPart}`;
+  return `${signingInput}.${sigPart}`;
 }
 
+/**
+ * Verifies an HS256 JWT (`header.payload.signature`) or legacy 2-part token,
+ * checking the HMAC-SHA256 signature, `SESSION_VERSION` (`v`), and `exp`.
+ */
 export async function verifySessionToken(
   token: string | undefined | null,
   options?: { secret?: string; expectedVersion?: string; nowSeconds?: number },
 ): Promise<SessionPayload | null> {
   if (!token || typeof token !== 'string') return null;
-  const dotIndex = token.indexOf('.');
-  if (dotIndex <= 0 || dotIndex !== token.lastIndexOf('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3 && parts.length !== 2) return null;
 
-  const payloadPart = token.slice(0, dotIndex);
-  const sigPart = token.slice(dotIndex + 1);
+  const isThreePartJwt = parts.length === 3;
+  const signingInput = isThreePartJwt ? `${parts[0]}.${parts[1]}` : parts[0];
+  const payloadPart = isThreePartJwt ? parts[1] : parts[0];
+  const sigPart = isThreePartJwt ? parts[2] : parts[1];
   if (!payloadPart || !sigPart) return null;
+
+  if (isThreePartJwt) {
+    const headerBytes = base64UrlToBytes(parts[0]);
+    if (!headerBytes) return null;
+    try {
+      const header = JSON.parse(new TextDecoder().decode(headerBytes)) as {
+        alg?: string;
+        typ?: string;
+      };
+      if (header.alg !== 'HS256') return null;
+    } catch {
+      return null;
+    }
+  }
 
   const sigBytes = base64UrlToBytes(sigPart);
   if (!sigBytes || sigBytes.length !== 32) return null;
@@ -130,7 +184,7 @@ export async function verifySessionToken(
       'HMAC',
       key,
       sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength) as ArrayBuffer,
-      new TextEncoder().encode(payloadPart),
+      new TextEncoder().encode(signingInput),
     );
     if (!validSig) return null;
 
@@ -163,7 +217,7 @@ export async function verifySessionToken(
 
 /**
  * Strictly sanitizes post-login redirect paths to prevent open redirects.
- * Only single-leading-slash relative paths outside `/login` are allowed.
+ * Only single-leading-slash relative paths outside `/lock` and `/login` are allowed.
  */
 export function sanitizeRedirectPath(raw: string | null | undefined): string {
   if (!raw || typeof raw !== 'string') return '/';
@@ -171,48 +225,56 @@ export function sanitizeRedirectPath(raw: string | null | undefined): string {
   if (!trimmed.startsWith('/')) return '/';
   if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) return '/';
   if (/[\r\n\u0000-\u001F]/.test(trimmed)) return '/';
-  if (trimmed === '/login' || trimmed.startsWith('/login?') || trimmed.startsWith('/login/')) {
+  if (
+    trimmed === '/login' ||
+    trimmed.startsWith('/login?') ||
+    trimmed.startsWith('/login/') ||
+    trimmed === '/lock' ||
+    trimmed.startsWith('/lock?') ||
+    trimmed.startsWith('/lock/')
+  ) {
     return '/';
   }
   return trimmed;
 }
 
 /**
- * Formats a Set-Cookie header compatible with HTTPS iframe previews (Partitioned
- * SameSite=None; Secure) and local HTTP development (SameSite=Lax).
+ * Formats the `__Host-session` Set-Cookie header:
+ * `HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=<seconds>`
  */
 export function buildSessionSetCookieHeader(
   token: string,
-  options: { secure: boolean; maxAgeSeconds?: number },
+  options?: {
+    secure?: boolean;
+    maxAgeSeconds?: number;
+    sameSite?: 'Strict' | 'Lax' | 'None';
+  },
 ): string {
-  const maxAge = options.maxAgeSeconds ?? SESSION_MAX_AGE_SECONDS;
+  const maxAge = options?.maxAgeSeconds ?? getConfiguredSessionMaxAgeSeconds();
+  const sameSite = options?.sameSite ?? 'Strict';
   const parts = [
     `${SESSION_COOKIE_NAME}=${token}`,
     'Path=/',
     'HttpOnly',
+    'Secure',
+    `SameSite=${sameSite}`,
     `Max-Age=${maxAge}`,
   ];
-  if (options.secure) {
-    parts.push('Secure', 'SameSite=None', 'Partitioned');
-  } else {
-    parts.push('SameSite=Lax');
+  if (sameSite === 'None') {
+    parts.push('Partitioned');
   }
   return parts.join('; ');
 }
 
-export function buildClearSessionCookieHeader(secure: boolean): string {
-  const parts = [
+export function buildClearSessionCookieHeader(_secure = true): string {
+  return [
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',
     'HttpOnly',
+    'Secure',
+    'SameSite=Strict',
     'Max-Age=0',
-  ];
-  if (secure) {
-    parts.push('Secure', 'SameSite=None', 'Partitioned');
-  } else {
-    parts.push('SameSite=Lax');
-  }
-  return parts.join('; ');
+  ].join('; ');
 }
 
 export function isHttpsRequest(headers: Headers, requestUrl?: string): boolean {

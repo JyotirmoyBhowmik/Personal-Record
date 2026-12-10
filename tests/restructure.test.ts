@@ -354,7 +354,7 @@ describe('Shared Engines (src/core/engines.ts) & Global Search', () => {
       const pageReq = new NextRequest('https://personal.jyotirmoyb.com/personal/money/bills');
       const pageRes = await proxy(pageReq);
       expect(pageRes.status).toBe(307);
-      expect(pageRes.headers.get('location')).toContain('/login?next=%2Fpersonal%2Fmoney%2Fbills');
+      expect(pageRes.headers.get('location')).toContain('/lock?next=%2Fpersonal%2Fmoney%2Fbills');
 
       const apiReq = new NextRequest('https://personal.jyotirmoyb.com/api/ai');
       const apiRes = await proxy(apiReq);

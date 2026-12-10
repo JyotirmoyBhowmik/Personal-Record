@@ -217,7 +217,19 @@ export async function clearOfflineCacheOnLogout(): Promise<void> {
       db.homeWishlists.clear(),
     ]);
   } catch {
-    // Ignore errors when clearing cache
+    // Ignore errors when clearing IndexedDB
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.controller?.postMessage({ type: 'LOGOUT_PURGE' });
+    }
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      const keys = await window.caches.keys();
+      await Promise.all(keys.map((k) => window.caches.delete(k)));
+    }
+  } catch {
+    // Ignore errors when clearing Cache Storage
   }
 }
 

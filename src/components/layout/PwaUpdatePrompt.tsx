@@ -32,6 +32,25 @@ export const PwaUpdatePrompt: React.FC = () => {
           setNeedRefresh(true);
         }
 
+        // Verify active session before permitting service worker asset caching
+        void fetch('/api/auth/session', { headers: { 'X-Requested-With': 'fetch' } })
+          .then(async (res) => {
+            const activeWorker =
+              registration.active ?? navigator.serviceWorker.controller;
+            if (!activeWorker) return;
+            if (res.status === 401) {
+              activeWorker.postMessage({ type: 'LOGOUT_PURGE' });
+              return;
+            }
+            const data = (await res.json().catch(() => ({}))) as { authenticated?: boolean };
+            if (data.authenticated) {
+              activeWorker.postMessage({ type: 'SESSION_AUTHENTICATED' });
+            } else {
+              activeWorker.postMessage({ type: 'LOGOUT_PURGE' });
+            }
+          })
+          .catch(() => undefined);
+
         registration.addEventListener('updatefound', () => {
           const installing = registration.installing;
           if (!installing) return;
@@ -47,8 +66,8 @@ export const PwaUpdatePrompt: React.FC = () => {
           });
         });
       })
-      .catch((error) => {
-        console.error('[PWA] Service worker registration failed:', error);
+      .catch(() => {
+        // When unauthenticated, /sw.js returns 401 as intended
       });
 
     return () => {

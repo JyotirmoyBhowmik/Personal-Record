@@ -3,11 +3,11 @@ import { checkRateLimit } from '../../../../api/_lib/security';
 import { getNextClientIp } from '../../../../src/lib/api-guard';
 import {
   claimFirstRunPassword,
+  createDatabaseSessionOnLogin,
   verifySameOriginRequest,
 } from '../../../../src/lib/auth-server';
 import {
   buildSessionSetCookieHeader,
-  isHttpsRequest,
   signSessionToken,
 } from '../../../../src/lib/auth-token';
 
@@ -48,7 +48,8 @@ export async function POST(request: NextRequest) {
   }
 
   const password = typeof body.password === 'string' ? body.password : '';
-  const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+  const confirmPassword =
+    typeof body.confirmPassword === 'string' ? body.confirmPassword : password;
 
   if (password.length < 8 || password.length > 256) {
     return NextResponse.json(
@@ -71,12 +72,20 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const token = await signSessionToken('admin');
-  const secure = isHttpsRequest(request.headers, request.url);
+  const { sid, maxAgeSeconds } = await createDatabaseSessionOnLogin({
+    role: 'admin',
+    rawIp: ip,
+    userAgent: request.headers.get('user-agent'),
+    scope: 'setup',
+  });
+  const token = await signSessionToken('admin', { sid, maxAgeSeconds });
   const res = NextResponse.json(
-    { ok: true, role: 'admin' },
+    { ok: true, role: 'admin', sessionId: sid },
     { status: 201, headers: { 'Cache-Control': 'no-store' } },
   );
-  res.headers.set('Set-Cookie', buildSessionSetCookieHeader(token, { secure }));
+  res.headers.set(
+    'Set-Cookie',
+    buildSessionSetCookieHeader(token, { maxAgeSeconds, sameSite: 'Strict' }),
+  );
   return res;
 }

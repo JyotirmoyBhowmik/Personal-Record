@@ -1,0 +1,344 @@
+import crypto from 'node:crypto';
+import { NextResponse, type NextRequest } from 'next/server';
+import { executeSql } from '../../../../src/db/index';
+import { ensureDatabaseMigrated, unlockBlockedSubnet } from '../../../../src/db/migrate';
+import { getNextClientIp } from '../../../../src/lib/api-guard';
+import {
+  getSecurityGateConfig,
+  hashPassword,
+  verifyDatabaseSession,
+  verifySameOriginRequest,
+  writeDatabaseAuditLog,
+} from '../../../../src/lib/auth-server';
+import type { IngestDeviceTokenRecord } from '../../ingest/[endpoint]/route';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+export async function GET(request: NextRequest) {
+  const ip = getNextClientIp(request);
+  const session = await verifyDatabaseSession(request.headers, ip);
+  if (!session) {
+    return NextResponse.json(
+      { error: 'Authentication required.' },
+      { status: 401, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  await ensureDatabaseMigrated();
+  const [config, allowlistRes, blocksRes, failuresRes, attemptsRes, sessionsRes, devicesRes] =
+    await Promise.all([
+      getSecurityGateConfig(),
+      executeSql<{ subnet: string; label: string | null; created_at: string }>(
+        'select subnet::text as subnet, label, created_at from ip_allowlist order by created_at desc',
+      ),
+      executeSql<{
+        subnet: string;
+        reason: string;
+        blocked_at: string;
+        blocked_until: string | null;
+        strike_count: number;
+        released_at: string | null;
+        released_by: string | null;
+      }>(
+        `select subnet::text as subnet, reason, blocked_at, blocked_until, strike_count, released_at, released_by
+         from ip_blocks
+         order by blocked_at desc
+         limit 50`,
+      ),
+      executeSql<{ subnet: string; fail_count: number; last_fail_at: string }>(
+        'select subnet::text as subnet, fail_count, last_fail_at from ip_failures order by last_fail_at desc limit 50',
+      ),
+      executeSql<{
+        id: number;
+        ip: string;
+        subnet: string;
+        success: boolean;
+        scope: string;
+        created_at: string;
+      }>(
+        'select id, ip::text as ip, subnet::text as subnet, success, scope, created_at from auth_attempts order by created_at desc limit 40',
+      ),
+      executeSql<{
+        id: string;
+        is_admin: boolean;
+        ip: string | null;
+        created_at: string;
+        expires_at: string;
+        revoked_at: string | null;
+      }>(
+        'select id, is_admin, ip::text as ip, created_at, expires_at, revoked_at from sessions order by created_at desc limit 20',
+      ),
+      executeSql<{ value: string | null }>(
+        'select value from app_settings where key = $1 limit 1',
+        ['security.ingest_device_tokens'],
+      ),
+    ]);
+
+  let ingestDevices: Array<Omit<IngestDeviceTokenRecord, 'tokenHash'>> = [];
+  try {
+    const parsed = JSON.parse(devicesRes.rows[0]?.value || '[]') as IngestDeviceTokenRecord[];
+    if (Array.isArray(parsed)) {
+      ingestDevices = parsed.map(({ id, label, endpoint, createdAt }) => ({
+        id,
+        label,
+        endpoint,
+        createdAt,
+      }));
+    }
+  } catch {
+    ingestDevices = [];
+  }
+
+  return NextResponse.json(
+    {
+      ok: true,
+      config,
+      ipAllowlist: allowlistRes.rows,
+      ipBlocks: blocksRes.rows,
+      ipFailures: failuresRes.rows,
+      recentAttempts: attemptsRes.rows,
+      activeSessions: sessionsRes.rows,
+      ingestDevices,
+    },
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
+}
+
+export async function POST(request: NextRequest) {
+  if (!verifySameOriginRequest(request.headers)) {
+    return NextResponse.json(
+      { error: 'Cross-origin request blocked.' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  const ip = getNextClientIp(request);
+  const session = await verifyDatabaseSession(request.headers, ip);
+  if (!session) {
+    return NextResponse.json(
+      { error: 'Authentication required.' },
+      { status: 401, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+  if (Boolean(process.env.ADMIN_PASSWORD_HASH?.trim()) && !session.isAdmin) {
+    return NextResponse.json(
+      { error: 'Admin password required.' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return NextResponse.json(
+      { error: 'Invalid JSON body.' },
+      { status: 400, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  await ensureDatabaseMigrated();
+  const action = String(body.action || '');
+
+  if (action === 'add-allowlist') {
+    const subnet = String(body.subnet || '').trim();
+    const label = String(body.label || 'Trusted network').trim().slice(0, 120);
+    if (!subnet) {
+      return NextResponse.json({ error: 'CIDR subnet is required.' }, { status: 400 });
+    }
+    await executeSql(
+      `insert into ip_allowlist (subnet, label)
+       values ($1::cidr, $2)
+       on conflict (subnet) do update set label = excluded.label`,
+      [subnet, label],
+    );
+    await writeDatabaseAuditLog({
+      actor: session.role,
+      action: 'security.allowlist_add',
+      target: subnet,
+      meta: { label },
+      ip,
+    });
+    return NextResponse.json({ ok: true, subnet });
+  }
+
+  if (action === 'remove-allowlist') {
+    const subnet = String(body.subnet || '').trim();
+    await executeSql('delete from ip_allowlist where subnet = $1::cidr', [subnet]);
+    await writeDatabaseAuditLog({
+      actor: session.role,
+      action: 'security.allowlist_remove',
+      target: subnet,
+      ip,
+    });
+    return NextResponse.json({ ok: true, subnet });
+  }
+
+  if (action === 'unlock-subnet') {
+    const subnet = String(body.subnet || '').trim();
+    const result = await unlockBlockedSubnet(subnet, 'admin-security-ui');
+    await writeDatabaseAuditLog({
+      actor: session.role,
+      action: 'security.subnet_unlock',
+      target: subnet,
+      meta: { released: result.released },
+      ip,
+    });
+    return NextResponse.json({ ok: true, ...result });
+  }
+
+  if (action === 'update-config') {
+    const updates: Array<[string, string]> = [];
+    if (body.maxLoginAttempts !== undefined) {
+      updates.push([
+        'security.max_login_attempts',
+        String(Math.min(Math.max(Number(body.maxLoginAttempts) || 3, 1), 20)),
+      ]);
+    }
+    if (body.failureWindowMinutes !== undefined) {
+      updates.push([
+        'security.failure_window_minutes',
+        String(Math.min(Math.max(Number(body.failureWindowMinutes) || 60, 1), 1440)),
+      ]);
+    }
+    if (body.lockoutHours !== undefined) {
+      updates.push([
+        'security.lockout_hours',
+        String(Math.min(Math.max(Number(body.lockoutHours) || 24, 1), 168)),
+      ]);
+    }
+    if (body.sessionLifetimeHours !== undefined) {
+      updates.push([
+        'security.session_lifetime_hours',
+        String(Math.min(Math.max(Number(body.sessionLifetimeHours) || 12, 1), 720)),
+      ]);
+    }
+    if (body.cronExceptionEnabled !== undefined) {
+      updates.push(['security.exception_cron_enabled', String(Boolean(body.cronExceptionEnabled))]);
+    }
+    if (body.ingestExceptionEnabled !== undefined) {
+      updates.push([
+        'security.exception_ingest_enabled',
+        String(Boolean(body.ingestExceptionEnabled)),
+      ]);
+    }
+    if (body.publicBookingExceptionEnabled !== undefined) {
+      updates.push([
+        'security.exception_booking_enabled',
+        String(Boolean(body.publicBookingExceptionEnabled)),
+      ]);
+    }
+
+    for (const [key, value] of updates) {
+      await executeSql(
+        `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+         values ($1, $2, false, $3, now())
+         on conflict (key) do update set
+           value = excluded.value,
+           updated_by = excluded.updated_by,
+           updated_at = now()`,
+        [key, value, session.role],
+      );
+    }
+
+    await writeDatabaseAuditLog({
+      actor: session.role,
+      action: 'security.update_config',
+      target: 'app_settings',
+      meta: Object.fromEntries(updates),
+      ip,
+    });
+
+    return NextResponse.json({ ok: true, config: await getSecurityGateConfig() });
+  }
+
+  if (action === 'create-device-token') {
+    const label = String(body.label || 'Homelab Agent').trim().slice(0, 80);
+    const endpointRaw = String(body.endpoint || 'homelab-heartbeat');
+    const endpoint: IngestDeviceTokenRecord['endpoint'] =
+      endpointRaw === 'dr-readiness' || endpointRaw === 'all'
+        ? endpointRaw
+        : 'homelab-heartbeat';
+
+    const rawToken = `pr_dev_${crypto.randomBytes(24).toString('base64url')}`;
+    const tokenHash = await hashPassword(rawToken);
+    const newRecord: IngestDeviceTokenRecord = {
+      id: crypto.randomUUID(),
+      label,
+      endpoint,
+      tokenHash,
+      createdAt: new Date().toISOString(),
+    };
+
+    const existingRes = await executeSql<{ value: string | null }>(
+      'select value from app_settings where key = $1 limit 1',
+      ['security.ingest_device_tokens'],
+    );
+    let list: IngestDeviceTokenRecord[] = [];
+    try {
+      const parsed = JSON.parse(existingRes.rows[0]?.value || '[]');
+      if (Array.isArray(parsed)) list = parsed as IngestDeviceTokenRecord[];
+    } catch {
+      list = [];
+    }
+    list.push(newRecord);
+
+    await executeSql(
+      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+       values ('security.ingest_device_tokens', $1, true, $2, now())
+       on conflict (key) do update set
+         value = excluded.value,
+         updated_by = excluded.updated_by,
+         updated_at = now()`,
+      [JSON.stringify(list), session.role],
+    );
+
+    await writeDatabaseAuditLog({
+      actor: session.role,
+      action: 'security.device_token_create',
+      target: newRecord.id,
+      meta: { label, endpoint },
+      ip,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      device: {
+        id: newRecord.id,
+        label: newRecord.label,
+        endpoint: newRecord.endpoint,
+        createdAt: newRecord.createdAt,
+      },
+      plaintextToken: rawToken,
+    });
+  }
+
+  if (action === 'revoke-device-token') {
+    const deviceId = String(body.deviceId || '').trim();
+    const existingRes = await executeSql<{ value: string | null }>(
+      'select value from app_settings where key = $1 limit 1',
+      ['security.ingest_device_tokens'],
+    );
+    let list: IngestDeviceTokenRecord[] = [];
+    try {
+      const parsed = JSON.parse(existingRes.rows[0]?.value || '[]');
+      if (Array.isArray(parsed)) list = parsed as IngestDeviceTokenRecord[];
+    } catch {
+      list = [];
+    }
+    const filtered = list.filter((d) => d.id !== deviceId);
+    await executeSql(
+      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+       values ('security.ingest_device_tokens', $1, true, $2, now())
+       on conflict (key) do update set
+         value = excluded.value,
+         updated_by = excluded.updated_by,
+         updated_at = now()`,
+      [JSON.stringify(filtered), session.role],
+    );
+    return NextResponse.json({ ok: true, deviceId });
+  }
+
+  return NextResponse.json({ error: 'Unsupported security action.' }, { status: 400 });
+}

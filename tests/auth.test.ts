@@ -156,12 +156,14 @@ describe('Server-Side Password Gate & Session Security', () => {
     expect(verifySameOriginRequest(withFetchHeader)).toBe(true);
 
     const httpsCookie = buildSessionSetCookieHeader('tok.sig', { secure: true });
+    expect(httpsCookie).toContain('__Host-session=tok.sig');
     expect(httpsCookie).toContain('HttpOnly');
     expect(httpsCookie).toContain('Secure');
-    expect(httpsCookie).toContain('SameSite=None');
-    expect(httpsCookie).toContain('Partitioned');
+    expect(httpsCookie).toContain('SameSite=Strict');
+    expect(httpsCookie).toContain('Path=/');
 
     const cleared = buildClearSessionCookieHeader(true);
+    expect(cleared).toContain('__Host-session=');
     expect(cleared).toContain('Max-Age=0');
   });
 

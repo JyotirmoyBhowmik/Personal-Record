@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 /**
  * Local password hash generator for SITE_PASSWORD_HASH and ADMIN_PASSWORD_HASH.
+ * Asks for the password in the terminal without echo, prints ONLY the scrypt hash
+ * to stdout (format: scrypt$N$r$p$saltB64$hashB64), and never writes plaintext anywhere.
+ *
  * Usage:
  *   npm run hash-password
- *   # or pipe from stdin:
+ *   # or via stdin:
  *   printf '%s' 'my-strong-password' | npm run hash-password
  */
 import crypto from 'node:crypto';
@@ -14,7 +17,7 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
 
-function hashPasswordSync(password) {
+export function hashPasswordSync(password) {
   if (typeof password !== 'string' || password.length < 8 || password.length > 256) {
     throw new Error('Password must be between 8 and 256 characters.');
   }
@@ -27,18 +30,18 @@ function hashPasswordSync(password) {
   return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString('base64')}$${derived.toString('base64')}`;
 }
 
-function promptHidden(promptText) {
+function promptHiddenStderr(promptText) {
   return new Promise((resolve) => {
     const rl = readline.createInterface({
       input: process.stdin,
-      output: process.stdout,
+      output: process.stderr,
       terminal: true,
     });
     const origWrite = rl._writeToOutput;
     rl._writeToOutput = function writeMasked(str) {
       if (rl.stdoutMuted) {
         if (str.includes('\n') || str.includes('\r')) {
-          rl.output.write('\n');
+          process.stderr.write('\n');
         }
       } else {
         origWrite.call(this, str);
@@ -64,18 +67,17 @@ async function main() {
     return;
   }
 
-  const first = await promptHidden('Enter password (min 8 chars, hidden): ');
-  const second = await promptHidden('Confirm password (hidden): ');
+  const first = await promptHiddenStderr('Enter password (min 8 chars, hidden): ');
+  const second = await promptHiddenStderr('Confirm password (hidden): ');
   if (first !== second) {
-    console.error('Passwords do not match.');
+    process.stderr.write('Error: Passwords do not match.\n');
     process.exit(1);
   }
   const hash = hashPasswordSync(first);
-  console.log('\nGenerated scrypt hash (paste into Vercel Environment Variables as SITE_PASSWORD_HASH or ADMIN_PASSWORD_HASH):');
-  console.log(hash);
+  process.stdout.write(`${hash}\n`);
 }
 
 main().catch((err) => {
-  console.error(err instanceof Error ? err.message : 'Failed to hash password.');
+  process.stderr.write(`${err instanceof Error ? err.message : 'Failed to hash password.'}\n`);
   process.exit(1);
 });

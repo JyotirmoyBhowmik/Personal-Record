@@ -98,9 +98,41 @@ export const AdminModulesPage: React.FC = () => {
   const [alertSubject, setAlertSubject] = useState('Personal-Record Alert Verification');
   const [sendingAlert, setSendingAlert] = useState(false);
 
-  // Security first-run password claim state
+  // Security first-run password claim & subnet security state
   const [claimPass, setClaimPass] = useState('');
   const [claiming, setClaiming] = useState(false);
+  const [secData, setSecData] = useState<{
+    config: {
+      maxLoginAttempts: number;
+      failureWindowMinutes: number;
+      lockoutHours: number;
+      sessionLifetimeHours: number;
+      cronExceptionEnabled: boolean;
+      ingestExceptionEnabled: boolean;
+      publicBookingExceptionEnabled: boolean;
+    };
+    ipAllowlist: Array<{ subnet: string; label: string | null; created_at: string }>;
+    ipBlocks: Array<{
+      subnet: string;
+      reason: string;
+      blocked_at: string;
+      blocked_until: string | null;
+      strike_count: number;
+      released_at: string | null;
+      released_by: string | null;
+    }>;
+    ingestDevices: Array<{
+      id: string;
+      label: string;
+      endpoint: string;
+      createdAt: string;
+    }>;
+  } | null>(null);
+  const [newAllowSubnet, setNewAllowSubnet] = useState('');
+  const [newAllowLabel, setNewAllowLabel] = useState('');
+  const [newDeviceLabel, setNewDeviceLabel] = useState('');
+  const [newDeviceEndpoint, setNewDeviceEndpoint] = useState<'homelab-heartbeat' | 'dr-readiness' | 'all'>('homelab-heartbeat');
+  const [createdDeviceToken, setCreatedDeviceToken] = useState<string | null>(null);
 
   const refreshAdminData = async () => {
     const [disabled, diag, audit] = await Promise.all([
@@ -113,9 +145,10 @@ export const AdminModulesPage: React.FC = () => {
     setAuditEntries(audit);
 
     try {
-      const [recRes, sessRes] = await Promise.all([
+      const [recRes, sessRes, secRes] = await Promise.all([
         fetch('/api/records', { headers: { 'X-Requested-With': 'fetch' } }),
         fetch('/api/auth/session', { headers: { 'X-Requested-With': 'fetch' } }),
+        fetch('/api/admin/security', { headers: { 'X-Requested-With': 'fetch' } }),
       ]);
       if (recRes.ok) {
         const recData = (await recRes.json()) as typeof dbStatus;
@@ -124,6 +157,10 @@ export const AdminModulesPage: React.FC = () => {
       if (sessRes.ok) {
         const sessData = (await sessRes.json()) as typeof authStatus;
         setAuthStatus(sessData);
+      }
+      if (secRes.ok) {
+        const sData = (await secRes.json()) as NonNullable<typeof secData>;
+        setSecData(sData);
       }
     } catch {
       // Offline mode
@@ -590,10 +627,10 @@ export const AdminModulesPage: React.FC = () => {
                 <KeyRound className="h-5 w-5 text-primary" />
                 <div>
                   <h2 className="text-base font-bold text-foreground">
-                    Server-Side Password Gate (<code>proxy.ts</code>)
+                    Site-Wide Password Gate &amp; Subnet Lockout (<code>proxy.ts</code>)
                   </h2>
                   <p className="text-xs text-muted-foreground">
-                    Salted <code>scrypt</code> verification + HMAC-SHA256 <code>HttpOnly</code> session cookie with global <code>SESSION_VERSION</code> revocation.
+                    Salted <code>scrypt</code> + <code>__Host-session</code> HS256 JWT cookie (<code>SameSite=Strict</code>) + <code>/24</code> IPv4 &amp; <code>/64</code> IPv6 lockout.
                   </p>
                 </div>
               </div>
@@ -606,9 +643,15 @@ export const AdminModulesPage: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">First-Run Claim Available:</span>
+                  <span className="text-muted-foreground">Lockout Policy:</span>
                   <span className="font-mono font-semibold text-foreground">
-                    {authStatus?.needsFirstRunSetup ? 'Yes' : 'Locked'}
+                    {secData?.config.maxLoginAttempts ?? 3} fails / {secData?.config.failureWindowMinutes ?? 60}m → {secData?.config.lockoutHours ?? 24}h lock (max 7d)
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Session Lifetime:</span>
+                  <span className="font-mono font-semibold text-foreground">
+                    {secData?.config.sessionLifetimeHours ?? 12} hours
                   </span>
                 </div>
               </div>
@@ -633,32 +676,264 @@ export const AdminModulesPage: React.FC = () => {
               )}
 
               <div className="pt-2 flex items-center gap-3 text-xs">
-                <Link to="/login" className="text-primary font-semibold hover:underline">
-                  Open /login Gate Screen →
+                <Link to="/lock" className="text-primary font-semibold hover:underline">
+                  Open /lock Screen →
                 </Link>
               </div>
             </Card>
 
-            <Card className="p-5 space-y-3">
-              <h2 className="text-base font-bold text-foreground">
-                Client-Side Encryption &amp; Sensitive Modules
-              </h2>
-              <p className="text-xs text-muted-foreground">
-                Modules marked <code>sensitive: true</code> in <code>src/core/registry.ts</code> require your local PIN when session lock is enabled:
-              </p>
-              <ul className="divide-y divide-border text-xs">
-                {REGISTRY.filter((m) => m.sensitive).map((m) => (
-                  <li key={m.id} className="py-2.5 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Lock className="h-3.5 w-3.5 text-violet-500" />
-                      <Link to={m.route} className="font-semibold text-foreground hover:text-primary">
-                        {m.title}
-                      </Link>
+            <Card className="p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Explicit Gate Exceptions (Requirement 8)
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Toggleable exceptions stored in <code>app_settings</code>. Default OFF except <code>/api/cron/*</code>.
+                </p>
+              </div>
+
+              <div className="divide-y divide-border text-xs">
+                {[
+                  {
+                    key: 'cronExceptionEnabled' as const,
+                    label: '/api/cron/* (CRON_SECRET Bearer Header)',
+                    desc: 'Scheduled session & block cleanup',
+                    enabled: secData?.config.cronExceptionEnabled ?? true,
+                  },
+                  {
+                    key: 'ingestExceptionEnabled' as const,
+                    label: '/api/ingest/* (Hashed Per-Device Tokens)',
+                    desc: 'DR readiness webhook & homelab heartbeat',
+                    enabled: secData?.config.ingestExceptionEnabled ?? false,
+                  },
+                  {
+                    key: 'publicBookingExceptionEnabled' as const,
+                    label: '/book/<slug> (Rate Limited + Turnstile/hCaptcha)',
+                    desc: 'Public appointment booking slot page',
+                    enabled: secData?.config.publicBookingExceptionEnabled ?? false,
+                  },
+                ].map((item) => (
+                  <div key={item.key} className="py-2.5 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="font-mono font-semibold text-foreground">{item.label}</div>
+                      <div className="text-muted-foreground">{item.desc}</div>
                     </div>
-                    <span className="font-mono text-muted-foreground">{m.route}</span>
-                  </li>
+                    <Button
+                      size="sm"
+                      variant={item.enabled ? 'default' : 'outline'}
+                      onClick={async () => {
+                        await fetch('/api/admin/security', {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            'X-Requested-With': 'fetch',
+                          },
+                          body: JSON.stringify({
+                            action: 'update-config',
+                            [item.key]: !item.enabled,
+                          }),
+                        });
+                        toast.success(`Updated ${item.label}`);
+                        await refreshAdminData();
+                      }}
+                    >
+                      {item.enabled ? 'Enabled' : 'Disabled'}
+                    </Button>
+                  </div>
                 ))}
-              </ul>
+              </div>
+            </Card>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card className="p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Trusted Subnet Allowlist (<code>ip_allowlist</code>)
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Allowlisted ranges are never locked out by failed login attempts (mitigating CGNAT /24 collisions), though they still require the password.
+                </p>
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newAllowSubnet.trim()) return;
+                  const res = await fetch('/api/admin/security', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                    body: JSON.stringify({
+                      action: 'add-allowlist',
+                      subnet: newAllowSubnet.trim(),
+                      label: newAllowLabel.trim() || 'Trusted range',
+                    }),
+                  });
+                  if (res.ok) {
+                    setNewAllowSubnet('');
+                    setNewAllowLabel('');
+                    toast.success('Added subnet to ip_allowlist');
+                    await refreshAdminData();
+                  } else {
+                    toast.error('Invalid CIDR subnet (use e.g. 203.0.113.0/24)');
+                  }
+                }}
+                className="flex flex-col sm:flex-row gap-2"
+              >
+                <Input
+                  value={newAllowSubnet}
+                  onChange={(e) => setNewAllowSubnet(e.target.value)}
+                  placeholder="CIDR (e.g. 203.0.113.0/24)"
+                />
+                <Input
+                  value={newAllowLabel}
+                  onChange={(e) => setNewAllowLabel(e.target.value)}
+                  placeholder="Label (e.g. Home Fiber)"
+                />
+                <Button type="submit" size="sm">
+                  Add Range
+                </Button>
+              </form>
+
+              <div className="divide-y divide-border text-xs">
+                {(secData?.ipAllowlist ?? []).map((row) => (
+                  <div key={row.subnet} className="py-2 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-semibold text-foreground">{row.subnet}</span>
+                      {row.label && (
+                        <span className="ml-2 text-muted-foreground">({row.label})</span>
+                      )}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        await fetch('/api/admin/security', {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            'X-Requested-With': 'fetch',
+                          },
+                          body: JSON.stringify({
+                            action: 'remove-allowlist',
+                            subnet: row.subnet,
+                          }),
+                        });
+                        toast.success(`Removed ${row.subnet}`);
+                        await refreshAdminData();
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
+            <Card className="p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Locked Subnets (<code>ip_blocks</code>) &amp; Machine Tokens
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Release active <code>/24</code> or <code>/64</code> locks or issue hashed per-device tokens for <code>/api/ingest/*</code>.
+                </p>
+              </div>
+
+              {(secData?.ipBlocks ?? []).length === 0 ? (
+                <p className="text-xs text-muted-foreground">No blocked subnets in ip_blocks.</p>
+              ) : (
+                <div className="divide-y divide-border text-xs">
+                  {(secData?.ipBlocks ?? []).map((b) => (
+                    <div key={b.subnet} className="py-2 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-mono font-semibold text-foreground">{b.subnet}</span>
+                        <span className="ml-2 text-muted-foreground">
+                          strikes: {b.strike_count} · {b.released_at ? 'released' : 'LOCKED'}
+                        </span>
+                      </div>
+                      {!b.released_at && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={async () => {
+                            await fetch('/api/admin/security', {
+                              method: 'POST',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                'X-Requested-With': 'fetch',
+                              },
+                              body: JSON.stringify({
+                                action: 'unlock-subnet',
+                                subnet: b.subnet,
+                              }),
+                            });
+                            toast.success(`Unlocked ${b.subnet}`);
+                            await refreshAdminData();
+                          }}
+                        >
+                          Unlock
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="border-t border-border pt-3 space-y-2">
+                <div className="text-xs font-semibold text-foreground">
+                  Issue Hashed Ingest Device Token
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const res = await fetch('/api/admin/security', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                      body: JSON.stringify({
+                        action: 'create-device-token',
+                        label: newDeviceLabel.trim() || 'Homelab Node',
+                        endpoint: newDeviceEndpoint,
+                      }),
+                    });
+                    const data = (await res.json()) as { plaintextToken?: string };
+                    if (res.ok && data.plaintextToken) {
+                      setCreatedDeviceToken(data.plaintextToken);
+                      setNewDeviceLabel('');
+                      toast.success('Device token generated (copy now; stored as scrypt hash)');
+                      await refreshAdminData();
+                    }
+                  }}
+                  className="flex flex-col sm:flex-row gap-2"
+                >
+                  <Input
+                    value={newDeviceLabel}
+                    onChange={(e) => setNewDeviceLabel(e.target.value)}
+                    placeholder="Device label (e.g. pve-node-01)"
+                  />
+                  <select
+                    value={newDeviceEndpoint}
+                    onChange={(e) =>
+                      setNewDeviceEndpoint(
+                        e.target.value as 'homelab-heartbeat' | 'dr-readiness' | 'all',
+                      )
+                    }
+                    className="h-9 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  >
+                    <option value="homelab-heartbeat">homelab-heartbeat</option>
+                    <option value="dr-readiness">dr-readiness</option>
+                    <option value="all">all ingest endpoints</option>
+                  </select>
+                  <Button type="submit" size="sm">
+                    Create Token
+                  </Button>
+                </form>
+                {createdDeviceToken && (
+                  <div className="rounded-md bg-emerald-500/10 border border-emerald-500/30 p-2.5 text-xs font-mono break-all">
+                    New token (shown once): <strong>{createdDeviceToken}</strong>
+                  </div>
+                )}
+              </div>
             </Card>
           </div>
         </div>

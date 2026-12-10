@@ -1,15 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { checkRateLimit } from '../../api/_lib/security';
-import { isPasswordGateEnforced } from '../../proxy';
-import { verifyRequestSession, verifySameOriginRequest } from './auth-server';
-import type { SessionPayload } from './auth-token';
+import { verifyDatabaseSession, verifySameOriginRequest } from './auth-server';
+import { getSessionVersion, type SessionPayload } from './auth-token';
+import { getTrustedClientIp } from './ip-subnet';
 
 export function getNextClientIp(request: NextRequest): string {
-  const xff = request.headers.get('x-forwarded-for');
-  if (xff && xff.trim()) return xff.split(',')[0].trim();
-  const realIp = request.headers.get('x-real-ip');
-  if (realIp && realIp.trim()) return realIp.trim();
-  return 'unknown';
+  return getTrustedClientIp(request.headers);
 }
 
 export interface GuardResult {
@@ -24,36 +20,26 @@ export interface GuardFailure {
 }
 
 /**
- * Defense-in-depth guard for all protected mutating /api/* routes:
- * 1. Verifies signed HttpOnly session cookie when password gate is enforced
+ * Defense-in-depth guard for all protected mutating /api/* routes (Requirement 4):
+ * 1. Re-verifies the session against the Postgres `sessions` table (`revoked_at is null and expires_at > now()`)
  * 2. Verifies same-origin Origin/Host (or X-Requested-With) to prevent CSRF
- * 3. Enforces per-IP sliding-window rate limiting
+ * 3. Enforces per-IP sliding-window rate limiting using the platform-trusted client IP
  */
 export async function requireAuthenticatedApiPost(
   request: NextRequest,
   routeKey: string,
   maxPerMinute: number,
 ): Promise<GuardResult | GuardFailure> {
-  const enforceGate = isPasswordGateEnforced();
-  let session = await verifyRequestSession(request.headers);
+  const ip = getNextClientIp(request);
+  const dbSession = await verifyDatabaseSession(request.headers, ip);
 
-  if (enforceGate && !session) {
+  if (!dbSession) {
     return {
       ok: false,
       response: NextResponse.json(
         { error: 'Authentication required. Please sign in.' },
         { status: 401, headers: { 'Cache-Control': 'no-store' } },
       ),
-    };
-  }
-
-  if (!session) {
-    const now = Math.floor(Date.now() / 1000);
-    session = {
-      role: 'admin',
-      v: '1',
-      iat: now,
-      exp: now + 3600,
     };
   }
 
@@ -67,7 +53,6 @@ export async function requireAuthenticatedApiPost(
     };
   }
 
-  const ip = getNextClientIp(request);
   const rl = checkRateLimit(ip, routeKey, maxPerMinute, 60_000);
   if (!rl.allowed) {
     return {
@@ -85,5 +70,16 @@ export async function requireAuthenticatedApiPost(
     };
   }
 
-  return { ok: true, session, ip };
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    ok: true,
+    session: {
+      role: dbSession.role,
+      sid: dbSession.id,
+      v: getSessionVersion(),
+      iat: now,
+      exp: now + 3600,
+    },
+    ip,
+  };
 }
