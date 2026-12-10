@@ -9,6 +9,8 @@ import {
 } from '../../src/lib/auth-token';
 import { LoginClient } from './LoginClient';
 
+import { isPasswordGateEnforced } from '../../proxy';
+
 export const dynamic = 'force-dynamic';
 
 export default async function LoginPage({
@@ -19,6 +21,10 @@ export default async function LoginPage({
   const params = await searchParams;
   const rawNext = Array.isArray(params.next) ? params.next[0] : params.next;
   const nextPath = sanitizeRedirectPath(rawNext);
+
+  if (!isPasswordGateEnforced()) {
+    redirect(nextPath || '/');
+  }
 
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;

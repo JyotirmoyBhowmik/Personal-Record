@@ -50,7 +50,7 @@ export async function runDatabaseMigrations(options?: {
   );
   const existingMap = new Map(existingRes.rows.map((r) => [r.filename, r.checksum]));
 
-  const entries = await fs.readdir(migrationsDir);
+  const entries = await fs.readdir(/*turbopackIgnore: true*/ migrationsDir);
   const sqlFiles = entries
     .filter((f) => /^\d{4}_.+\.sql$/i.test(f))
     .sort((a, b) => a.localeCompare(b));
@@ -59,8 +59,8 @@ export async function runDatabaseMigrations(options?: {
   const reapplied: string[] = [];
 
   for (const filename of sqlFiles) {
-    const fullPath = path.join(migrationsDir, filename);
-    const sqlContent = await fs.readFile(fullPath, 'utf8');
+    const fullPath = path.join(/*turbopackIgnore: true*/ migrationsDir, filename);
+    const sqlContent = await fs.readFile(/*turbopackIgnore: true*/ fullPath, 'utf8');
     const checksum = computeSha256(sqlContent);
     const alreadyExists = existingMap.has(filename);
 
@@ -88,7 +88,7 @@ export async function runDatabaseMigrations(options?: {
   let seeded = false;
   if (applySeed) {
     try {
-      const seedSql = await fs.readFile(seedFile, 'utf8');
+      const seedSql = await fs.readFile(/*turbopackIgnore: true*/ seedFile, 'utf8');
       if (seedSql.trim()) {
         await executeMultiStatementSql(seedSql);
         seeded = true;

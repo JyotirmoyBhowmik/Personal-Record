@@ -33,9 +33,9 @@ function isPublicPath(pathname: string): boolean {
 export function isPasswordGateEnforced(): boolean {
   if (process.env.ENFORCE_PASSWORD_GATE === 'true') return true;
   if (process.env.ENFORCE_PASSWORD_GATE === 'false') return false;
-  return Boolean(
-    process.env.SITE_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD_HASH?.trim(),
-  );
+  const siteHash = process.env.SITE_PASSWORD_HASH?.trim() || '';
+  const adminHash = process.env.ADMIN_PASSWORD_HASH?.trim() || '';
+  return siteHash.startsWith('scrypt$') || adminHash.startsWith('scrypt$');
 }
 
 /**

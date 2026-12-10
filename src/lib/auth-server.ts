@@ -96,9 +96,20 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   }
 }
 
+function hasExternalDatabaseUrl(): boolean {
+  return Boolean(
+    process.env.DATABASE_URL?.trim() ||
+      process.env.DATABASE_URL_POOLED?.trim() ||
+      process.env.POSTGRES_URL?.trim(),
+  );
+}
+
 async function getClaimedBootstrapHash(): Promise<string | null> {
   if (globalForAuth.__PR_CLAIMED_PASSWORD_HASH__) {
     return globalForAuth.__PR_CLAIMED_PASSWORD_HASH__;
+  }
+  if (!hasExternalDatabaseUrl()) {
+    return globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ ?? null;
   }
   try {
     await ensureDatabaseMigrated();
@@ -126,8 +137,10 @@ export interface GateStatus {
 }
 
 export async function getPasswordGateStatus(): Promise<GateStatus> {
-  const envSite = process.env.SITE_PASSWORD_HASH?.trim() || '';
-  const envAdmin = process.env.ADMIN_PASSWORD_HASH?.trim() || '';
+  const envSite =
+    process.env.SITE_PASSWORD_HASH?.trim() || process.env.SITE_PASSWORD?.trim() || '';
+  const envAdmin =
+    process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim() || '';
   const envConfigured = Boolean(envSite || envAdmin);
   const claimed = envConfigured ? null : await getClaimedBootstrapHash();
   const claimedConfigured = Boolean(claimed);
@@ -161,6 +174,14 @@ export async function claimFirstRunPassword(
     return { ok: false, error: err instanceof Error ? err.message : 'Invalid password.' };
   }
 
+  if (!hasExternalDatabaseUrl()) {
+    if (globalForAuth.__PR_CLAIMED_PASSWORD_HASH__) {
+      return { ok: false, error: 'Password gate was already claimed.' };
+    }
+    globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = hashed;
+    return { ok: true };
+  }
+
   try {
     await ensureDatabaseMigrated();
     const res = await executeSql<{ key: string }>(
@@ -184,8 +205,23 @@ export async function claimFirstRunPassword(
   }
 }
 
+function timingSafeMatchPlaintext(input: string, expected: string): boolean {
+  const a = crypto.createHash('sha256').update(input, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+async function verifyEnvCredential(password: string, configuredValue: string): Promise<boolean> {
+  const trimmed = configuredValue.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith(`${HASH_PREFIX}$`)) {
+    return verifyPassword(password, trimmed);
+  }
+  return timingSafeMatchPlaintext(password, trimmed);
+}
+
 /**
- * Authenticates a login password against env-configured hashes (which always take
+ * Authenticates a login password against env-configured hashes/passwords (which always take
  * precedence) or the one-time claimed bootstrap hash.
  */
 export async function authenticateGatePassword(
@@ -193,13 +229,15 @@ export async function authenticateGatePassword(
 ): Promise<{ ok: true; role: SessionRole } | { ok: false }> {
   if (typeof password !== 'string' || !password) return { ok: false };
 
-  const envAdmin = process.env.ADMIN_PASSWORD_HASH?.trim();
-  const envSite = process.env.SITE_PASSWORD_HASH?.trim();
+  const envAdmin =
+    process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim() || '';
+  const envSite =
+    process.env.SITE_PASSWORD_HASH?.trim() || process.env.SITE_PASSWORD?.trim() || '';
 
-  if (envAdmin && (await verifyPassword(password, envAdmin))) {
+  if (envAdmin && (await verifyEnvCredential(password, envAdmin))) {
     return { ok: true, role: 'admin' };
   }
-  if (envSite && (await verifyPassword(password, envSite))) {
+  if (envSite && (await verifyEnvCredential(password, envSite))) {
     return { ok: true, role: 'user' };
   }
 
@@ -433,9 +471,9 @@ export interface VerifiedDbSession {
 function isGateEnforcedInEnv(): boolean {
   if (process.env.ENFORCE_PASSWORD_GATE === 'true') return true;
   if (process.env.ENFORCE_PASSWORD_GATE === 'false') return false;
-  return Boolean(
-    process.env.SITE_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD_HASH?.trim(),
-  );
+  const siteHash = process.env.SITE_PASSWORD_HASH?.trim() || '';
+  const adminHash = process.env.ADMIN_PASSWORD_HASH?.trim() || '';
+  return siteHash.startsWith('scrypt$') || adminHash.startsWith('scrypt$');
 }
 
 /**
