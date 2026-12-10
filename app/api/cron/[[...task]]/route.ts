@@ -282,6 +282,118 @@ async function handleCronRequest(
     );
   }
 
+  if (taskName === 'homelab-check') {
+    const { assertPublicHostname } = await import('../../../../api/_lib/security');
+    const { applyCheckSampleToMeta } = await import('../../../../src/lib/engines/homelabEngine');
+    const rows = await executeSql<{
+      id: string;
+      node_name: string;
+      public_check_url: string;
+      meta: Record<string, unknown> | null;
+    }>(
+      `select id::text as id, node_name, public_check_url, meta
+       from homelab_nodes
+       where archived_at is null
+         and public_check_url is not null
+         and length(trim(public_check_url)) > 0
+       limit 30`,
+    );
+
+    let checkedCount = 0;
+    let onlineCount = 0;
+    let degradedCount = 0;
+    let blockedSsrfCount = 0;
+
+    for (const row of rows.rows) {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(row.public_check_url.trim());
+        if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+          blockedSsrfCount++;
+          continue;
+        }
+        await assertPublicHostname(parsedUrl.hostname);
+      } catch {
+        blockedSsrfCount++;
+        continue;
+      }
+
+      const started = Date.now();
+      let ok = false;
+      let statusCode: number | undefined;
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const res = await fetch(parsedUrl.toString(), {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: { 'User-Agent': 'Personal-Record-Homelab-Monitor/1.0' },
+          });
+          statusCode = res.status;
+          ok = res.status >= 200 && res.status < 400;
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        ok = false;
+      }
+
+      const latencyMs = Date.now() - started;
+      const nowIso = new Date().toISOString();
+      const nextStatus = ok ? 'online' : 'offline';
+      const nextMeta = applyCheckSampleToMeta(
+        (row.meta || {}) as Parameters<typeof applyCheckSampleToMeta>[0],
+        {
+          timestamp: nowIso,
+          ok,
+          latencyMs,
+          statusCode,
+          source: 'http_check',
+        },
+        ok
+          ? undefined
+          : {
+              kind: 'http_down',
+              summary: `Public check ${parsedUrl.hostname} failed${statusCode ? ` (HTTP ${statusCode})` : ' (timeout/unreachable)'}.`,
+            },
+      );
+
+      await executeSql(
+        `update homelab_nodes
+         set status = $2, meta = $3::jsonb, updated_at = now()
+         where id = $1::uuid`,
+        [row.id, nextStatus, JSON.stringify(nextMeta)],
+      );
+
+      checkedCount++;
+      if (ok) onlineCount++;
+      else degradedCount++;
+    }
+
+    await writeDatabaseAuditLog({
+      actor: 'cron',
+      action: 'cron.homelab_check',
+      target: 'homelab_nodes',
+      meta: { checkedCount, onlineCount, degradedCount, blockedSsrfCount },
+      ip,
+    });
+
+    return NextResponse.json(
+      {
+        ok: true,
+        task: 'homelab-check',
+        checkedCount,
+        onlineCount,
+        degradedCount,
+        blockedSsrfCount,
+        executedAt: new Date().toISOString(),
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
   await writeDatabaseAuditLog({
     actor: 'cron',
     action: `cron.${taskName}`,

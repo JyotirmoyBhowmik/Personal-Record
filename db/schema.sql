@@ -901,6 +901,7 @@ create table if not exists iac_resources (
   iac_spec jsonb not null default '{}',
   live_spec jsonb not null default '{}',
   finops_recommendations jsonb not null default '[]',
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -921,6 +922,9 @@ create table if not exists sre_runbooks (
   parameters jsonb not null default '[]',
   steps jsonb not null default '[]',
   execution_history jsonb not null default '[]',
+  versions jsonb not null default '[]',
+  last_reviewed_at timestamptz not null default now(),
+  meta jsonb not null default '{}',
   status text not null default 'active' check (status in ('active', 'draft', 'deprecated')),
   search_vector tsvector generated always as (
     to_tsvector('english', coalesce(title, '') || ' ' || coalesce(service_name, '') || ' ' || coalesce(summary, '') || ' ' || coalesce(body_markdown, ''))
@@ -949,6 +953,8 @@ create table if not exists dr_services (
   status text not null default 'compliant' check (status in ('compliant', 'at_risk', 'breached', 'untested')),
   drill_notes text,
   dependencies jsonb not null default '[]',
+  ingest_token_hash text,
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -973,6 +979,10 @@ create table if not exists homelab_nodes (
   uptime_hours numeric(12,2) not null default 0,
   status text not null default 'online' check (status in ('online', 'degraded', 'maintenance', 'offline')),
   services jsonb not null default '[]',
+  ingest_token_hash text,
+  last_heartbeat_at timestamptz,
+  public_check_url text,
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -995,6 +1005,7 @@ create table if not exists meeting_records (
   summary_markdown text,
   decisions jsonb not null default '[]',
   status text not null default 'actions_open' check (status in ('draft', 'actions_open', 'completed')),
+  meta jsonb not null default '{}',
   search_vector tsvector generated always as (
     to_tsvector('english', coalesce(title, '') || ' ' || coalesce(summary_markdown, '') || ' ' || coalesce(transcript_text, ''))
   ) stored,
@@ -1016,12 +1027,14 @@ create table if not exists meeting_action_items (
   due_date date,
   priority text not null default 'medium' check (priority in ('low', 'medium', 'high', 'critical')),
   status text not null default 'open' check (status in ('open', 'in_progress', 'blocked', 'done')),
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   archived_at timestamptz
 );
 create index if not exists meeting_action_items_idx on meeting_action_items (meeting_id, status, due_date) where archived_at is null;
+create index if not exists meeting_action_items_due_idx on meeting_action_items (due_date asc, priority) where archived_at is null and status <> 'done';
 drop trigger if exists trg_meeting_action_items_updated_at on meeting_action_items;
 create trigger trg_meeting_action_items_updated_at before update on meeting_action_items for each row execute function set_updated_at();
 
@@ -1034,6 +1047,7 @@ create table if not exists cert_prep_tracks (
   readiness_pct numeric(5,2) not null default 0,
   status text not null default 'studying' check (status in ('studying', 'scheduled', 'passed', 'paused')),
   domains jsonb not null default '[]',
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -1049,16 +1063,22 @@ create table if not exists cert_prep_flashcards (
   domain_name text,
   question text not null,
   answer text not null,
+  choices jsonb not null default '[]',
+  correct_index int not null default 0,
   leitner_box int not null default 1 check (leitner_box between 1 and 5),
+  ease_factor numeric(4,2) not null default 2.50,
+  interval_days int not null default 1,
   next_review_date date not null default current_date,
   review_count int not null default 0,
   status text not null default 'active' check (status in ('active', 'mastered', 'flagged')),
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   archived_at timestamptz
 );
 create index if not exists cert_prep_flashcards_review_idx on cert_prep_flashcards (track_id, status, next_review_date, leitner_box) where archived_at is null;
+create index if not exists cert_prep_flashcards_due_idx on cert_prep_flashcards (next_review_date asc, status) where archived_at is null;
 drop trigger if exists trg_cert_prep_flashcards_updated_at on cert_prep_flashcards;
 create trigger trg_cert_prep_flashcards_updated_at before update on cert_prep_flashcards for each row execute function set_updated_at();
 

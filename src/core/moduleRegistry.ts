@@ -1879,20 +1879,49 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'cloud-ops',
     accentColor: 'cyan',
     title: 'IaC Drift & Cost Guard',
-    shortDescription: 'Compare Terraform/Bicep definitions against live-state exports for drift & waste.',
+    shortDescription: 'In-browser Terraform/Bicep/Azure/AWS drift diff & Admin-priced cloud waste guard.',
     route: '/professional/iac-drift-cost',
     icon: CloudCog,
-    keywords: ['iac', 'terraform', 'bicep', 'drift', 'cloud', 'cost', 'azure', 'aws'],
-    searchableFields: ['resource'],
+    keywords: ['iac', 'terraform', 'tfstate', 'bicep', 'drift', 'cloud', 'cost', 'finops', 'azure', 'aws'],
+    searchableFields: ['resourceAddress', 'provider', 'resourceType', 'environment', 'status'],
     offlineCapable: true,
     quickAdd: { label: 'Compare State', route: '/professional/iac-drift-cost?action=add' },
-    getSummary: async () => 'Diff engine ready',
+    getSummary: async () => {
+      const items = asArray(await readState('iac-drift-cost'));
+      if (!items.length) return 'Diff engine ready';
+      const open = items.filter((i) => str(i.status) === 'drifted');
+      if (open.length === 0) return `${plural(items.length, 'finding')} · All resolved`;
+      return `${plural(open.length, 'open finding')} · ${plural(items.length, 'total')}`;
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'iac-drift-cost',
+      '/professional/iac-drift-cost',
+      ['resourceAddress', 'resource_address'],
+      ['provider', 'environment', 'status'],
+      ['resourceAddress', 'provider', 'resourceType', 'environment', 'status'],
+    ),
+    getAttentionItems: (data) => {
+      const items = asArray(data).filter((i) => str(i.status) === 'drifted');
+      if (items.length === 0) return [];
+      const totalUsd = items.reduce((sum, i) => sum + num(i.monthlyCostUsd ?? i.monthly_cost_usd), 0);
+      return [
+        {
+          id: 'iac-drift-open',
+          moduleId: 'iac-drift-cost',
+          moduleTitle: 'IaC Drift & Cost Guard',
+          title: `${plural(items.length, 'unresolved drift/waste finding')}`,
+          detail: totalUsd > 0 ? `Est. $${totalUsd.toFixed(0)}/mo potential cloud savings` : 'Review Terraform/cloud drift backlog',
+          severity: totalUsd >= 100 || items.length >= 5 ? 'high' : 'medium',
+          route: '/professional/iac-drift-cost',
+        },
+      ];
+    },
     help: {
       summary:
-        'Diff declared Terraform/Bicep infrastructure against live cloud state JSON to catch manual console drift and idle/oversized resources.',
+        'Parse Terraform state/plan JSON, HCL, Bicep, Azure Resource Graph, and AWS EC2/EBS exports entirely in the browser to flag ClickOps drift and billing waste using Admin cloud pricing.',
       tips: [
-        'Load the built-in sample to see how SKU drift, unattached managed disks, public IPs, and oversized NAT gateways are flagged with INR/USD monthly savings.',
-        'Export drift findings as JSON or Markdown for sprint remediation.',
+        'Raw infrastructure exports stay on your device — only normalized drift findings are saved when you click Save Findings.',
+        'Customize cloud SKU pricing in Admin → Reference Data to tailor monthly INR/USD savings estimates.',
       ],
     },
   },
@@ -1903,31 +1932,63 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'cloud-ops',
     accentColor: 'cyan',
     title: 'Runbook Assistant',
-    shortDescription: 'Convert incident notes into structured runbooks & PIRs searchable by symptom.',
+    shortDescription: 'Versioned SRE runbooks & PIRs with trigram symptom search and 180-day review tracking.',
     route: '/professional/runbook-assistant',
     icon: BookOpenCheck,
-    keywords: ['runbook', 'incident', 'pir', 'sre', 'on-call', 'symptom', 'troubleshooting'],
-    searchableFields: ['title', 'symptoms', 'body', 'kind'],
+    keywords: ['runbook', 'incident', 'pir', 'sre', 'on-call', 'symptom', 'troubleshooting', 'version'],
+    searchableFields: ['title', 'serviceName', 'summary', 'symptoms', 'bodyMarkdown'],
     offlineCapable: true,
     aiPowered: true,
     quickAdd: { label: 'New Runbook', route: '/professional/runbook-assistant?action=add' },
     getSummary: async () => {
       const items = asArray(await readState('runbook-assistant'));
-      return items.length ? plural(items.length, 'runbook') : 'No runbooks yet';
+      if (!items.length) return 'No runbooks yet';
+      const stale = items.filter((r) => {
+        const d = str(r.lastReviewedAt || r.last_reviewed_at);
+        if (!d) return false;
+        const age = Math.floor((Date.now() - new Date(d).getTime()) / (24 * 3600 * 1000));
+        return Number.isFinite(age) && age > 180;
+      }).length;
+      return stale > 0
+        ? `${plural(items.length, 'runbook')} · ${stale} stale`
+        : plural(items.length, 'runbook');
     },
     extractRecords: buildGenericArrayExtractor(
       'runbook-assistant',
       '/professional/runbook-assistant',
       ['title'],
-      ['kind', 'symptoms'],
-      ['title', 'kind', 'symptoms', 'body'],
+      ['serviceName', 'severityTier', 'summary'],
+      ['title', 'serviceName', 'severityTier', 'summary', 'symptoms', 'bodyMarkdown', 'body'],
     ),
+    getAttentionItems: (data) => {
+      const items = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const r of items) {
+        if (str(r.status) === 'deprecated') continue;
+        const reviewed = str(r.lastReviewedAt || r.last_reviewed_at);
+        if (!reviewed) continue;
+        const age = Math.floor((Date.now() - new Date(reviewed).getTime()) / (24 * 3600 * 1000));
+        if (Number.isFinite(age) && age > 180) {
+          const id = str(r.id) || str(r.title);
+          alerts.push({
+            id: `rb-stale-${id}`,
+            moduleId: 'runbook-assistant',
+            moduleTitle: 'Runbook Assistant',
+            title: `Stale runbook: ${str(r.title)}`,
+            detail: `Last reviewed ${age}d ago (>180d policy)`,
+            severity: 'medium',
+            route: recordUrl('/professional/runbook-assistant', id),
+          });
+        }
+      }
+      return alerts.slice(0, 5);
+    },
     help: {
       summary:
-        'Build a personal library of operational runbooks and post-incident reviews (PIRs) indexed by symptom, alert name, and error code.',
+        'Build a versioned library of operational runbooks and post-incident reviews (PIRs) with typo-tolerant symptom search and 180-day review alerts.',
       tips: [
-        'Paste raw incident chat logs or bridge notes to synthesize a structured Runbook or Blameless PIR.',
-        'Search across saved runbooks by symptom keywords during on-call triage.',
+        'Leave local redaction enabled to strip IPs, emails, and tokens before optional Gemini structuring.',
+        'Every edit archives the previous revision automatically with line-by-line diff and one-click restore.',
       ],
     },
   },
@@ -1938,30 +1999,69 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'cloud-ops',
     accentColor: 'cyan',
     title: 'DR Readiness Dashboard',
-    shortDescription: 'Application RTO/RPO targets vs actuals, failover test history & backup health.',
+    shortDescription: 'Explainable RTO/RPO readiness scores, drill calendar & per-app webhook ingest.',
     route: '/professional/dr-readiness',
     icon: DatabaseBackup,
-    keywords: ['dr', 'disaster recovery', 'rto', 'rpo', 'failover', 'backup', 'resilience'],
-    searchableFields: ['name', 'tier', 'backupHealth'],
+    keywords: ['dr', 'disaster recovery', 'rto', 'rpo', 'failover', 'backup', 'resilience', 'webhook'],
+    searchableFields: ['serviceName', 'name', 'tier', 'status', 'drillNotes'],
     offlineCapable: true,
     quickAdd: { label: 'Add Workload', route: '/professional/dr-readiness?action=add' },
     getSummary: async () => {
       const apps = asArray(await readState('dr-readiness'));
-      return apps.length ? plural(apps.length, 'workload') : 'No workloads';
+      if (!apps.length) return 'No workloads';
+      const avg = Math.round(
+        apps.reduce((s, a) => s + num(a.readinessScore ?? a.readiness_score ?? 100), 0) / apps.length,
+      );
+      const breached = apps.filter((a) => str(a.status) === 'breached').length;
+      return breached > 0
+        ? `${avg}/100 avg · ${breached} breached`
+        : `${plural(apps.length, 'workload')} · ${avg}/100 avg`;
     },
     extractRecords: buildGenericArrayExtractor(
       'dr-readiness',
       '/professional/dr-readiness',
-      ['name'],
-      ['tier', 'backupHealth'],
-      ['name', 'tier', 'backupHealth', 'lastFailoverTest'],
+      ['serviceName', 'service_name', 'name'],
+      ['tier', 'status'],
+      ['serviceName', 'name', 'tier', 'status', 'drillNotes'],
     ),
+    getAttentionItems: (data) => {
+      const apps = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const a of apps) {
+        const id = str(a.id) || str(a.serviceName || a.name);
+        const label = str(a.serviceName || a.service_name || a.name) || 'DR Workload';
+        const status = str(a.status);
+        const nextDays = daysUntilDate(str(a.nextDrillDate || a.next_drill_date));
+        if (status === 'breached') {
+          alerts.push({
+            id: `dr-breach-${id}`,
+            moduleId: 'dr-readiness',
+            moduleTitle: 'DR Readiness',
+            title: `DR breached: ${label}`,
+            detail: `Readiness ${num(a.readinessScore ?? a.readiness_score)}/100 — RTO/RPO or backup failed`,
+            severity: 'high',
+            route: recordUrl('/professional/dr-readiness', id),
+          });
+        } else if (nextDays !== null && nextDays <= 14) {
+          alerts.push({
+            id: `dr-drill-${id}`,
+            moduleId: 'dr-readiness',
+            moduleTitle: 'DR Readiness',
+            title: nextDays < 0 ? `Overdue DR drill: ${label}` : `Upcoming DR drill: ${label}`,
+            detail: nextDays < 0 ? `Overdue by ${Math.abs(nextDays)}d` : `Scheduled in ${nextDays}d`,
+            severity: nextDays <= 0 ? 'high' : 'medium',
+            route: recordUrl('/professional/dr-readiness', id),
+          });
+        }
+      }
+      return alerts.slice(0, 6);
+    },
     help: {
       summary:
-        'Track Tier-0/1/2 workloads against Recovery Time Objective (RTO), Recovery Point Objective (RPO), backup verification, and failover drill freshness.',
+        'Track workloads against Recovery Time Objective (RTO), Recovery Point Objective (RPO), backup verification, failover drill schedules, and per-app CI/backup ingest webhooks.',
       tips: [
-        'Applications with failover tests older than 180 days or actual RTO exceeding target are flagged automatically.',
-        'Export an audit-ready JSON summary for quarterly resilience reviews.',
+        'Expand Score Breakdown on any workload to inspect the 5 weighted scoring factors (RTO 30, RPO 25, Drill Recency 20, Backup 15, Automation 10).',
+        'Mint a SHA-256 hashed per-app ingest token under Automated Ingest Webhooks to push failover results from CI.',
       ],
     },
   },
@@ -1972,32 +2072,72 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'cloud-ops',
     accentColor: 'cyan',
     title: 'Homelab Dashboard',
-    shortDescription: 'Track Proxmox/Linux nodes, Docker containers, DNS/Pi-hole & WireGuard VPN uptime.',
+    shortDescription: 'Proxmox/NAS/Docker telemetry, 30d uptime, incident log & push heartbeat agents.',
     route: '/professional/homelab-dashboard',
     icon: Server,
-    keywords: ['homelab', 'proxmox', 'docker', 'pihole', 'wireguard', 'vlan', 'server', 'uptime'],
-    searchableFields: ['name', 'role', 'address', 'vlan', 'notes'],
+    keywords: ['homelab', 'proxmox', 'docker', 'pihole', 'wireguard', 'vlan', 'server', 'uptime', 'heartbeat', 'agent'],
+    searchableFields: ['nodeName', 'name', 'nodeRole', 'ipAddress', 'status'],
     offlineCapable: true,
     quickAdd: { label: 'Add Lab Node', route: '/professional/homelab-dashboard?action=add' },
     getSummary: async () => {
       const nodes = asArray(await readState('homelab-dashboard'));
       if (!nodes.length) return 'No nodes logged';
-      const up = nodes.filter((n) => str(n.status).toLowerCase() === 'up').length;
-      return `${up}/${nodes.length} nodes up`;
+      const up = nodes.filter((n) => {
+        const s = str(n.status).toLowerCase();
+        return s === 'online' || s === 'up';
+      }).length;
+      return `${up}/${nodes.length} nodes online`;
     },
     extractRecords: buildGenericArrayExtractor(
       'homelab-dashboard',
       '/professional/homelab-dashboard',
-      ['name'],
-      ['role', 'address', 'status'],
-      ['name', 'role', 'address', 'vlan', 'status', 'notes'],
+      ['nodeName', 'node_name', 'name'],
+      ['nodeRole', 'ipAddress', 'status'],
+      ['nodeName', 'name', 'nodeRole', 'role', 'ipAddress', 'address', 'status'],
     ),
+    getAttentionItems: (data) => {
+      const nodes = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const n of nodes) {
+        const id = str(n.id) || str(n.nodeName || n.name);
+        const name = str(n.nodeName || n.node_name || n.name) || 'Homelab Node';
+        const status = str(n.status).toLowerCase();
+        if (status === 'offline' || status === 'down' || status === 'degraded') {
+          alerts.push({
+            id: `hl-status-${id}`,
+            moduleId: 'homelab-dashboard',
+            moduleTitle: 'Homelab Dashboard',
+            title: `${name} is ${status}`,
+            detail: str(n.ipAddress || n.ip_address) || 'Check node telemetry & incident log',
+            severity: status === 'degraded' ? 'medium' : 'high',
+            route: recordUrl('/professional/homelab-dashboard', id),
+          });
+          continue;
+        }
+        const lastHb = str(n.lastHeartbeatAt || n.last_heartbeat_at);
+        if (lastHb) {
+          const minsAgo = Math.floor((Date.now() - new Date(lastHb).getTime()) / 60_000);
+          if (Number.isFinite(minsAgo) && minsAgo > 15) {
+            alerts.push({
+              id: `hl-hb-${id}`,
+              moduleId: 'homelab-dashboard',
+              moduleTitle: 'Homelab Dashboard',
+              title: `Missed heartbeat: ${name}`,
+              detail: `Last push was ${minsAgo}m ago`,
+              severity: 'high',
+              route: recordUrl('/professional/homelab-dashboard', id),
+            });
+          }
+        }
+      }
+      return alerts.slice(0, 6);
+    },
     help: {
       summary:
-        'Maintain an operational register of homelab servers, self-hosted containers, internal DNS resolvers, and WireGuard peers with uptime logs.',
+        'Monitor private LAN Proxmox hosts, NAS appliances, Docker hosts, and routers via zero-inbound push heartbeat agents (Bash or Python) and optional SSRF-safe public HTTP cron checks.',
       tips: [
-        'Record quick health checks or status transitions to build a 30-day availability history chart per service.',
-        'Keep static IPs, VLAN IDs, ports, and SSH notes organized locally.',
+        'Generate a per-device SHA-256 token and download the pre-filled Bash or Python cron agent under Push Agent Scripts & Tokens.',
+        'Enable machine ingest in Admin → Security before activating cron heartbeats.',
       ],
     },
   },
@@ -2070,19 +2210,62 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     shortDescription: 'Turn raw meeting notes into owners, deadlines, risks, and a follow-up email draft.',
     route: '/professional/meeting-actions',
     icon: ListChecks,
-    keywords: ['meeting', 'notes', 'actions', 'owners', 'minutes', 'follow-up', 'email'],
-    searchableFields: ['title', 'task', 'owner'],
+    keywords: ['meeting', 'notes', 'actions', 'owners', 'minutes', 'follow-up', 'email', 'decisions'],
+    searchableFields: ['title', 'attendees', 'decisions', 'summaryMarkdown', 'task', 'owner'],
     offlineCapable: true,
     aiPowered: true,
     quickAdd: { label: 'Convert Notes', route: '/professional/meeting-actions?action=add' },
     getSummary: async () => {
-      const obj = asObj(await readState('meeting-actions'));
-      const actions = asArray(obj?.actions);
-      if (!actions.length) return 'No action items';
-      const open = actions.filter((a) => !a.done).length;
-      return `${open} open of ${actions.length}`;
+      const [meetingsRaw, actionsRaw] = await Promise.all([
+        readState('meeting-actions'),
+        readState('meeting-action-items'),
+      ]);
+      const actions = asArray(actionsRaw);
+      if (actions.length > 0) {
+        const open = actions.filter((a) => str(a.status).toLowerCase() !== 'done').length;
+        const today = new Date().toISOString().slice(0, 10);
+        const overdue = actions.filter(
+          (a) =>
+            str(a.status).toLowerCase() !== 'done' &&
+            str(a.dueDate || a.due_date) &&
+            str(a.dueDate || a.due_date).slice(0, 10) < today,
+        ).length;
+        return overdue > 0
+          ? `${open} open · ${overdue} overdue`
+          : `${open} open of ${actions.length} actions`;
+      }
+      const meetings = asArray(meetingsRaw);
+      if (meetings.length > 0) {
+        return plural(meetings.length, 'saved meeting');
+      }
+      const obj = asObj(meetingsRaw);
+      const legacy = asArray(obj?.actions);
+      if (!legacy.length) return 'No meetings logged';
+      const open = legacy.filter((a) => !a.done).length;
+      return `${open} open of ${legacy.length}`;
     },
     extractRecords: (data) => {
+      const rows = asArray(data);
+      if (rows.length > 0) {
+        return rows.map((m, idx) => {
+          const recordId = str(m.id) || `meeting-${idx}`;
+          const attendeesList = Array.isArray(m.attendees) ? m.attendees.map((x) => str(x)).join(', ') : '';
+          const decisionsList = Array.isArray(m.decisions) ? m.decisions.map((x) => str(x)).join(' · ') : '';
+          return {
+            recordId,
+            moduleId: 'meeting-actions',
+            title: str(m.title) || `Meeting ${idx + 1}`,
+            subtitle: `${str(m.meetingDate || m.meeting_date).slice(0, 10) || 'Recent'}${attendeesList ? ` · ${attendeesList}` : ''}`,
+            fields: {
+              title: str(m.title),
+              attendees: attendeesList,
+              decisions: decisionsList,
+              summaryMarkdown: str(m.summaryMarkdown || m.summary_markdown),
+            },
+            route: recordUrl('/professional/meeting-actions', recordId),
+          };
+        });
+      }
       const obj = asObj(data);
       const actions = asArray(obj?.actions);
       const meetingTitle = str(obj?.title);
@@ -2102,12 +2285,31 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
         };
       });
     },
+    getAttentionItems: (data) => {
+      const meetings = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const m of meetings) {
+        if (str(m.status).toLowerCase() === 'actions_open') {
+          const id = str(m.id) || str(m.title);
+          alerts.push({
+            id: `mtg-open-${id}`,
+            moduleId: 'meeting-actions',
+            moduleTitle: 'Meeting-to-Action Converter',
+            title: `Open actions: ${str(m.title) || 'Saved Meeting'}`,
+            detail: `Meeting date ${str(m.meetingDate || m.meeting_date).slice(0, 10) || 'recent'} — follow up on pending owners`,
+            severity: 'medium',
+            route: recordUrl('/professional/meeting-actions', id),
+          });
+        }
+      }
+      return alerts.slice(0, 4);
+    },
     help: {
       summary:
-        'Transform messy architecture review or CAB meeting notes into clear action items with assigned owners, due dates, and a ready-to-send recap email.',
+        'Parse architecture review or CAB meeting notes locally into decisions, owners, due dates, risks, and follow-up emails — persisted to Postgres with optional redacted AI polish.',
       tips: [
-        'Save processed meeting records locally to track task completion across recurring syncs.',
-        'Copy the generated Markdown minutes or follow-up email with one click.',
+        'Local redaction strips IPs, emails, tokens, and PII by default before optional AI recap polish.',
+        'Overdue and due-soon action items are automatically surfaced in your daily alert digest.',
       ],
     },
   },
@@ -2118,31 +2320,74 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'work-business',
     accentColor: 'indigo',
     title: 'Certification Prep Companion',
-    shortDescription: 'Quizzes and flashcards for CCNP, AZ-305 & CISSP from your own study notes/PDFs.',
+    shortDescription: 'Spaced repetition, timed mocks & weak-domain tracking for CCNP, AZ-305, CISSP & custom exams.',
     route: '/professional/cert-prep',
     icon: GraduationCap,
-    keywords: ['cert', 'ccnp', 'az-305', 'cissp', 'flashcards', 'quiz', 'study', 'exam'],
-    searchableFields: ['track', 'question', 'answer'],
+    keywords: ['cert', 'ccnp', 'az-305', 'cissp', 'aws', 'cka', 'flashcards', 'quiz', 'study', 'exam', 'spaced repetition'],
+    searchableFields: ['examCode', 'examTitle', 'provider', 'domains', 'question', 'answer'],
     offlineCapable: true,
     aiPowered: true,
-    quickAdd: { label: 'Add Study Card', route: '/professional/cert-prep?action=add' },
+    quickAdd: { label: 'Study Queue', route: '/professional/cert-prep?action=add' },
     getSummary: async () => {
-      const cards = asArray(await readState('cert-prep'));
+      const [tracksRaw, cardsRaw] = await Promise.all([
+        readState('cert-prep'),
+        readState('cert-prep-flashcards'),
+      ]);
+      const tracks = asArray(tracksRaw);
+      const cards = asArray(cardsRaw);
+      if (tracks.length > 0) {
+        const today = new Date().toISOString().slice(0, 10);
+        const due = cards.filter(
+          (c) =>
+            str(c.status).toLowerCase() !== 'mastered' &&
+            (!str(c.nextReviewDate || c.next_review_date) ||
+              str(c.nextReviewDate || c.next_review_date).slice(0, 10) <= today),
+        ).length;
+        return due > 0
+          ? `${plural(tracks.length, 'track')} · ${due} due today`
+          : `${plural(tracks.length, 'track')} · ${plural(cards.length, 'card')}`;
+      }
       return cards.length ? plural(cards.length, 'flashcard') : 'Starter decks ready';
     },
     extractRecords: buildGenericArrayExtractor(
       'cert-prep',
       '/professional/cert-prep',
-      ['question'],
-      ['track'],
-      ['track', 'question', 'answer'],
+      ['examCode', 'exam_code', 'question'],
+      ['examTitle', 'exam_title', 'provider', 'track'],
+      ['examCode', 'examTitle', 'provider', 'question', 'answer'],
     ),
+    getAttentionItems: (data) => {
+      const tracks = asArray(data);
+      const alerts: AttentionItem[] = [];
+      const nowMs = Date.now();
+      for (const t of tracks) {
+        const status = str(t.status).toLowerCase();
+        if (status === 'passed' || status === 'paused') continue;
+        const target = str(t.targetExamDate || t.target_exam_date);
+        if (!target) continue;
+        const days = Math.ceil((new Date(`${target.slice(0, 10)}T00:00:00`).getTime() - nowMs) / (24 * 3600 * 1000));
+        if (Number.isFinite(days) && days <= 14) {
+          const id = str(t.id) || str(t.examCode);
+          const readiness = Math.round(num(t.readinessPct ?? t.readiness_pct ?? 0));
+          alerts.push({
+            id: `cert-exam-${id}`,
+            moduleId: 'cert-prep',
+            moduleTitle: 'Certification Prep Companion',
+            title: `${str(t.examCode || t.exam_code) || 'Exam'} in ${days < 0 ? `${Math.abs(days)}d overdue` : `${days}d`}`,
+            detail: `${str(t.examTitle || t.exam_title)} · Readiness ${readiness}%`,
+            severity: days <= 3 || readiness < 60 ? 'high' : 'medium',
+            route: recordUrl('/professional/cert-prep', id),
+          });
+        }
+      }
+      return alerts.slice(0, 4);
+    },
     help: {
       summary:
-        'Study for CCNP ENCOR, Microsoft AZ-305, and CISSP using interactive flashcards and timed multiple-choice quizzes generated from your own notes or uploaded PDFs.',
+        'Prepare for CCNP ENCOR, AZ-305, CISSP, AWS-SAP, CKA, or custom certifications with SM-2/Leitner spaced repetition, timed mock exams, domain readiness tracking, and offline/AI study card generation.',
       tips: [
-        'Includes starter exam banks for CCNP, AZ-305, and CISSP out of the box.',
-        'Upload a PDF or paste chapter notes to generate custom scenario questions.',
+        'Load the built-in CCNP, AZ-305, and CISSP starter decks into Postgres with one click.',
+        'Upload Markdown/text notes or PDFs (<= 4 MB) to generate multiple-choice questions.',
       ],
     },
   },

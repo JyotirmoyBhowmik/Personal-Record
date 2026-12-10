@@ -790,28 +790,211 @@ export async function runDailyAlertScanAndDigest(options?: {
     }
   }
 
-  // 6. DR Test Overdue (`dr_services`)
+  // 6. DR Test Overdue / Breached (`dr_services`)
   if (rules.drTestOverdue.enabled) {
     try {
-      const drRes = await executeSql<{ service_name: string; next_drill_date: string | null }>(
-        `select service_name, next_drill_date::text as next_drill_date
+      const drRes = await executeSql<{
+        service_name: string;
+        next_drill_date: string | null;
+        last_drill_date: string | null;
+        status: string;
+      }>(
+        `select service_name,
+                next_drill_date::text as next_drill_date,
+                last_drill_date::text as last_drill_date,
+                status
          from dr_services
-         where archived_at is null and next_drill_date is not null`,
+         where archived_at is null`,
       );
       for (const row of drRes.rows) {
-        const days = daysBetween(nowMs, row.next_drill_date);
-        if (days !== null && shouldTriggerForDaysLeft(days, rules.drTestOverdue.leadDays)) {
+        if (row.status === 'breached') {
           alerts.push({
-            category: 'DR Test Overdue',
+            category: 'DR Readiness Breached',
             title: row.service_name,
-            detail: `DR drill due in ${days} day(s)`,
-            daysRemaining: days,
+            detail: 'RTO/RPO target or backup health is in breached state.',
+            daysRemaining: 0,
           });
+          continue;
+        }
+        if (row.next_drill_date) {
+          const days = daysBetween(nowMs, row.next_drill_date);
+          if (days !== null && shouldTriggerForDaysLeft(days, rules.drTestOverdue.leadDays)) {
+            alerts.push({
+              category: 'DR Test Overdue',
+              title: row.service_name,
+              detail: days < 0 ? `DR drill overdue by ${Math.abs(days)} day(s)` : `DR drill due in ${days} day(s)`,
+              daysRemaining: days,
+            });
+            continue;
+          }
+        }
+        if (row.last_drill_date) {
+          const ageDays = Math.floor((nowMs - new Date(row.last_drill_date).getTime()) / (24 * 3600 * 1000));
+          if (Number.isFinite(ageDays) && ageDays > 180) {
+            alerts.push({
+              category: 'DR Test Overdue',
+              title: row.service_name,
+              detail: `Last failover drill was ${ageDays} day(s) ago (>180d policy).`,
+              daysRemaining: 180 - ageDays,
+            });
+          }
         }
       }
     } catch {
       // Ignore
     }
+  }
+
+  // 6b. Stale SRE Runbooks (`sre_runbooks` > 180 days since last review)
+  try {
+    const rbRes = await executeSql<{
+      title: string;
+      service_name: string;
+      last_reviewed_at: string | null;
+    }>(
+      `select title, service_name, last_reviewed_at::text as last_reviewed_at
+       from sre_runbooks
+       where archived_at is null and status = 'active'`,
+    );
+    for (const row of rbRes.rows) {
+      if (!row.last_reviewed_at) continue;
+      const ageDays = Math.floor((nowMs - new Date(row.last_reviewed_at).getTime()) / (24 * 3600 * 1000));
+      if (Number.isFinite(ageDays) && ageDays > 180) {
+        alerts.push({
+          category: 'Stale Runbook Review',
+          title: row.title,
+          detail: `${row.service_name} runbook last reviewed ${ageDays} day(s) ago (>180d threshold).`,
+          daysRemaining: 180 - ageDays,
+        });
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 6c. Homelab Offline / Missed Heartbeat (`homelab_nodes`)
+  try {
+    const hlRes = await executeSql<{
+      node_name: string;
+      status: string;
+      last_heartbeat_at: string | null;
+      heartbeat_interval_min: string | null;
+    }>(
+      `select node_name,
+              status,
+              last_heartbeat_at::text as last_heartbeat_at,
+              meta->>'heartbeatIntervalMin' as heartbeat_interval_min
+       from homelab_nodes
+       where archived_at is null`,
+    );
+    for (const row of hlRes.rows) {
+      if (row.status === 'offline') {
+        alerts.push({
+          category: 'Homelab Node Offline',
+          title: row.node_name,
+          detail: 'Node status is offline.',
+        });
+        continue;
+      }
+      if (row.last_heartbeat_at) {
+        const minsAgo = Math.floor((nowMs - new Date(row.last_heartbeat_at).getTime()) / 60_000);
+        const threshold = Math.max(5, Number(row.heartbeat_interval_min) || 15);
+        if (Number.isFinite(minsAgo) && minsAgo > threshold) {
+          alerts.push({
+            category: 'Homelab Missed Heartbeat',
+            title: row.node_name,
+            detail: `No heartbeat received for ${minsAgo} minute(s) (threshold ${threshold}m).`,
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 6d. Overdue & Due-Soon Meeting Action Items (`meeting_action_items`)
+  try {
+    const actRes = await executeSql<{
+      title: string;
+      owner_name: string;
+      due_date: string | null;
+      priority: string;
+      status: string;
+    }>(
+      `select title, owner_name, due_date::text as due_date, priority, status
+       from meeting_action_items
+       where archived_at is null
+         and status in ('open', 'in_progress', 'blocked')
+         and due_date is not null`,
+    );
+    for (const row of actRes.rows) {
+      const days = daysBetween(nowMs, row.due_date);
+      if (days !== null && days <= 2) {
+        alerts.push({
+          category: days < 0 ? 'Overdue Meeting Action' : 'Meeting Action Due Soon',
+          title: `${row.title} (${row.owner_name})`,
+          detail:
+            days < 0
+              ? `Overdue by ${Math.abs(days)} day(s) · Priority: ${row.priority} (${row.due_date})`
+              : `Due in ${days} day(s) · Priority: ${row.priority} (${row.due_date})`,
+          daysRemaining: days,
+        });
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 6e. Certification Exam Countdown (`cert_prep_tracks`) & Due Flashcards (`cert_prep_flashcards`)
+  try {
+    const certRes = await executeSql<{
+      exam_code: string;
+      exam_title: string;
+      target_exam_date: string | null;
+      readiness_pct: string | null;
+    }>(
+      `select exam_code, exam_title, target_exam_date::text as target_exam_date, readiness_pct::text as readiness_pct
+       from cert_prep_tracks
+       where archived_at is null
+         and status in ('studying', 'scheduled')
+         and target_exam_date is not null`,
+    );
+    for (const row of certRes.rows) {
+      const days = daysBetween(nowMs, row.target_exam_date);
+      if (days !== null && days <= 14) {
+        const readiness = Math.round(Number(row.readiness_pct || 0));
+        alerts.push({
+          category: 'Certification Exam Countdown',
+          title: `${row.exam_code} — ${row.exam_title}`,
+          detail:
+            days < 0
+              ? `Target exam date passed ${Math.abs(days)} day(s) ago (${row.target_exam_date}) · Readiness ${readiness}%`
+              : `Exam in ${days} day(s) (${row.target_exam_date}) · Readiness ${readiness}%`,
+          daysRemaining: days,
+        });
+      }
+    }
+
+    const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+    const dueCardsRes = await executeSql<{ due_count: string }>(
+      `select count(*)::text as due_count
+       from cert_prep_flashcards
+       where archived_at is null
+         and status <> 'mastered'
+         and next_review_date <= $1::date`,
+      [todayIso],
+    );
+    const dueCount = Number(dueCardsRes.rows[0]?.due_count || 0);
+    if (dueCount > 0) {
+      alerts.push({
+        category: 'Certification Study Queue',
+        title: `${dueCount} flashcard${dueCount === 1 ? '' : 's'} due for spaced repetition`,
+        detail: 'Complete today’s Leitner / SM-2 review queue in Certification Prep Companion.',
+        daysRemaining: 0,
+      });
+    }
+  } catch {
+    // Ignore
   }
 
   // 7. Appointment Reminders (`appointments`)

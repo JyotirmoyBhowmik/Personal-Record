@@ -85,6 +85,10 @@ export function normalizeDbRowToRecord(row: Record<string, unknown>): Record<str
 
   for (const [k, v] of Object.entries(row)) {
     if (k === 'search_vector') continue;
+    if (k === 'ingest_token_hash') {
+      out.hasIngestToken = Boolean(v);
+      continue;
+    }
     out[k] = v;
     const camel = snakeToCamel(k);
     if (camel !== k) {
@@ -172,7 +176,16 @@ function prepareColumnValues(
 
   for (const [rawKey, rawVal] of Object.entries(input)) {
     if (rawVal === undefined) continue;
-    if (rawKey === 'id' || rawKey === 'search_vector' || rawKey === 'searchVector') continue;
+    if (
+      rawKey === 'id' ||
+      rawKey === 'search_vector' ||
+      rawKey === 'searchVector' ||
+      rawKey === 'ingest_token_hash' ||
+      rawKey === 'ingestTokenHash' ||
+      rawKey === 'hasIngestToken'
+    ) {
+      continue;
+    }
 
     if (rawKey === 'archived' || rawKey === 'deletedAt' || rawKey === 'archivedAt' || rawKey === 'archived_at') {
       if (rawKey === 'archived') {
