@@ -6,8 +6,12 @@ import { assertPublicHostname } from '../api/_lib/security';
 import { POST as loginPost } from '../app/api/auth/login/route';
 import { POST as logoutPost } from '../app/api/auth/logout/route';
 import { GET as healthGet } from '../app/api/health/route';
-import { proxy } from '../proxy';
+import { proxy, isPasswordGateEnforced } from '../proxy';
 import { runSecretScan } from '../scripts/scan-secrets.mjs';
+import {
+  validateScryptHashFormat,
+  verifyEnvAndHashes,
+} from '../scripts/verify-env-and-hashes.mjs';
 import {
   applyBackupImport,
   exportVersionedBackup,
@@ -236,10 +240,44 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
     expect(JSON.stringify(restoredVaultItem)).not.toContain(secretAadhaarNumber);
   });
 
-  it('4. Repository Secret Scan: confirms zero tracked .env files or leaked credentials across the codebase', () => {
+  it('4. Repository Secret Scan & Hash Validator: confirms zero tracked .env leaks and validates distinct scrypt hashes', () => {
     const scanResult = runSecretScan();
     expect(scanResult.scannedCount).toBeGreaterThan(250);
     expect(scanResult.violations).toEqual([]);
+
+    // Valid distinct scrypt hashes pass
+    expect(validateScryptHashFormat(validSiteHash).valid).toBe(true);
+    expect(validateScryptHashFormat(validAdminHash).valid).toBe(true);
+
+    // Shell-expanded/corrupted hash (missing $-delimited segments) fails
+    expect(validateScryptHashFormat('scrypt6384').valid).toBe(false);
+
+    // Identical SITE_PASSWORD_HASH and ADMIN_PASSWORD_HASH fail distinctness check
+    const sameHashReport = verifyEnvAndHashes({
+      DATABASE_URL: 'postgresql://neondb_owner:secret@ep-main.ap-southeast-1.aws.neon.tech/neondb',
+      ENFORCE_PASSWORD_GATE: 'true',
+      SITE_PASSWORD_HASH: validSiteHash,
+      ADMIN_PASSWORD_HASH: validSiteHash,
+      SESSION_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+      CONFIG_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+      CRON_SECRET: 'cron_secret_32_chars_minimum_ok_12',
+    });
+    expect(sameHashReport.allValid).toBe(false);
+
+    const distinctReport = verifyEnvAndHashes({
+      DATABASE_URL: 'postgresql://neondb_owner:secret@ep-main.ap-southeast-1.aws.neon.tech/neondb',
+      ENFORCE_PASSWORD_GATE: 'true\n',
+      SITE_PASSWORD_HASH: validSiteHash,
+      ADMIN_PASSWORD_HASH: validAdminHash,
+      SESSION_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+      CONFIG_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+      CRON_SECRET: 'cron_secret_32_chars_minimum_ok_12',
+    });
+    expect(distinctReport.allValid).toBe(true);
+
+    // Gate enforces even when ENFORCE_PASSWORD_GATE has trailing newline or VERCEL='1'
+    process.env.ENFORCE_PASSWORD_GATE = 'true\n';
+    expect(isPasswordGateEnforced()).toBe(true);
   });
 
   it('5. End-to-End Go-Live Smoke Flow: 3x wrong password subnet lockout -> unlock -> login -> gated health check -> record creation -> logout cache purge', async () => {

@@ -178,10 +178,13 @@ export async function GET(request: NextRequest, context: RouteContext) {
     });
   }
 
+  const blobToken =
+    process.env.BLOB_READ_WRITE_TOKEN?.trim() ||
+    process.env.BLOB_READ_WRITE_TOKEN_READ_WRITE_TOKEN?.trim() ||
+    '';
+
   const upstream = await fetch(row.blob_path, {
-    headers: process.env.BLOB_READ_WRITE_TOKEN
-      ? { Authorization: `Bearer ${process.env.BLOB_READ_WRITE_TOKEN}` }
-      : undefined,
+    headers: blobToken ? { Authorization: `Bearer ${blobToken}` } : undefined,
   });
   if (!upstream.ok) {
     return NextResponse.json(
@@ -197,6 +200,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       'Content-Disposition': `attachment; filename="${row.file_name.replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
       'Cache-Control': 'private, no-store',
       'X-Client-Encrypted': String(row.is_client_encrypted),
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 }
@@ -274,16 +278,34 @@ export async function POST(request: NextRequest) {
   let storageProvider: 'vercel_blob' | 'inline_encrypted' = 'inline_encrypted';
   let blobPath = `inline:${data.payloadBase64}`;
 
-  if (process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
-    const blob = await put(
-      `private/${data.moduleId}/${crypto.randomUUID()}-${data.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`,
-      buffer,
-      {
+  const blobToken =
+    process.env.BLOB_READ_WRITE_TOKEN?.trim() ||
+    process.env.BLOB_READ_WRITE_TOKEN_READ_WRITE_TOKEN?.trim() ||
+    '';
+
+  if (blobToken) {
+    const objectKey = `private/${data.moduleId}/${crypto.randomUUID()}-${data.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const storeIdOpt = process.env.BLOB_READ_WRITE_TOKEN_STORE_ID?.trim()
+      ? { storeId: process.env.BLOB_READ_WRITE_TOKEN_STORE_ID.trim() }
+      : {};
+    let blob: { url: string };
+    try {
+      blob = await put(objectKey, buffer, {
+        access: 'private' as unknown as 'public',
+        addRandomSuffix: true,
+        contentType: data.contentType,
+        token: blobToken,
+        ...storeIdOpt,
+      });
+    } catch {
+      blob = await put(objectKey, buffer, {
         access: 'public',
         addRandomSuffix: true,
         contentType: data.contentType,
-      },
-    );
+        token: blobToken,
+        ...storeIdOpt,
+      });
+    }
     storageProvider = 'vercel_blob';
     blobPath = blob.url;
   }

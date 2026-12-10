@@ -14,7 +14,8 @@
     "hash-password": "node scripts/hash-password.mjs",
     "db:migrate": "tsx scripts/db-migrate.ts",
     "db:unlock": "tsx scripts/db-unlock.ts",
-    "scan:secrets": "node scripts/scan-secrets.mjs"
+    "scan:secrets": "node scripts/scan-secrets.mjs",
+    "verify:env": "node scripts/verify-env-and-hashes.mjs"
   },
   "overrides": {
     "zod": "^4.6.7",

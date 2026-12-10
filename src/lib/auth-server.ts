@@ -848,11 +848,23 @@ export interface VerifiedDbSession {
 }
 
 export function isGateEnforcedInEnv(): boolean {
-  if (process.env.ENFORCE_PASSWORD_GATE === 'true') return true;
-  if (process.env.ENFORCE_PASSWORD_GATE === 'false') return false;
-  const siteHash = process.env.SITE_PASSWORD_HASH?.trim() || '';
-  const adminHash = process.env.ADMIN_PASSWORD_HASH?.trim() || '';
-  return siteHash.startsWith('scrypt$') || adminHash.startsWith('scrypt$');
+  const rawFlag = process.env.ENFORCE_PASSWORD_GATE?.trim().toLowerCase();
+  if (rawFlag === 'true' || rawFlag === '1' || rawFlag === 'yes' || rawFlag === 'on') {
+    return true;
+  }
+  const siteHash =
+    process.env.SITE_PASSWORD_HASH?.trim() || process.env.SITE_PASSWORD?.trim() || '';
+  const adminHash =
+    process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim() || '';
+  const hasAnyCredential = Boolean(siteHash || adminHash);
+
+  if (process.env.VERCEL === '1' || process.env.VERCEL_ENV) {
+    return true;
+  }
+  if (rawFlag === 'false' || rawFlag === '0' || rawFlag === 'off') {
+    return false;
+  }
+  return hasAnyCredential;
 }
 
 /**
