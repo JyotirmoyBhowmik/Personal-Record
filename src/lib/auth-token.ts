@@ -10,6 +10,7 @@ export type SessionRole = 'user' | 'admin';
 
 export interface SessionPayload {
   role: SessionRole;
+  sid?: string;
   v: string;
   iat: number;
   exp: number;
@@ -82,12 +83,19 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 
 export async function signSessionToken(
   role: SessionRole,
-  options?: { secret?: string; sessionVersion?: string; maxAgeSeconds?: number; nowSeconds?: number },
+  options?: {
+    sid?: string;
+    secret?: string;
+    sessionVersion?: string;
+    maxAgeSeconds?: number;
+    nowSeconds?: number;
+  },
 ): Promise<string> {
   const now = options?.nowSeconds ?? Math.floor(Date.now() / 1000);
   const maxAge = options?.maxAgeSeconds ?? SESSION_MAX_AGE_SECONDS;
   const payload: SessionPayload = {
     role,
+    ...(options?.sid ? { sid: options.sid } : {}),
     v: options?.sessionVersion ?? getSessionVersion(),
     iat: now,
     exp: now + maxAge,
@@ -143,6 +151,7 @@ export async function verifySessionToken(
 
     return {
       role: parsed.role,
+      ...(typeof parsed.sid === 'string' && parsed.sid ? { sid: parsed.sid } : {}),
       v: parsed.v,
       iat: parsed.iat,
       exp: parsed.exp,

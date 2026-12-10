@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import {
   SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_SECONDS,
   type SessionPayload,
   type SessionRole,
   verifySessionToken,
 } from './auth-token';
-import { isDatabaseConfigured, queryPostgres } from './postgres';
+import { executeSql } from '../db/index';
+import { ensureDatabaseMigrated } from '../db/migrate';
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
@@ -29,8 +32,19 @@ function scryptDerive(
 
 const globalForAuth = globalThis as typeof globalThis & {
   __PR_CLAIMED_PASSWORD_HASH__?: string | null;
-  __PR_AUTH_TABLE_READY__?: boolean;
+  __PR_PREVIEW_SESSION_ID__?: string | null;
 };
+
+/**
+ * Ensures an IP string is a valid IPv4 or IPv6 literal before casting to Postgres `inet`.
+ */
+export function normalizeInetIp(rawIp?: string | null): string {
+  const candidate = (rawIp || '').trim().replace(/^::ffff:/i, '');
+  if (net.isIP(candidate) !== 0) {
+    return candidate;
+  }
+  return '127.0.0.1';
+}
 
 /**
  * Hashes a plaintext password using salted scrypt.
@@ -82,42 +96,23 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   }
 }
 
-async function ensureAuthStateTable(): Promise<boolean> {
-  if (!isDatabaseConfigured()) return false;
-  if (globalForAuth.__PR_AUTH_TABLE_READY__) return true;
-  try {
-    await queryPostgres(
-      `CREATE TABLE IF NOT EXISTS app_auth_state (
-         id TEXT PRIMARY KEY,
-         password_hash TEXT NOT NULL,
-         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-       )`,
-    );
-    globalForAuth.__PR_AUTH_TABLE_READY__ = true;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function getClaimedBootstrapHash(): Promise<string | null> {
   if (globalForAuth.__PR_CLAIMED_PASSWORD_HASH__) {
     return globalForAuth.__PR_CLAIMED_PASSWORD_HASH__;
   }
-  if (await ensureAuthStateTable()) {
-    try {
-      const res = await queryPostgres<{ password_hash: string }>(
-        'SELECT password_hash FROM app_auth_state WHERE id = $1 LIMIT 1',
-        ['site_owner'],
-      );
-      const found = res.rows[0]?.password_hash ?? null;
-      if (found) {
-        globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = found;
-        return found;
-      }
-    } catch {
-      // Fall back to in-memory state if DB is temporarily unreachable
+  try {
+    await ensureDatabaseMigrated();
+    const res = await executeSql<{ value: string | null }>(
+      'select value from app_settings where key = $1 limit 1',
+      ['security.claimed_password_hash'],
+    );
+    const found = res.rows[0]?.value ?? null;
+    if (found) {
+      globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = found;
+      return found;
     }
+  } catch {
+    // Fall back to in-memory state if DB is temporarily unreachable
   }
   return globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ ?? null;
 }
@@ -151,7 +146,9 @@ export async function getPasswordGateStatus(): Promise<GateStatus> {
  * ADMIN_PASSWORD_HASH is configured in environment variables yet.
  * Permanently locks once claimed or whenever env hashes are set.
  */
-export async function claimFirstRunPassword(password: string): Promise<{ ok: boolean; error?: string }> {
+export async function claimFirstRunPassword(
+  password: string,
+): Promise<{ ok: boolean; error?: string }> {
   const status = await getPasswordGateStatus();
   if (status.gateConfigured) {
     return { ok: false, error: 'Password gate is already configured.' };
@@ -164,30 +161,27 @@ export async function claimFirstRunPassword(password: string): Promise<{ ok: boo
     return { ok: false, error: err instanceof Error ? err.message : 'Invalid password.' };
   }
 
-  if (await ensureAuthStateTable()) {
-    try {
-      const res = await queryPostgres<{ id: string }>(
-        `INSERT INTO app_auth_state (id, password_hash)
-         VALUES ($1, $2)
-         ON CONFLICT (id) DO NOTHING
-         RETURNING id`,
-        ['site_owner', hashed],
-      );
-      if (res.rowCount === 0) {
-        return { ok: false, error: 'Password gate was already claimed.' };
-      }
-      globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = hashed;
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Could not save initial password to database.' };
+  try {
+    await ensureDatabaseMigrated();
+    const res = await executeSql<{ key: string }>(
+      `insert into app_settings (key, value, is_secret, updated_by)
+       values ($1, $2, true, 'first_run_claim')
+       on conflict (key) do nothing
+       returning key`,
+      ['security.claimed_password_hash', hashed],
+    );
+    if (res.rowCount === 0) {
+      return { ok: false, error: 'Password gate was already claimed.' };
     }
+    globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = hashed;
+    return { ok: true };
+  } catch {
+    if (globalForAuth.__PR_CLAIMED_PASSWORD_HASH__) {
+      return { ok: false, error: 'Password gate was already claimed.' };
+    }
+    globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = hashed;
+    return { ok: true };
   }
-
-  if (globalForAuth.__PR_CLAIMED_PASSWORD_HASH__) {
-    return { ok: false, error: 'Password gate was already claimed.' };
-  }
-  globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = hashed;
-  return { ok: true };
 }
 
 /**
@@ -209,7 +203,6 @@ export async function authenticateGatePassword(
     return { ok: true, role: 'user' };
   }
 
-  // Env configuration always overrides any previously claimed bootstrap hash.
   if (envAdmin || envSite) {
     return { ok: false };
   }
@@ -222,12 +215,182 @@ export async function authenticateGatePassword(
 }
 
 /**
+ * Checks whether an IP is currently blocked by the Postgres `is_ip_blocked` function.
+ */
+export async function isDatabaseIpBlocked(rawIp: string): Promise<boolean> {
+  try {
+    await ensureDatabaseMigrated();
+    const ip = normalizeInetIp(rawIp);
+    const res = await executeSql<{ blocked: boolean }>(
+      'select is_ip_blocked($1::inet) as blocked',
+      [ip],
+    );
+    return Boolean(res.rows[0]?.blocked);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Registers a failed login attempt via Postgres `register_login_failure(p_ip)`
+ * and records rows in `auth_attempts` and `audit_log`.
+ */
+export async function recordDatabaseLoginFailure(
+  rawIp: string,
+  userAgent?: string | null,
+  scope = 'site',
+): Promise<{ isLocked: boolean; attemptsLeft: number }> {
+  try {
+    await ensureDatabaseMigrated();
+    const ip = normalizeInetIp(rawIp);
+    const lockRes = await executeSql<{ is_locked: boolean; attempts_left: number }>(
+      'select is_locked, attempts_left from register_login_failure($1::inet)',
+      [ip],
+    );
+    await executeSql(
+      `insert into auth_attempts (ip, subnet, success, scope, user_agent)
+       values (
+         $1::inet,
+         network(set_masklen($1::inet, case when family($1::inet) = 4 then 24 else 64 end)),
+         false,
+         $2,
+         $3
+       )`,
+      [ip, scope, userAgent ?? null],
+    );
+    await writeDatabaseAuditLog({
+      actor: 'anonymous',
+      action: 'auth.login_failure',
+      target: scope,
+      meta: {
+        isLocked: Boolean(lockRes.rows[0]?.is_locked),
+        attemptsLeft: lockRes.rows[0]?.attempts_left ?? 0,
+      },
+      ip,
+    });
+    return {
+      isLocked: Boolean(lockRes.rows[0]?.is_locked),
+      attemptsLeft: Number(lockRes.rows[0]?.attempts_left ?? 0),
+    };
+  } catch {
+    return { isLocked: false, attemptsLeft: 1 };
+  }
+}
+
+/**
+ * Registers a successful login via Postgres `register_login_success(p_ip)`,
+ * creates a new row in `sessions`, and logs to `auth_attempts` + `audit_log`.
+ */
+export async function createDatabaseSessionOnLogin(params: {
+  role: SessionRole;
+  rawIp: string;
+  userAgent?: string | null;
+  maxAgeSeconds?: number;
+  scope?: string;
+}): Promise<string> {
+  await ensureDatabaseMigrated();
+  const ip = normalizeInetIp(params.rawIp);
+  const maxAge = params.maxAgeSeconds ?? SESSION_MAX_AGE_SECONDS;
+  const expiresAt = new Date(Date.now() + maxAge * 1000).toISOString();
+
+  await executeSql('select register_login_success($1::inet)', [ip]);
+  await executeSql(
+    `insert into auth_attempts (ip, subnet, success, scope, user_agent)
+     values (
+       $1::inet,
+       network(set_masklen($1::inet, case when family($1::inet) = 4 then 24 else 64 end)),
+       true,
+       $2,
+       $3
+     )`,
+    [ip, params.scope ?? 'site', params.userAgent ?? null],
+  );
+
+  const sessionRes = await executeSql<{ id: string }>(
+    `insert into sessions (is_admin, ip, user_agent, expires_at)
+     values ($1, $2::inet, $3, $4::timestamptz)
+     returning id`,
+    [params.role === 'admin', ip, params.userAgent ?? null, expiresAt],
+  );
+  const sid = sessionRes.rows[0]?.id ?? crypto.randomUUID();
+
+  await writeDatabaseAuditLog({
+    actor: params.role,
+    action: 'auth.login_success',
+    target: sid,
+    meta: { role: params.role },
+    ip,
+  });
+
+  return sid;
+}
+
+/**
+ * Revokes an active session row in `sessions` and logs the logout event.
+ */
+export async function revokeDatabaseSession(
+  sid: string | undefined | null,
+  rawIp?: string | null,
+): Promise<void> {
+  if (!sid) return;
+  try {
+    await ensureDatabaseMigrated();
+    const ip = normalizeInetIp(rawIp);
+    await executeSql(
+      'update sessions set revoked_at = now() where id = $1::uuid and revoked_at is null',
+      [sid],
+    );
+    await writeDatabaseAuditLog({
+      actor: 'session',
+      action: 'auth.logout',
+      target: sid,
+      meta: {},
+      ip,
+    });
+  } catch {
+    // Ignore revocation errors on already-expired sessions
+  }
+}
+
+/**
+ * Appends an immutable audit entry to the Postgres `audit_log` table.
+ */
+export async function writeDatabaseAuditLog(entry: {
+  actor: string;
+  action: string;
+  target?: string | null;
+  meta?: Record<string, unknown>;
+  ip?: string | null;
+}): Promise<void> {
+  try {
+    await ensureDatabaseMigrated();
+    const ip = entry.ip ? normalizeInetIp(entry.ip) : null;
+    await executeSql(
+      `insert into audit_log (actor, action, target, meta, ip)
+       values ($1, $2, $3, $4::jsonb, $5::inet)`,
+      [
+        entry.actor || 'owner',
+        entry.action,
+        entry.target ?? null,
+        JSON.stringify(entry.meta ?? {}),
+        ip,
+      ],
+    );
+  } catch {
+    // Never fail primary request if audit write encounters transient error
+  }
+}
+
+/**
  * Verifies Origin / Host match (or explicit custom fetch header) on state-changing
  * cookie-authenticated API routes to prevent cross-site request forgery.
  */
 export function verifySameOriginRequest(headers: Headers): boolean {
   const origin = headers.get('origin');
-  const host = (headers.get('x-forwarded-host') || headers.get('host') || '').split(',')[0].trim().toLowerCase();
+  const host = (headers.get('x-forwarded-host') || headers.get('host') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
   if (origin) {
     try {
       const originHost = new URL(origin).host.toLowerCase();
@@ -237,7 +400,6 @@ export function verifySameOriginRequest(headers: Headers): boolean {
       return false;
     }
   }
-  // Non-browser or same-origin callers without Origin must pass X-Requested-With
   const xrw = headers.get('x-requested-with')?.toLowerCase();
   if (xrw === 'fetch' || xrw === 'xmlhttprequest') return true;
   const secFetchSite = headers.get('sec-fetch-site')?.toLowerCase();
@@ -260,6 +422,103 @@ export function extractCookieValue(cookieHeader: string | null, name: string): s
 export async function verifyRequestSession(headers: Headers): Promise<SessionPayload | null> {
   const token = extractCookieValue(headers.get('cookie'), SESSION_COOKIE_NAME);
   return verifySessionToken(token);
+}
+
+export interface VerifiedDbSession {
+  id: string;
+  role: SessionRole;
+  isAdmin: boolean;
+}
+
+function isGateEnforcedInEnv(): boolean {
+  if (process.env.ENFORCE_PASSWORD_GATE === 'true') return true;
+  if (process.env.ENFORCE_PASSWORD_GATE === 'false') return false;
+  return Boolean(
+    process.env.SITE_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD_HASH?.trim(),
+  );
+}
+
+/**
+ * Verifies both the HMAC cookie signature AND the active unrevoked row in the
+ * Postgres `sessions` table (`revoked_at is null and expires_at > now()`).
+ * When the password gate is not enforced (open local/sandbox preview), provisions
+ * and verifies a real preview session row in `sessions` so all database routes
+ * still validate against the `sessions` table.
+ */
+export async function verifyDatabaseSession(
+  headers: Headers,
+  rawIp?: string | null,
+): Promise<VerifiedDbSession | null> {
+  await ensureDatabaseMigrated();
+  const payload = await verifyRequestSession(headers);
+
+  if (payload?.sid) {
+    const res = await executeSql<{
+      id: string;
+      is_admin: boolean;
+      expires_at: string;
+      revoked_at: string | null;
+    }>(
+      `select id, is_admin, expires_at, revoked_at
+       from sessions
+       where id = $1::uuid
+         and revoked_at is null
+         and expires_at > now()
+       limit 1`,
+      [payload.sid],
+    );
+    const row = res.rows[0];
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.id,
+      role: row.is_admin ? 'admin' : payload.role,
+      isAdmin: Boolean(row.is_admin),
+    };
+  }
+
+  // If password gate is enforced, a missing or legacy cookie without a valid DB session row is rejected.
+  if (isGateEnforcedInEnv()) {
+    return null;
+  }
+
+  // Open preview mode: ensure and verify an active preview session row in `sessions`
+  if (globalForAuth.__PR_PREVIEW_SESSION_ID__) {
+    const check = await executeSql<{ id: string; is_admin: boolean }>(
+      `select id, is_admin
+       from sessions
+       where id = $1::uuid
+         and revoked_at is null
+         and expires_at > now()
+       limit 1`,
+      [globalForAuth.__PR_PREVIEW_SESSION_ID__],
+    );
+    if (check.rows[0]) {
+      return {
+        id: check.rows[0].id,
+        role: check.rows[0].is_admin ? 'admin' : 'user',
+        isAdmin: Boolean(check.rows[0].is_admin),
+      };
+    }
+  }
+
+  const ip = normalizeInetIp(rawIp);
+  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
+  const created = await executeSql<{ id: string; is_admin: boolean }>(
+    `insert into sessions (is_admin, ip, user_agent, expires_at)
+     values (true, $1::inet, $2, $3::timestamptz)
+     returning id, is_admin`,
+    [ip, headers.get('user-agent') ?? 'preview-client', expiresAt],
+  );
+  const row = created.rows[0];
+  if (!row) return null;
+  globalForAuth.__PR_PREVIEW_SESSION_ID__ = row.id;
+  return {
+    id: row.id,
+    role: 'admin',
+    isAdmin: Boolean(row.is_admin),
+  };
 }
 
 /**

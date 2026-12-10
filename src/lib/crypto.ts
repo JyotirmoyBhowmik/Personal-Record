@@ -1,8 +1,8 @@
-// Client-side Web Crypto utilities (AES-GCM 256-bit with PBKDF2-SHA256)
+// Client-side Web Crypto utilities (AES-GCM 256-bit with PBKDF2-SHA256, 310,000 iterations)
 
-const PBKDF2_ITERATIONS = 210_000;
+export const PBKDF2_ITERATIONS = 310_000;
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.byteLength; i++) {
     binary += String.fromCharCode(bytes[i]);
@@ -10,7 +10,7 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function fromBase64(b64: string): Uint8Array {
+export function fromBase64(b64: string): Uint8Array {
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -19,7 +19,11 @@ function fromBase64(b64: string): Uint8Array {
   return bytes;
 }
 
-async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+async function deriveKey(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations = PBKDF2_ITERATIONS,
+): Promise<CryptoKey> {
   const enc = new TextEncoder();
   const baseKey = await crypto.subtle.importKey(
     'raw',
@@ -32,7 +36,7 @@ async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKe
     {
       name: 'PBKDF2',
       salt: salt as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
       hash: 'SHA-256',
     },
     baseKey,
@@ -52,13 +56,17 @@ export interface EncryptedEnvelope {
   ciphertext: string;
 }
 
-export async function encryptString(plaintext: string, passphrase: string): Promise<EncryptedEnvelope> {
+export async function encryptString(
+  plaintext: string,
+  passphrase: string,
+  iterations = PBKDF2_ITERATIONS,
+): Promise<EncryptedEnvelope> {
   if (!passphrase || passphrase.length < 4) {
     throw new Error('Passphrase must be at least 4 characters.');
   }
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(passphrase, salt);
+  const key = await deriveKey(passphrase, salt, iterations);
   const encoded = new TextEncoder().encode(plaintext);
   const cipherBuffer = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
@@ -69,18 +77,25 @@ export async function encryptString(plaintext: string, passphrase: string): Prom
     v: 1,
     alg: 'AES-256-GCM',
     kdf: 'PBKDF2-SHA256',
-    iter: PBKDF2_ITERATIONS,
+    iter: iterations,
     salt: toBase64(salt),
     iv: toBase64(iv),
     ciphertext: toBase64(new Uint8Array(cipherBuffer)),
   };
 }
 
-export async function decryptString(envelope: EncryptedEnvelope, passphrase: string): Promise<string> {
+export async function decryptString(
+  envelope: EncryptedEnvelope,
+  passphrase: string,
+): Promise<string> {
   const salt = fromBase64(envelope.salt);
   const iv = fromBase64(envelope.iv);
   const ciphertext = fromBase64(envelope.ciphertext);
-  const key = await deriveKey(passphrase, salt);
+  const iterations =
+    typeof envelope.iter === 'number' && envelope.iter >= 10_000
+      ? envelope.iter
+      : PBKDF2_ITERATIONS;
+  const key = await deriveKey(passphrase, salt, iterations);
   try {
     const plainBuffer = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: iv as BufferSource },
@@ -93,10 +108,87 @@ export async function decryptString(envelope: EncryptedEnvelope, passphrase: str
   }
 }
 
-export async function hashPin(pin: string, saltHex?: string): Promise<{ hash: string; salt: string }> {
+/**
+ * Encrypts binary file attachments in the browser with AES-256-GCM (PBKDF2 310,000 iterations)
+ * before uploading ciphertext to /api/attachments.
+ */
+export async function encryptBinaryAttachment(
+  bytes: Uint8Array,
+  passphrase: string,
+  iterations = PBKDF2_ITERATIONS,
+): Promise<{
+  ciphertextBytes: Uint8Array;
+  ciphertextBase64: string;
+  iv: string;
+  salt: string;
+  iter: number;
+}> {
+  if (!passphrase || passphrase.length < 4) {
+    throw new Error('Vault passphrase must be at least 4 characters.');
+  }
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(passphrase, salt, iterations);
+  const cipherBuffer = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    bytes as BufferSource,
+  );
+  const ciphertextBytes = new Uint8Array(cipherBuffer);
+  return {
+    ciphertextBytes,
+    ciphertextBase64: toBase64(ciphertextBytes),
+    iv: toBase64(iv),
+    salt: toBase64(salt),
+    iter: iterations,
+  };
+}
+
+export async function decryptBinaryAttachment(
+  input: {
+    ciphertextBytes?: Uint8Array;
+    ciphertextBase64?: string;
+    iv: string;
+    salt: string;
+    iter?: number;
+  },
+  passphrase: string,
+): Promise<Uint8Array> {
+  const salt = fromBase64(input.salt);
+  const iv = fromBase64(input.iv);
+  const cipher =
+    input.ciphertextBytes ?? (input.ciphertextBase64 ? fromBase64(input.ciphertextBase64) : null);
+  if (!cipher) {
+    throw new Error('Missing encrypted attachment bytes.');
+  }
+  const iterations =
+    typeof input.iter === 'number' && input.iter >= 10_000 ? input.iter : PBKDF2_ITERATIONS;
+  const key = await deriveKey(passphrase, salt, iterations);
+  try {
+    const plainBuffer = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource },
+      key,
+      cipher as BufferSource,
+    );
+    return new Uint8Array(plainBuffer);
+  } catch {
+    throw new Error('Attachment decryption failed. Check your vault passphrase.');
+  }
+}
+
+export async function hashPin(
+  pin: string,
+  saltHex?: string,
+): Promise<{ hash: string; salt: string }> {
   const salt = saltHex ? fromBase64(saltHex) : crypto.getRandomValues(new Uint8Array(16));
   const enc = new TextEncoder();
-  const baseKey = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(pin),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  );
   const bits = await crypto.subtle.deriveBits(
     {
       name: 'PBKDF2',
@@ -113,7 +205,11 @@ export async function hashPin(pin: string, saltHex?: string): Promise<{ hash: st
   };
 }
 
-export async function verifyPin(pin: string, storedHash: string, storedSalt: string): Promise<boolean> {
+export async function verifyPin(
+  pin: string,
+  storedHash: string,
+  storedSalt: string,
+): Promise<boolean> {
   const { hash } = await hashPin(pin, storedSalt);
   if (hash.length !== storedHash.length) return false;
   let diff = 0;
