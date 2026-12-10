@@ -105,9 +105,19 @@ function checkNextPublicEnvVars() {
     }
   }
 
+// Public client-side CAPTCHA site keys are intentionally public (not secrets),
+// though their values are still scanned for accidental secret literals below.
+const ALLOWED_PUBLIC_SITE_KEY_VARS = new Set([
+  'NEXT_PUBLIC_TURNSTILE_SITE_KEY',
+  'NEXT_PUBLIC_HCAPTCHA_SITE_KEY',
+]);
+
   for (const [k, rawVal] of nextPublicEntries) {
     const v = rawVal || '';
-    if (/(SECRET|PASSWORD|TOKEN|KEY|HASH|DATABASE|DSN|PRIVATE|CREDENTIAL)/i.test(k)) {
+    if (
+      !ALLOWED_PUBLIC_SITE_KEY_VARS.has(k) &&
+      /(SECRET|PASSWORD|TOKEN|KEY|HASH|DATABASE|DSN|PRIVATE|CREDENTIAL)/i.test(k)
+    ) {
       errors.push(`Forbidden NEXT_PUBLIC_ variable name "${k}" looks like a secret.`);
     }
     if (
