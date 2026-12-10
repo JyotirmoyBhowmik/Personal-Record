@@ -10,12 +10,15 @@ import {
 import { recordModuleVisit } from '../../lib/db';
 import { useApp } from '../../context/AppContext';
 import { downloadTextFile, cn } from '../../lib/utils';
+import { parseCsv, toCsv } from '../../lib/csv';
 import { Button, Card, Input } from '../ui/primitives';
 
 interface ModuleShellProps {
   moduleId: string;
   exportData?: unknown;
   onImportData?: (parsed: unknown) => Promise<void> | void;
+  getCsvRows?: () => Array<Record<string, unknown>>;
+  onImportCsv?: (rows: Array<Record<string, string>>) => Promise<void> | void;
   actions?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -24,6 +27,8 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
   moduleId,
   exportData,
   onImportData,
+  getCsvRows,
+  onImportCsv,
   actions,
   children,
 }) => {
@@ -80,21 +85,44 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
         2,
       ),
     );
-    toast.success(`Exported ${title} data`);
+    toast.success(`Exported ${title} JSON`);
+  };
+
+  const handleExportCsv = () => {
+    if (!getCsvRows) return;
+    const rows = getCsvRows();
+    const filename = `${moduleId}-${new Date().toISOString().slice(0, 10)}.csv`;
+    downloadTextFile(filename, toCsv(rows), 'text/csv;charset=utf-8');
+    toast.success(`Exported ${title} CSV (${rows.length} rows)`);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !onImportData) return;
+    if (!file) return;
     try {
       const text = await file.text();
+      const isCsv = file.name.toLowerCase().endsWith('.csv') || file.type === 'text/csv';
+      if (isCsv && onImportCsv) {
+        const rows = parseCsv(text);
+        if (rows.length === 0) {
+          toast.error('CSV file has no data rows.');
+          return;
+        }
+        await onImportCsv(rows);
+        toast.success(`Imported ${rows.length} CSV rows into ${title}`);
+        return;
+      }
+      if (!onImportData) {
+        toast.error('JSON import is not configured for this module.');
+        return;
+      }
       const parsed = JSON.parse(text);
       const payload =
         parsed?.moduleId === moduleId && parsed?.data !== undefined ? parsed.data : parsed;
       await onImportData(payload);
-      toast.success(`Imported data into ${title}`);
+      toast.success(`Imported JSON into ${title}`);
     } catch {
-      toast.error('Invalid JSON file for this module.');
+      toast.error('Invalid JSON or CSV file for this module.');
     } finally {
       if (fileRef.current) fileRef.current.value = '';
     }
@@ -171,15 +199,21 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
             {exportData !== undefined && (
               <Button variant="outline" size="sm" onClick={handleExport}>
                 <Download className="h-3.5 w-3.5" />
-                <span>Export</span>
+                <span>JSON</span>
               </Button>
             )}
-            {onImportData && (
+            {getCsvRows && (
+              <Button variant="outline" size="sm" onClick={handleExportCsv}>
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </Button>
+            )}
+            {(onImportData || onImportCsv) && (
               <>
                 <input
                   ref={fileRef}
                   type="file"
-                  accept="application/json,.json"
+                  accept={onImportCsv ? 'application/json,.json,.csv,text/csv' : 'application/json,.json'}
                   onChange={(e) => void handleImportFile(e)}
                   className="hidden"
                 />

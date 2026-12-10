@@ -556,33 +556,82 @@ export async function runDailyAlertScanAndDigest(options?: {
   try {
     const certsRes = await executeSql<{
       hostname: string;
+      port: number | null;
       valid_to: string | null;
+      domain_expiry: string | null;
+      dns_changed: boolean | null;
     }>(
-      `select hostname, valid_to::text as valid_to
+      `select hostname,
+              port,
+              valid_to::text as valid_to,
+              meta->>'domainExpiry' as domain_expiry,
+              coalesce((meta->'lastDnsDiff'->>'changed')::boolean, false) as dns_changed
        from tracked_certificates
-       where archived_at is null and valid_to is not null`,
+       where archived_at is null`,
     );
     for (const row of certsRes.rows) {
-      const days = daysBetween(nowMs, row.valid_to);
-      if (days === null) continue;
-      if (rules.certificateExpiry.enabled && shouldTriggerForDaysLeft(days, rules.certificateExpiry.leadDays)) {
+      const targetLabel = row.port && row.port !== 443 ? `${row.hostname}:${row.port}` : row.hostname;
+      if (row.valid_to && rules.certificateExpiry.enabled) {
+        const sslDays = daysBetween(nowMs, row.valid_to);
+        if (sslDays !== null && shouldTriggerForDaysLeft(sslDays, rules.certificateExpiry.leadDays)) {
+          alerts.push({
+            category: 'Certificate Expiry',
+            title: targetLabel,
+            detail: `TLS certificate expires in ${sslDays} day(s) (${row.valid_to.slice(0, 10)})`,
+            daysRemaining: sslDays,
+          });
+        }
+      }
+      if (row.domain_expiry && rules.domainExpiry.enabled) {
+        const domDays = daysBetween(nowMs, row.domain_expiry);
+        if (domDays !== null && shouldTriggerForDaysLeft(domDays, rules.domainExpiry.leadDays)) {
+          alerts.push({
+            category: 'Domain Expiry',
+            title: row.hostname,
+            detail: `Domain expires in ${domDays} day(s) (${row.domain_expiry.slice(0, 10)})`,
+            daysRemaining: domDays,
+          });
+        }
+      }
+      if (row.dns_changed) {
         alerts.push({
-          category: 'Certificate Expiry',
+          category: 'DNS Change Detected',
           title: row.hostname,
-          detail: `TLS certificate expires in ${days} day(s) (${row.valid_to})`,
-          daysRemaining: days,
-        });
-      } else if (rules.domainExpiry.enabled && shouldTriggerForDaysLeft(days, rules.domainExpiry.leadDays)) {
-        alerts.push({
-          category: 'Domain Expiry',
-          title: row.hostname,
-          detail: `Domain expires in ${days} day(s) (${row.valid_to})`,
-          daysRemaining: days,
+          detail: 'DNS snapshot records changed on the latest live check.',
         });
       }
     }
   } catch {
     // Table may be empty
+  }
+
+  // 1b. Upcoming Network Changes (`network_changes` scheduled within 24h)
+  try {
+    const chgRes = await executeSql<{
+      rfc_number: string;
+      title: string;
+      scheduled_start: string | null;
+      risk_level: string;
+    }>(
+      `select rfc_number, title, scheduled_start::text as scheduled_start, risk_level
+       from network_changes
+       where archived_at is null
+         and status in ('approved', 'cab_review', 'in_progress')
+         and scheduled_start is not null`,
+    );
+    for (const row of chgRes.rows) {
+      const days = daysBetween(nowMs, row.scheduled_start);
+      if (days !== null && days >= 0 && days <= 1) {
+        alerts.push({
+          category: 'Network Change Window',
+          title: `${row.rfc_number}: ${row.title}`,
+          detail: `Scheduled (${row.risk_level} risk) starting ${row.scheduled_start?.slice(0, 16)}`,
+          daysRemaining: days,
+        });
+      }
+    }
+  } catch {
+    // Ignore
   }
 
   // 2. Document Expiry (`vault_documents`)
@@ -701,6 +750,37 @@ export async function runDailyAlertScanAndDigest(options?: {
             category: 'Credit Card Due',
             title: row.card_name,
             detail: `Bill due in ${days} day(s) (Day ${row.due_day})`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  // 5b. FD / RD Maturity Reminders (`fd_sip_instruments`, 30 & 7 days before maturity)
+  const fdRule = rules.fdMaturity ?? { enabled: true, leadDays: [30, 7] };
+  if (fdRule.enabled) {
+    try {
+      const fdRes = await executeSql<{
+        institution: string;
+        name: string;
+        instrument_type: string;
+        maturity_date: string | null;
+        maturity_amount: string | null;
+      }>(
+        `select institution, name, instrument_type, maturity_date::text as maturity_date, maturity_amount::text as maturity_amount
+         from fd_sip_instruments
+         where archived_at is null and status = 'active' and maturity_date is not null`,
+      );
+      for (const row of fdRes.rows) {
+        const days = daysBetween(nowMs, row.maturity_date);
+        if (days !== null && shouldTriggerForDaysLeft(days, fdRule.leadDays)) {
+          alerts.push({
+            category: 'FD / RD Maturity',
+            title: `${row.institution} · ${row.name || row.instrument_type.toUpperCase()}`,
+            detail: `Matures in ${days} day(s) (${row.maturity_date})${row.maturity_amount ? ` · ₹${Number(row.maturity_amount).toLocaleString('en-IN')}` : ''}`,
             daysRemaining: days,
           });
         }

@@ -89,7 +89,7 @@ describe('Firewall Rule Reviewer Parser', () => {
     const res = auditFirewallConfig(nsg, 'auto');
     expect(res.detectedFormat).toBe('azure-nsg');
     expect(res.rules).toHaveLength(2);
-    expect(res.findings.some((f) => f.category === 'Overly Permissive' && f.severity === 'Critical')).toBe(true);
+    expect(res.findings.some((f) => f.category === 'Any-Any Rule' && f.severity === 'Critical')).toBe(true);
     expect(res.findings.some((f) => f.category === 'Shadowed Rule' && f.ruleName === 'Deny-SSH-Shadowed')).toBe(true);
   });
 
@@ -115,7 +115,7 @@ end`;
     const res = auditFirewallConfig(cli, 'auto');
     expect(res.detectedFormat).toBe('fortinet');
     expect(res.findings.some((f) => f.ruleName === 'Expose-RDP' && f.severity === 'Critical')).toBe(true);
-    expect(res.findings.some((f) => f.ruleName === 'Old-Disabled' && f.category === 'Unused / Disabled')).toBe(true);
+    expect(res.findings.some((f) => f.ruleName === 'Old-Disabled' && f.category === 'Disabled / Stale Rule')).toBe(true);
   });
 
   it('parses AWS Security Group JSON exposing PostgreSQL to 0.0.0.0/0', () => {
@@ -147,7 +147,7 @@ describe('Secrets & Credential Scanner', () => {
     const findings = scanForSecrets(sample);
     expect(findings.length).toBeGreaterThanOrEqual(4);
     expect(findings.some((f) => f.type === 'AWS Access Key ID')).toBe(true);
-    expect(findings.some((f) => f.type === 'Database Connection String with Credentials')).toBe(true);
+    expect(findings.some((f) => f.type === 'Database URL with Credentials')).toBe(true);
     expect(findings.some((f) => f.type === 'Private Key Block (PEM)')).toBe(true);
     expect(findings.every((f) => !f.redactedMatch.includes('SuperSecretPass99!'))).toBe(true);
   });

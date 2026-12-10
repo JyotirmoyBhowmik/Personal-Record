@@ -141,17 +141,20 @@ export const EmptyState: React.FC<{
   description: string;
   actionLabel?: string;
   onAction?: () => void;
-}> = ({ title, description, actionLabel, onAction }) => (
+  action?: React.ReactNode;
+}> = ({ title, description, actionLabel, onAction, action }) => (
   <div className="rounded-lg border border-dashed border-border bg-card/50 px-6 py-12 text-center">
     <h3 className="text-base font-semibold text-foreground">{title}</h3>
     <p className="mt-1.5 text-sm text-muted-foreground max-w-md mx-auto">{description}</p>
-    {actionLabel && onAction && (
+    {action ? (
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">{action}</div>
+    ) : actionLabel && onAction ? (
       <div className="mt-5">
         <Button onClick={onAction} size="sm">
           {actionLabel}
         </Button>
       </div>
-    )}
+    ) : null}
   </div>
 );
 
@@ -166,4 +169,28 @@ export const StatusText: React.FC<{
     neutral: 'text-muted-foreground',
   };
   return <span className={cn('text-xs font-medium whitespace-nowrap', styles[tone])}>{children}</span>;
+};
+
+export const Badge: React.FC<{
+  tone?: 'ok' | 'warn' | 'danger' | 'neutral';
+  className?: string;
+  children: React.ReactNode;
+}> = ({ tone = 'neutral', className, children }) => {
+  const styles: Record<string, string> = {
+    ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+    warn: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+    danger: 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300',
+    neutral: 'border-border bg-muted/60 text-muted-foreground',
+  };
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap',
+        styles[tone],
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
 };

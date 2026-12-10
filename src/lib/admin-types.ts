@@ -24,6 +24,7 @@ export interface AlertRulesConfig {
   warrantyExpiry: { enabled: boolean; leadDays: number[] };
   subscriptionRenewal: { enabled: boolean; leadDays: number[] };
   creditCardDue: { enabled: boolean; leadDays: number[] };
+  fdMaturity?: { enabled: boolean; leadDays: number[] };
   maintenanceDue: { enabled: boolean; leadDays: number[] };
   drTestOverdue: { enabled: boolean; leadDays: number[] };
   appointmentReminders: { enabled: boolean; leadDays: number[] };
@@ -38,6 +39,7 @@ export const DEFAULT_ALERT_RULES: AlertRulesConfig = {
   warrantyExpiry: { enabled: true, leadDays: [60, 30] },
   subscriptionRenewal: { enabled: true, leadDays: [7, 1] },
   creditCardDue: { enabled: true, leadDays: [5, 1] },
+  fdMaturity: { enabled: true, leadDays: [30, 7] },
   maintenanceDue: { enabled: true, leadDays: [7, 1] },
   drTestOverdue: { enabled: true, leadDays: [14, 3] },
   appointmentReminders: { enabled: true, leadDays: [1] },
@@ -45,7 +47,16 @@ export const DEFAULT_ALERT_RULES: AlertRulesConfig = {
   shoppingReminders: { enabled: true },
 };
 
+export interface SurchargeSlab {
+  fy: string;
+  regime: 'new' | 'old';
+  minIncome: number;
+  maxIncome: number | null;
+  ratePct: number;
+}
+
 export interface ReferenceDataConfig {
+  verificationNotice?: string;
   taxSlabs: Array<{
     fy: string;
     regime: 'new' | 'old';
@@ -53,6 +64,7 @@ export interface ReferenceDataConfig {
     maxIncome: number | null;
     ratePct: number;
   }>;
+  surchargeSlabs?: SurchargeSlab[];
   cessAndRebate: {
     fy: string;
     healthEducationCessPct: number;
@@ -62,6 +74,9 @@ export interface ReferenceDataConfig {
     oldRegimeMaxRebate: number;
     standardDeductionNew: number;
     standardDeductionOld: number;
+    cap80C?: number;
+    cap80CCD1B?: number;
+    capHomeLoan24b?: number;
   };
   gstRates: Array<{
     ratePct: number;
@@ -102,8 +117,27 @@ export interface ReferenceDataConfig {
   }>;
 }
 
+export const DEFAULT_SURCHARGE_SLABS: SurchargeSlab[] = [
+  { fy: '2025-26', regime: 'new', minIncome: 5000000, maxIncome: 10000000, ratePct: 10 },
+  { fy: '2025-26', regime: 'new', minIncome: 10000000, maxIncome: 20000000, ratePct: 15 },
+  { fy: '2025-26', regime: 'new', minIncome: 20000000, maxIncome: null, ratePct: 25 },
+  { fy: '2025-26', regime: 'old', minIncome: 5000000, maxIncome: 10000000, ratePct: 10 },
+  { fy: '2025-26', regime: 'old', minIncome: 10000000, maxIncome: 20000000, ratePct: 15 },
+  { fy: '2025-26', regime: 'old', minIncome: 20000000, maxIncome: 50000000, ratePct: 25 },
+  { fy: '2025-26', regime: 'old', minIncome: 50000000, maxIncome: null, ratePct: 37 },
+  { fy: '2026-27', regime: 'new', minIncome: 5000000, maxIncome: 10000000, ratePct: 10 },
+  { fy: '2026-27', regime: 'new', minIncome: 10000000, maxIncome: 20000000, ratePct: 15 },
+  { fy: '2026-27', regime: 'new', minIncome: 20000000, maxIncome: null, ratePct: 25 },
+  { fy: '2026-27', regime: 'old', minIncome: 5000000, maxIncome: 10000000, ratePct: 10 },
+  { fy: '2026-27', regime: 'old', minIncome: 10000000, maxIncome: 20000000, ratePct: 15 },
+  { fy: '2026-27', regime: 'old', minIncome: 20000000, maxIncome: 50000000, ratePct: 25 },
+  { fy: '2026-27', regime: 'old', minIncome: 50000000, maxIncome: null, ratePct: 37 },
+];
+
 export const DEFAULT_REFERENCE_DATA: ReferenceDataConfig = {
+  verificationNotice: 'Verify with the Income Tax Department (incometaxindia.gov.in)',
   taxSlabs: [
+    // FY 2025-26 (Union Budget 2025)
     { fy: '2025-26', regime: 'new', minIncome: 0, maxIncome: 400000, ratePct: 0 },
     { fy: '2025-26', regime: 'new', minIncome: 400000, maxIncome: 800000, ratePct: 5 },
     { fy: '2025-26', regime: 'new', minIncome: 800000, maxIncome: 1200000, ratePct: 10 },
@@ -115,9 +149,22 @@ export const DEFAULT_REFERENCE_DATA: ReferenceDataConfig = {
     { fy: '2025-26', regime: 'old', minIncome: 250000, maxIncome: 500000, ratePct: 5 },
     { fy: '2025-26', regime: 'old', minIncome: 500000, maxIncome: 1000000, ratePct: 20 },
     { fy: '2025-26', regime: 'old', minIncome: 1000000, maxIncome: null, ratePct: 30 },
+    // FY 2026-27 (verify with the Income Tax Department)
+    { fy: '2026-27', regime: 'new', minIncome: 0, maxIncome: 400000, ratePct: 0 },
+    { fy: '2026-27', regime: 'new', minIncome: 400000, maxIncome: 800000, ratePct: 5 },
+    { fy: '2026-27', regime: 'new', minIncome: 800000, maxIncome: 1200000, ratePct: 10 },
+    { fy: '2026-27', regime: 'new', minIncome: 1200000, maxIncome: 1600000, ratePct: 15 },
+    { fy: '2026-27', regime: 'new', minIncome: 1600000, maxIncome: 2000000, ratePct: 20 },
+    { fy: '2026-27', regime: 'new', minIncome: 2000000, maxIncome: 2400000, ratePct: 25 },
+    { fy: '2026-27', regime: 'new', minIncome: 2400000, maxIncome: null, ratePct: 30 },
+    { fy: '2026-27', regime: 'old', minIncome: 0, maxIncome: 250000, ratePct: 0 },
+    { fy: '2026-27', regime: 'old', minIncome: 250000, maxIncome: 500000, ratePct: 5 },
+    { fy: '2026-27', regime: 'old', minIncome: 500000, maxIncome: 1000000, ratePct: 20 },
+    { fy: '2026-27', regime: 'old', minIncome: 1000000, maxIncome: null, ratePct: 30 },
   ],
+  surchargeSlabs: DEFAULT_SURCHARGE_SLABS,
   cessAndRebate: {
-    fy: '2025-26',
+    fy: '2026-27',
     healthEducationCessPct: 4,
     newRegime87ALimit: 1200000,
     newRegimeMaxRebate: 60000,
@@ -125,6 +172,9 @@ export const DEFAULT_REFERENCE_DATA: ReferenceDataConfig = {
     oldRegimeMaxRebate: 12500,
     standardDeductionNew: 75000,
     standardDeductionOld: 50000,
+    cap80C: 150000,
+    cap80CCD1B: 50000,
+    capHomeLoan24b: 200000,
   },
   gstRates: [
     { ratePct: 0, category: 'Exempt / Essential Goods', hsnSacExamples: '0401, 1001', defaultActive: true },
@@ -160,7 +210,7 @@ export const DEFAULT_REFERENCE_DATA: ReferenceDataConfig = {
       id: 'seed-initial',
       section: 'all',
       actor: 'system',
-      summary: 'Initialized FY 2025-26 Indian tax slabs, GST SAC codes, cloud SKUs, and security pattern libraries.',
+      summary: 'Initialized FY 2025-26 & FY 2026-27 Indian tax slabs (verify with the Income Tax Department), GST SAC codes, cloud SKUs, and security pattern libraries.',
       changedAt: '2026-04-01T00:00:00.000Z',
     },
   ],

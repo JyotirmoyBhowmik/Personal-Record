@@ -330,50 +330,77 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     route: '/personal/tax-tds',
     icon: IndianRupee,
     keywords: ['tax', 'tds', 'india', 'itr', 'salary', 'hra', '80c', '80d', 'new regime', 'old regime'],
-    searchableFields: ['basicSalary', 'tdsAlreadyPaid'],
+    searchableFields: ['fy', 'basicSalary', 'tdsAlreadyPaid'],
     sensitive: true,
     offlineCapable: true,
     quickAdd: { label: 'Update Tax Plan', route: '/personal/tax-tds?action=add' },
     getSummary: async () => {
       const obj = asObj(await readState('tax-tds'));
       if (!obj) return 'Not configured';
-      const gross =
-        num(obj.basicSalary) +
-        num(obj.hraReceived) +
-        num(obj.specialAllowance) +
-        num(obj.bonusAndOther);
-      return gross > 0 ? `${formatInrCompact(gross)} gross` : 'Draft saved';
+      const sal = asObj(obj.salary);
+      const gross = sal
+        ? (num(sal.basic) + num(sal.hra) + num(sal.specialAllowance) + num(sal.otherAllowancesMonthly)) * 12 +
+          num(sal.ltaAnnual) +
+          num(sal.bonusAnnual)
+        : num(obj.basicSalary) + num(obj.hraReceived) + num(obj.specialAllowance) + num(obj.bonusAndOther);
+      const fy = str(obj.fy) || '2026-27';
+      return gross > 0 ? `FY ${fy} · ${formatInrCompact(gross)} gross` : `FY ${fy} draft`;
     },
     extractRecords: (data) => {
       const obj = asObj(data);
       if (!obj) return [];
-      const gross =
-        num(obj.basicSalary) +
-        num(obj.hraReceived) +
-        num(obj.specialAllowance) +
-        num(obj.bonusAndOther);
+      const sal = asObj(obj.salary);
+      const gross = sal
+        ? (num(sal.basic) + num(sal.hra) + num(sal.specialAllowance) + num(sal.otherAllowancesMonthly)) * 12 +
+          num(sal.ltaAnnual) +
+          num(sal.bonusAnnual)
+        : num(obj.basicSalary) + num(obj.hraReceived) + num(obj.specialAllowance) + num(obj.bonusAndOther);
+      const fy = str(obj.fy) || '2026-27';
       return [
         {
           recordId: 'tax-profile',
           moduleId: 'tax-tds',
-          title: 'FY Tax & TDS Profile',
+          title: `FY ${fy} Tax & TDS Profile`,
           subtitle: `Gross salary ${formatInrCompact(gross)}`,
           fields: {
-            basicSalary: str(obj.basicSalary),
-            tdsAlreadyPaid: str(obj.tdsAlreadyPaid),
-            summary: `Gross ${gross} HRA ${str(obj.hraReceived)} 80C ${str(obj.section80C)}`,
+            fy,
+            basicSalary: sal ? str(num(sal.basic) * 12) : str(obj.basicSalary),
+            tdsAlreadyPaid: Array.isArray(obj.monthlyTds)
+              ? String((obj.monthlyTds as unknown[]).reduce<number>((s, v) => s + num(v), 0))
+              : str(obj.tdsAlreadyPaid),
+            summary: `FY ${fy} Gross ${gross} Form 16 26AS AIS TDS`,
           },
           route: '/personal/tax-tds',
         },
       ];
     },
+    getAttentionItems: (data) => {
+      const obj = asObj(data);
+      if (!obj) return [];
+      const checks = asArray(obj.checklist);
+      const pending = checks.filter((c) => !c.done).length;
+      if (pending > 0 && checks.length > 0) {
+        return [
+          {
+            id: 'tax-reconcile',
+            moduleId: 'tax-tds',
+            moduleTitle: 'Tax & TDS Helper',
+            title: `Form 16 / 26AS reconciliation (${pending} left)`,
+            detail: `FY ${str(obj.fy) || '2026-27'} · Complete checklist before filing`,
+            severity: 'info',
+            route: '/personal/tax-tds',
+          },
+        ];
+      }
+      return [];
+    },
     help: {
       summary:
-        'Compare Indian income tax liability under the New Regime (FY 2025-26/2026-27 slabs with ₹75,000 standard deduction and Section 87A rebate up to ₹12L) against the Old Regime with Chapter VI-A deductions.',
+        'Compare Indian income tax liability under New vs Old regimes using Admin-managed tax slabs, surcharge, 87A rebate, and 4% cess. Estimate only — not tax advice.',
       tips: [
-        'Enter annual salary components (Basic, HRA, Special Allowance, Bonus) and rent paid to compute HRA exemption automatically.',
-        'Include 80C (EPF/PPF/ELSS up to ₹1.5L), 80D health insurance, 80CCD(1B) NPS, and Section 24(b) home loan interest.',
-        'Export your scenario as JSON to archive tax projections across financial years.',
+        'Enter monthly salary components, other income, and monthly TDS deducted to track shortfall/refund and Advance Tax due dates.',
+        'Edit tax slabs for any FY under Admin -> Reference Data and verify with the Income Tax Department.',
+        'Export or import your monthly TDS schedule as JSON or CSV.',
       ],
     },
   },
@@ -384,14 +411,14 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'finance',
     accentColor: 'emerald',
     title: 'FD & SIP Ladder Planner',
-    shortDescription: 'Plan Fixed Deposit maturities and monthly SIP rungs with renewal reminders.',
+    shortDescription: 'FD, RD, and SIP ladder with gap view, TDS estimate, XIRR from manual NAVs & 30d/7d alerts.',
     route: '/personal/fd-sip-ladder',
     icon: CalendarClock,
-    keywords: ['fd', 'fixed deposit', 'sip', 'ladder', 'maturity', 'bank', 'interest', 'savings'],
-    searchableFields: ['institution', 'kind', 'notes'],
+    keywords: ['fd', 'rd', 'fixed deposit', 'recurring deposit', 'sip', 'ladder', 'maturity', 'xirr', 'bank'],
+    searchableFields: ['institution', 'name', 'kind', 'notes'],
     sensitive: true,
     offlineCapable: true,
-    quickAdd: { label: 'Add FD / SIP Rung', route: '/personal/fd-sip-ladder?action=add' },
+    quickAdd: { label: 'Add FD / RD / SIP Rung', route: '/personal/fd-sip-ladder?action=add' },
     getSummary: async () => {
       const list = asArray(await readState('fd-sip-ladder'));
       return list.length ? plural(list.length, 'rung') : 'No rungs yet';
@@ -399,29 +426,34 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     extractRecords: buildGenericArrayExtractor(
       'fd-sip-ladder',
       '/personal/fd-sip-ladder',
-      ['institution', 'kind'],
+      ['institution', 'name', 'kind'],
       ['kind', 'notes'],
-      ['institution', 'kind', 'notes', 'amount', 'startDate'],
+      ['institution', 'name', 'kind', 'notes', 'amount', 'startDate'],
     ),
     getAttentionItems: (data) => {
       const items = asArray(data);
       const alerts: AttentionItem[] = [];
       for (const item of items) {
-        if (str(item.kind) !== 'FD') continue;
-        const start = new Date(str(item.startDate));
-        if (Number.isNaN(start.getTime())) continue;
-        const maturity = new Date(start);
-        maturity.setMonth(maturity.getMonth() + num(item.tenureMonths));
-        const days = daysUntilDate(maturity.toISOString());
-        if (days !== null && days >= -7 && days <= 60) {
+        const kind = str(item.kind).toUpperCase();
+        if (kind !== 'FD' && kind !== 'RD') continue;
+        let maturityIso = str(item.endDate);
+        if (!maturityIso) {
+          const start = new Date(str(item.startDate));
+          if (Number.isNaN(start.getTime())) continue;
+          const maturity = new Date(start);
+          maturity.setMonth(maturity.getMonth() + num(item.tenureMonths));
+          maturityIso = maturity.toISOString();
+        }
+        const days = daysUntilDate(maturityIso);
+        if (days !== null && days >= -7 && days <= 30) {
           const id = str(item.id) || str(item.institution);
           alerts.push({
             id: `fd-${id}`,
             moduleId: 'fd-sip-ladder',
             moduleTitle: 'FD & SIP Ladder',
-            title: `${str(item.institution) || 'Fixed Deposit'} matures`,
+            title: `${str(item.institution) || kind} ${kind} matures`,
             detail: days < 0 ? `Matured ${Math.abs(days)}d ago` : days === 0 ? 'Matures today' : `In ${days} days`,
-            severity: days <= 14 ? 'high' : 'medium',
+            severity: days <= 7 ? 'high' : 'medium',
             route: recordUrl('/personal/fd-sip-ladder', id),
           });
         }
@@ -430,10 +462,10 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     },
     help: {
       summary:
-        'Track Indian bank Fixed Deposits (quarterly compounding) and Equity/Debt SIP ladders in one chronological maturity timeline.',
+        'Plan Indian bank Fixed Deposits, Recurring Deposits, and stepped-up Mutual Fund SIPs with a 12-month ladder-gap view and manual NAV XIRR.',
       tips: [
-        'Add FDs with start date, tenure in months, and interest rate to see exact maturity value and upcoming renewal dates.',
-        'Switch to SIP entries to project corpus at expected XIRR/CAGR with optional annual step-up.',
+        'Use the 12-month Ladder Gap view to spot months with zero FD/RD maturity.',
+        'Open any SIP row to enter dated NAV points and compute annualized Decimal XIRR.',
       ],
     },
   },
@@ -444,11 +476,11 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'finance',
     accentColor: 'emerald',
     title: 'Mutual Fund & Portfolio Tracker',
-    shortDescription: 'Holdings, unrealized gains, CAGR estimates, and asset rebalancing alerts.',
+    shortDescription: 'Holdings, AMFI NAV sync, returns, CAGR, and target allocation drift alerts.',
     route: '/personal/portfolio-tracker',
     icon: TrendingUp,
-    keywords: ['mutual fund', 'portfolio', 'equity', 'debt', 'gold', 'nifty', 'rebalance', 'nav', 'cagr'],
-    searchableFields: ['name', 'assetClass'],
+    keywords: ['mutual fund', 'portfolio', 'equity', 'debt', 'gold', 'nifty', 'rebalance', 'nav', 'amfi', 'cagr'],
+    searchableFields: ['name', 'schemeCode', 'assetClass'],
     sensitive: true,
     offlineCapable: true,
     quickAdd: { label: 'Add Holding', route: '/personal/portfolio-tracker?action=add' },
@@ -469,17 +501,49 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
           moduleId: 'portfolio-tracker',
           title: str(h.name) || `Holding ${idx + 1}`,
           subtitle: `${str(h.assetClass)} · ${formatInrCompact(num(h.currentValue))}`,
-          fields: { name: str(h.name), assetClass: str(h.assetClass) },
+          fields: {
+            name: str(h.name),
+            schemeCode: str(h.schemeCode),
+            assetClass: str(h.assetClass),
+          },
           route: recordUrl('/personal/portfolio-tracker', recordId),
         };
       });
     },
+    getAttentionItems: (data) => {
+      const obj = asObj(data);
+      const holdings = asArray(obj?.holdings);
+      const targets = asObj(obj?.targets);
+      if (!holdings.length || !targets) return [];
+      const threshold = num(obj?.driftThresholdPct) || 5;
+      const total = holdings.reduce((s, h) => s + num(h.currentValue), 0);
+      if (total <= 0) return [];
+      const alerts: AttentionItem[] = [];
+      for (const cls of ['Equity', 'Debt', 'Gold', 'International']) {
+        const val = holdings
+          .filter((h) => str(h.assetClass) === cls)
+          .reduce((s, h) => s + num(h.currentValue), 0);
+        const drift = (val / total) * 100 - num(targets[cls]);
+        if (Math.abs(drift) >= threshold) {
+          alerts.push({
+            id: `pf-drift-${cls}`,
+            moduleId: 'portfolio-tracker',
+            moduleTitle: 'Portfolio Tracker',
+            title: `${cls} drifted ${drift > 0 ? '+' : ''}${drift.toFixed(1)}%`,
+            detail: `Exceeds ±${threshold}% target allocation threshold`,
+            severity: 'medium',
+            route: '/personal/portfolio-tracker',
+          });
+        }
+      }
+      return alerts;
+    },
     help: {
       summary:
-        'Monitor Indian mutual funds, ETFs, stocks, EPF/PPF, and gold allocations against your target asset mix.',
+        'Monitor Indian mutual funds, ETFs, EPF/PPF, and gold allocations against your target mix with optional AMFI NAV sync.',
       tips: [
-        'Set target percentages for Equity, Debt, Gold, and International assets to automatically flag drift beyond 5%.',
-        'Update current NAV or market value to view absolute gain, annualized return, and exact buy/sell rupee amounts to rebalance.',
+        'Add a 6-digit AMFI scheme code to any mutual fund to sync NAVs in one tap (falls back gracefully to manual NAVs).',
+        'Adjust target percentages and drift threshold to see exact rupee Buy/Trim rebalancing steps.',
       ],
     },
   },
@@ -490,11 +554,11 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'finance',
     accentColor: 'emerald',
     title: 'Credit Card Rewards & Bill Optimizer',
-    shortDescription: 'Billing due dates, reward point values, and best-card picker by spend category.',
+    shortDescription: 'Last-4-only card register, fee waivers, reward caps, due dates, and best-card picker.',
     route: '/personal/card-optimizer',
     icon: CreditCard,
-    keywords: ['credit card', 'rewards', 'points', 'hdfc', 'axis', 'amex', 'icici', 'bill', 'due date'],
-    searchableFields: ['name', 'issuer'],
+    keywords: ['credit card', 'rewards', 'points', 'hdfc', 'axis', 'amex', 'icici', 'bill', 'due date', 'last4'],
+    searchableFields: ['name', 'issuer', 'last4'],
     sensitive: true,
     offlineCapable: true,
     quickAdd: { label: 'Add Credit Card', route: '/personal/card-optimizer?action=add' },
@@ -506,9 +570,33 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
       'card-optimizer',
       '/personal/card-optimizer',
       ['name'],
-      ['issuer'],
-      ['name', 'issuer'],
+      ['issuer', 'last4'],
+      ['name', 'issuer', 'last4'],
     ),
+    getAttentionItems: (data) => {
+      const cards = asArray(data);
+      const todayDay = new Date().getDate();
+      const alerts: AttentionItem[] = [];
+      for (const c of cards) {
+        const dueDay = num(c.dueDay);
+        const bill = num(c.currentBill);
+        if (!dueDay || bill <= 0) continue;
+        const diff = dueDay >= todayDay ? dueDay - todayDay : 30 - todayDay + dueDay;
+        if (diff <= 7) {
+          const id = str(c.id) || str(c.name);
+          alerts.push({
+            id: `cc-due-${id}`,
+            moduleId: 'card-optimizer',
+            moduleTitle: 'Credit Cards',
+            title: `${str(c.name)} bill due`,
+            detail: `${formatInrCompact(bill)} · Due day ${dueDay} (~${diff}d)`,
+            severity: diff <= 3 ? 'high' : 'medium',
+            route: recordUrl('/personal/card-optimizer', id),
+          });
+        }
+      }
+      return alerts;
+    },
     help: {
       summary:
         'Avoid late fees and maximize effective return rate across Indian credit cards (HDFC, Axis, Amex, ICICI, SBI, etc.).',
@@ -1274,12 +1362,44 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
       ['date', 'reading'],
       ['utility', 'date', 'reading', 'billAmount'],
     ),
+    getAttentionItems: (data) => {
+      const readings = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const utility of ['Electricity', 'Water', 'PNG Gas']) {
+        const series = readings
+          .filter((r) => str(r.utility) === utility)
+          .sort((a, b) => str(a.date).localeCompare(str(b.date)));
+        if (series.length < 3) continue;
+        const deltas: number[] = [];
+        for (let i = 1; i < series.length; i++) {
+          deltas.push(Math.max(0, num(series[i].reading) - num(series[i - 1].reading)));
+        }
+        const latest = deltas[deltas.length - 1];
+        const prior = deltas.slice(Math.max(0, deltas.length - 7), -1).filter((d) => d > 0);
+        if (prior.length > 0) {
+          const avg = prior.reduce((s, d) => s + d, 0) / prior.length;
+          if (latest >= avg * 1.25) {
+            const pct = Math.round(((latest - avg) / avg) * 100);
+            alerts.push({
+              id: `util-spike-${utility}`,
+              moduleId: 'utility-meters',
+              moduleTitle: 'Utility Meters',
+              title: `${utility} usage spike (+${pct}%)`,
+              detail: `Latest ${latest} vs 6-mo avg ${Math.round(avg)}`,
+              severity: 'medium',
+              route: '/personal/money/bills/utilities',
+            });
+          }
+        }
+      }
+      return alerts;
+    },
     help: {
       summary:
-        'Log periodic utility meter readings and bill amounts to spot abnormal usage spikes (>25% above trailing average).',
+        'Log periodic utility meter readings and bill amounts to spot abnormal usage spikes (≥25% above 6-month average) and estimate Indian slab tariffs.',
       tips: [
         'Enter cumulative meter readings (kWh, kL, or SCM) and the tool automatically computes delta units and ₹ per unit.',
-        'Use the meter filter to inspect electricity, water, piped gas, or solar export trends independently.',
+        'Use the Electricity slab estimator to compare expected DISCOM bills against actual invoices.',
       ],
     },
   },
@@ -1371,11 +1491,40 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     quickAdd: { label: 'Add Shared Expense', route: '/personal/expense-splitter?action=add' },
     getSummary: async () => {
       const obj = asObj(await readState('expense-splitter'));
+      const groups = asArray(obj?.groups);
+      if (groups.length > 0) {
+        const totalExp = groups.reduce((s, g) => s + asArray(g.expenses).length, 0);
+        return `${plural(groups.length, 'group')} · ${plural(totalExp, 'expense')}`;
+      }
       const expenses = asArray(obj?.expenses);
       return expenses.length ? plural(expenses.length, 'expense') : 'No expenses yet';
     },
     extractRecords: (data) => {
       const obj = asObj(data);
+      const groups = asArray(obj?.groups);
+      if (groups.length > 0) {
+        const out: SearchableRecord[] = [];
+        for (const g of groups) {
+          const gName = str(g.name);
+          for (const [idx, e] of asArray(g.expenses).entries()) {
+            const recordId = str(e.id) || `exp-${idx}`;
+            out.push({
+              recordId,
+              moduleId: 'expense-splitter',
+              title: str(e.description) || `Expense ${idx + 1}`,
+              subtitle: `${gName} · Paid by ${str(e.paidBy)} · ${str(e.currency) || 'INR'} ${str(e.amount)}`,
+              fields: {
+                description: str(e.description),
+                paidBy: str(e.paidBy),
+                groupName: gName,
+              },
+              route: recordUrl('/personal/expense-splitter', recordId),
+              updatedAt: str(e.date) || undefined,
+            });
+          }
+        }
+        return out;
+      }
       const groupName = str(obj?.groupName);
       const expenses = asArray(obj?.expenses);
       return expenses.map((e, idx) => {
@@ -1397,10 +1546,10 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     },
     help: {
       summary:
-        'Record group expenses across trips or flatmates in INR or foreign currencies with automatic exchange conversion and minimum-transfer settlement.',
+        'Split group expenses across trips or flatmates in INR or foreign currencies with equal, exact, percentage, or share splits, settlement records, and UPI payment links.',
       tips: [
-        'Create a group (e.g., Goa Trip or Household), add participants, and log expenses with equal or custom splits.',
-        'Review the Settlement Plan to clear all balances in the fewest possible UPI transfers.',
+        'Add member UPI IDs so minimal settlement transfers include one-tap upi://pay deep links.',
+        'Click Settle Up on any suggested transfer to log a settlement record and zero out balances.',
       ],
     },
   },
@@ -1413,21 +1562,56 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'network-security',
     accentColor: 'rose',
     title: 'Firewall Rule Reviewer',
-    shortDescription: 'Audit Palo Alto, Fortinet, Azure NSG & AWS SG exports for risk & shadowed rules.',
+    shortDescription: 'Audit Palo Alto (XML/set/CSV), FortiGate, Azure NSG & AWS SG configs locally.',
     route: '/professional/firewall-reviewer',
     icon: ShieldAlert,
-    keywords: ['firewall', 'palo alto', 'fortinet', 'nsg', 'aws', 'security group', 'audit', 'rules'],
-    searchableFields: ['vendor', 'rule'],
+    keywords: ['firewall', 'palo alto', 'fortigate', 'fortinet', 'nsg', 'aws', 'security group', 'audit', 'rules', 'cidr', 'shadowed'],
+    searchableFields: ['rulesetName', 'vendor', 'status'],
     sensitive: true,
     offlineCapable: true,
     quickAdd: { label: 'Run Rule Audit', route: '/professional/firewall-reviewer?action=add' },
-    getSummary: async () => 'Local audit ready',
+    getSummary: async () => {
+      const reviews = asArray(await readState('firewall-reviewer'));
+      if (!reviews.length) return 'Local audit ready';
+      const critical = reviews.reduce((sum, r) => sum + num(r.criticalCount), 0);
+      return critical > 0
+        ? `${plural(reviews.length, 'review')} · ${critical} critical`
+        : plural(reviews.length, 'review');
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'firewall-reviewer',
+      '/professional/firewall-reviewer',
+      ['rulesetName'],
+      ['vendor', 'riskScore'],
+      ['rulesetName', 'vendor', 'status'],
+    ),
+    getAttentionItems: (data) => {
+      const reviews = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const r of reviews) {
+        const crit = num(r.criticalCount);
+        const status = str(r.status);
+        if (crit > 0 && status !== 'remediated') {
+          const id = str(r.id) || str(r.rulesetName);
+          alerts.push({
+            id: `fw-crit-${id}`,
+            moduleId: 'firewall-reviewer',
+            moduleTitle: 'Firewall Rule Reviewer',
+            title: `${str(r.rulesetName) || 'Firewall audit'}: ${crit} critical finding(s)`,
+            detail: `${str(r.vendor)} · Risk score ${num(r.riskScore)}/100`,
+            severity: 'high',
+            route: recordUrl('/professional/firewall-reviewer', id),
+          });
+        }
+      }
+      return alerts.slice(0, 5);
+    },
     help: {
       summary:
-        'Parse firewall exports 100% locally in the browser to flag overly permissive rules (Any/0.0.0.0/0 on admin ports), shadowed rules, and unused/disabled entries.',
+        'Parse firewall exports 100% locally in the browser to flag any-any rules, 0.0.0.0/0 exposure, risky ports, shadowed/redundant/overlapping rules, zero-hit rules, and missing logging.',
       tips: [
-        'Upload or paste Palo Alto CSV/XML, FortiGate CLI config, Azure NSG JSON, or AWS Security Group JSON.',
-        'Every finding includes a plain-language explanation and remediation guidance ready for audit tickets.',
+        'Upload or paste Palo Alto XML/set/CSV, FortiGate CLI config, Azure NSG JSON, or AWS Security Group JSON.',
+        'Saved review history excludes raw configs by default unless you explicitly opt in.',
       ],
     },
   },
@@ -1438,16 +1622,23 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'network-security',
     accentColor: 'rose',
     title: 'Certificate & Domain Tracker',
-    shortDescription: 'Live SSL/TLS & DNS checks with expiry alerts via Email, WhatsApp, or Telegram.',
+    shortDescription: 'Live TLS handshake, RDAP domain expiry & DNS change tracking with alerts.',
     route: '/professional/cert-domain-tracker',
     icon: GlobeLock,
-    keywords: ['ssl', 'tls', 'certificate', 'domain', 'dns', 'rdap', 'expiry', 'dmarc'],
-    searchableFields: ['hostname', 'issuer', 'dnsSummary'],
+    keywords: ['ssl', 'tls', 'certificate', 'domain', 'dns', 'rdap', 'expiry', 'dmarc', 'caa', 'spf'],
+    searchableFields: ['hostname', 'issuer', 'dnsSummary', 'sslExpiry', 'domainExpiry'],
     offlineCapable: false,
     quickAdd: { label: 'Track Domain', route: '/professional/cert-domain-tracker?action=add' },
     getSummary: async () => {
       const domains = asArray(await readState('cert-domain-tracker'));
-      return domains.length ? plural(domains.length, 'domain') : 'No domains tracked';
+      if (!domains.length) return 'No domains tracked';
+      const expiring = domains.filter((d) => {
+        const days = daysUntilDate(str(d.sslExpiry));
+        return days !== null && days <= 30;
+      }).length;
+      return expiring > 0
+        ? `${plural(domains.length, 'asset')} · ${expiring} expiring`
+        : plural(domains.length, 'asset');
     },
     extractRecords: buildGenericArrayExtractor(
       'cert-domain-tracker',
@@ -1461,6 +1652,8 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
       const alerts: AttentionItem[] = [];
       for (const d of domains) {
         const host = str(d.hostname);
+        const port = num(d.port) || 443;
+        const label = port === 443 ? host : `${host}:${port}`;
         const id = str(d.id) || host;
         const sslDays = daysUntilDate(str(d.sslExpiry));
         if (sslDays !== null && sslDays <= 30) {
@@ -1468,9 +1661,33 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
             id: `ssl-${id}`,
             moduleId: 'cert-domain-tracker',
             moduleTitle: 'Cert & Domain Tracker',
-            title: `TLS cert for ${host}`,
+            title: `TLS cert for ${label}`,
             detail: sslDays < 0 ? `Expired ${Math.abs(sslDays)}d ago` : `Expires in ${sslDays}d`,
             severity: sslDays <= 14 ? 'high' : 'medium',
+            route: recordUrl('/professional/cert-domain-tracker', id),
+          });
+        }
+        const domDays = daysUntilDate(str(d.domainExpiry));
+        if (domDays !== null && domDays <= 60) {
+          alerts.push({
+            id: `dom-${id}`,
+            moduleId: 'cert-domain-tracker',
+            moduleTitle: 'Cert & Domain Tracker',
+            title: `Domain renewal for ${host}`,
+            detail: domDays < 0 ? `Expired ${Math.abs(domDays)}d ago` : `Renews in ${domDays}d`,
+            severity: domDays <= 14 ? 'high' : 'medium',
+            route: recordUrl('/professional/cert-domain-tracker', id),
+          });
+        }
+        const dnsDiff = asObj(d.lastDnsDiff);
+        if (dnsDiff?.changed) {
+          alerts.push({
+            id: `dns-${id}`,
+            moduleId: 'cert-domain-tracker',
+            moduleTitle: 'Cert & Domain Tracker',
+            title: `DNS records changed on ${host}`,
+            detail: 'A/AAAA/MX/TXT/CAA snapshot differs from previous check',
+            severity: 'medium',
             route: recordUrl('/professional/cert-domain-tracker', id),
           });
         }
@@ -1479,10 +1696,10 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     },
     help: {
       summary:
-        'Monitor TLS certificate validity, issuer, SANs, domain renewal dates, and DNS records (A, AAAA, MX, TXT/DMARC) via the serverless inspector.',
+        'Monitor TLS certificate validity, issuer, SANs, chain, RDAP domain renewal dates, and DNS records (A, AAAA, MX, NS, TXT/SPF/DMARC, CAA) with history and scheduled cron alerts.',
       tips: [
-        'Click "Check Live" on any domain to run a real TLS handshake and DNS lookup (private IP ranges are blocked for safety).',
-        'Trigger expiry alerts via Telegram Bot webhook, WhatsApp click-to-chat, or Email.',
+        'Supports custom host:port endpoints (e.g. mail.example.com:993) with strict SSRF/private-IP blocking.',
+        'DNS diffs highlight any record changes automatically on subsequent checks.',
       ],
     },
   },
@@ -1493,45 +1710,80 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'network-security',
     accentColor: 'rose',
     title: 'Network Change Planner',
-    shortDescription: 'MOP checklists, pre-checks, rollback steps & post-change validation report.',
+    shortDescription: 'CAB-ready RFC templates, timestamped checklists, .ics invites & comms drafts.',
     route: '/professional/network-change-planner',
     icon: GitBranch,
-    keywords: ['mop', 'change', 'cab', 'rollback', 'bgp', 'cutover', 'network', 'checklist'],
-    searchableFields: ['title', 'ticketId', 'scope', 'owner'],
+    keywords: ['mop', 'change', 'rfc', 'cab', 'rollback', 'bgp', 'vlan', 'cutover', 'ics', 'checklist'],
+    searchableFields: ['title', 'rfcNumber', 'systems', 'owner', 'status'],
     offlineCapable: true,
-    quickAdd: { label: 'Edit MOP', route: '/professional/network-change-planner?action=add' },
+    quickAdd: { label: 'New Change RFC', route: '/professional/network-change-planner?action=add' },
     getSummary: async () => {
-      const obj = asObj(await readState('network-change-planner'));
-      const steps = asArray(obj?.steps);
-      if (!steps.length) return 'No active MOP';
-      const done = steps.filter((s) => Boolean(s.done)).length;
-      return `${done}/${steps.length} steps done`;
+      const raw = await readState('network-change-planner');
+      const list = Array.isArray(raw) ? asArray(raw) : raw ? [asObj(raw)!].filter(Boolean) : [];
+      if (!list.length) return 'No active changes';
+      const active = list.filter((p) => !['completed', 'cancelled', 'rolled_back'].includes(str(p.status)));
+      return active.length
+        ? `${plural(active.length, 'active change')}`
+        : `${plural(list.length, 'change')} logged`;
     },
     extractRecords: (data) => {
-      const obj = asObj(data);
-      if (!obj || !str(obj.title)) return [];
-      return [
-        {
-          recordId: str(obj.ticketId) || 'active-mop',
-          moduleId: 'network-change-planner',
-          title: str(obj.title),
-          subtitle: `${str(obj.ticketId)} · ${str(obj.riskLevel)}`,
-          fields: {
-            title: str(obj.title),
-            ticketId: str(obj.ticketId),
-            scope: str(obj.scope),
-            owner: str(obj.owner),
-          },
-          route: '/professional/network-change-planner',
-        },
-      ];
+      const list = Array.isArray(data) ? asArray(data) : data ? [asObj(data)!].filter(Boolean) : [];
+      return list
+        .filter((p) => str(p.title))
+        .map((p, idx) => {
+          const id = str(p.id) || str(p.rfcNumber) || `chg-${idx}`;
+          return {
+            recordId: id,
+            moduleId: 'network-change-planner',
+            title: str(p.title),
+            subtitle: `${str(p.rfcNumber || p.ticketId)} · ${str(p.riskLevel)} · ${str(p.status || 'draft')}`,
+            fields: {
+              title: str(p.title),
+              rfcNumber: str(p.rfcNumber || p.ticketId),
+              systems: str(p.systems || p.scope),
+              owner: str(p.owner),
+              status: str(p.status),
+            },
+            route: recordUrl('/professional/network-change-planner', id),
+          };
+        });
+    },
+    getAttentionItems: (data) => {
+      const list = Array.isArray(data) ? asArray(data) : [];
+      const alerts: AttentionItem[] = [];
+      const now = Date.now();
+      for (const p of list) {
+        const status = str(p.status);
+        if (['completed', 'cancelled', 'rolled_back'].includes(status)) continue;
+        const startStr = str(p.windowStart || p.scheduledStart);
+        if (!startStr) continue;
+        const startMs = Date.parse(startStr);
+        if (!Number.isFinite(startMs)) continue;
+        const hoursUntil = (startMs - now) / (3600 * 1000);
+        if (hoursUntil >= -2 && hoursUntil <= 48) {
+          const id = str(p.id) || str(p.rfcNumber);
+          alerts.push({
+            id: `chg-${id}`,
+            moduleId: 'network-change-planner',
+            moduleTitle: 'Network Change Planner',
+            title: `${str(p.rfcNumber)}: ${str(p.title)}`,
+            detail:
+              hoursUntil <= 0
+                ? 'Maintenance window active now'
+                : `Starts in ${Math.round(hoursUntil)}h · ${str(p.riskLevel).toUpperCase()} risk`,
+            severity: hoursUntil <= 6 ? 'high' : 'medium',
+            route: recordUrl('/professional/network-change-planner', id),
+          });
+        }
+      }
+      return alerts;
     },
     help: {
       summary:
-        'Structure CAB-ready Method of Procedure (MOP) documents for firewall cutovers, BGP migrations, or core switch upgrades.',
+        'Plan and execute firewall rule additions, VLAN changes, and core router/switch upgrades with timestamped verification checklists, evidence notes, .ics invites, and comms drafts.',
       tips: [
-        'Track pre-change baselines, step-by-step execution checks, trigger criteria for rollback, and post-change validation sign-off.',
-        'Export the completed report directly to Markdown or print cleanly to PDF.',
+        'Launch any of the 3 templates to pre-populate Pre-Check, Execution, Post-Check, and Rollback steps.',
+        'Export an RFC 5545 .ics calendar file, Markdown report, or PDF straight from the toolbar.',
       ],
     },
   },
@@ -1542,20 +1794,54 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'network-security',
     accentColor: 'rose',
     title: 'Phishing & Link Checker',
-    shortDescription: 'Inspect suspicious URLs, redirect chains, email headers & risk verdicts.',
+    shortDescription: 'Inspect suspicious URLs, redirects, RDAP age, lookalikes & email headers.',
     route: '/professional/phishing-checker',
     icon: Fish,
-    keywords: ['phishing', 'url', 'link', 'redirect', 'spf', 'dkim', 'dmarc', 'headers'],
-    searchableFields: ['url'],
+    keywords: ['phishing', 'url', 'link', 'redirect', 'spf', 'dkim', 'dmarc', 'headers', 'homograph', 'punycode'],
+    searchableFields: ['targetUrl', 'hostname', 'verdict'],
     offlineCapable: false,
     quickAdd: { label: 'Inspect URL', route: '/professional/phishing-checker?action=add' },
-    getSummary: async () => 'Inspector ready',
+    getSummary: async () => {
+      const items = asArray(await readState('phishing-checker'));
+      if (!items.length) return 'Inspector ready';
+      const highRisk = items.filter((i) => str(i.verdict) === 'High Risk' || str(i.verdict) === 'malicious').length;
+      return highRisk > 0
+        ? `${plural(items.length, 'inspection')} · ${highRisk} high risk`
+        : plural(items.length, 'inspection');
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'phishing-checker',
+      '/professional/phishing-checker',
+      ['targetUrl'],
+      ['verdict', 'hostname'],
+      ['targetUrl', 'hostname', 'verdict'],
+    ),
+    getAttentionItems: (data) => {
+      const items = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const i of items.slice(0, 5)) {
+        const verdict = str(i.verdict);
+        if (verdict === 'High Risk' || verdict === 'malicious') {
+          const id = str(i.id) || str(i.targetUrl);
+          alerts.push({
+            id: `phish-${id}`,
+            moduleId: 'phishing-checker',
+            moduleTitle: 'Phishing & Link Checker',
+            title: `High-risk indicator: ${str(i.hostname || i.targetUrl)}`,
+            detail: `Score ${num(i.riskScore)}/100 · Do not open directly`,
+            severity: 'high',
+            route: recordUrl('/professional/phishing-checker', id),
+          });
+        }
+      }
+      return alerts.slice(0, 3);
+    },
     help: {
       summary:
-        'Evaluate suspicious links and pasted email headers for redirect hops, punycode/lookalike domains, missing SPF/DKIM/DMARC, and credential-harvesting lures.',
+        'Evaluate suspicious URLs and raw RFC 5322 email headers for redirect hops, punycode/homograph lookalikes, RDAP domain age, TLS cert age, and SPF/DKIM/DMARC mismatches.',
       tips: [
-        'URL inspection runs server-side with strict private-IP blocking so your browser never directly touches a suspicious destination.',
-        'Paste raw email headers or body text for instant authentication and urgency heuristic scoring.',
+        'Server-side inspection uses HEAD-only requests pinned to verified public IPs (private/metadata IPs blocked).',
+        'Optional external reputation lookup stays disabled unless you configure an API key in Admin and check the box.',
       ],
     },
   },
@@ -1566,21 +1852,21 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'network-security',
     accentColor: 'rose',
     title: 'Secrets & Credential Scanner',
-    shortDescription: 'In-browser regex + Shannon entropy scanner for leaked keys, tokens & passwords.',
+    shortDescription: '100% in-browser text, file & .zip scanner with hash-only suppressions & CI hooks.',
     route: '/professional/secrets-scanner',
     icon: KeyRound,
-    keywords: ['secrets', 'scanner', 'entropy', 'api key', 'env', 'credentials', 'token', 'leak'],
+    keywords: ['secrets', 'scanner', 'entropy', 'api key', 'env', 'credentials', 'token', 'leak', 'zip', 'pre-commit'],
     searchableFields: ['pattern'],
     sensitive: true,
     offlineCapable: true,
-    quickAdd: { label: 'Scan Text / File', route: '/professional/secrets-scanner?action=add' },
-    getSummary: async () => 'Zero-upload ready',
+    quickAdd: { label: 'Scan Locally', route: '/professional/secrets-scanner?action=add' },
+    getSummary: async () => '100% browser-only',
     help: {
       summary:
-        'Scan pasted configs, `.env` files, Terraform plans, or uploaded source files entirely inside your browser—zero bytes leave your machine.',
+        'Scan pasted snippets, local files, or .zip archives strictly inside your browser—nothing ever touches the server or database.',
       tips: [
-        'Detects AWS keys, GCP API keys, GitHub/GitLab PATs, Stripe keys, Slack tokens, private keys, JWTs, DB connection strings, and high-entropy assignments.',
-        'Redacts matched secret previews by default so you can safely share findings in tickets.',
+        'Detects AWS, GCP, Azure, GitHub, Slack, Stripe, JWT, PEM private keys, DB URLs, and high-entropy assignments.',
+        'Suppress false positives using non-reversible hashes stored locally, and export ready-to-use Git pre-commit hooks or GitHub Actions.',
       ],
     },
   },
@@ -1718,25 +2004,57 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
   {
     id: 'config-log-analyzer',
     section: 'professional',
-    category: 'Cloud & Platform',
-    group: 'cloud-ops',
-    accentColor: 'cyan',
+    category: 'Network & Security',
+    group: 'network-security',
+    accentColor: 'rose',
     title: 'Config & Log Analyzer',
-    shortDescription: 'Summarize Cisco, Palo Alto, Linux & app logs with likely root causes & next steps.',
+    shortDescription: 'In-browser log clustering, spike timeline, noise-free config diff & security linter.',
     route: '/professional/config-log-analyzer',
     icon: TerminalSquare,
-    keywords: ['logs', 'syslog', 'cisco', 'palo alto', 'bgp', 'ospf', 'linux', 'rca'],
-    searchableFields: ['log'],
+    keywords: ['logs', 'syslog', 'cisco', 'fortigate', 'nginx', 'apache', 'diff', 'lint', 'bgp', 'ospf', 'rca'],
+    searchableFields: ['title', 'logSource', 'rootCauseSummary'],
     offlineCapable: true,
     aiPowered: true,
     quickAdd: { label: 'Analyze Logs', route: '/professional/config-log-analyzer?action=add' },
-    getSummary: async () => 'Parser ready',
+    getSummary: async () => {
+      const saved = asArray(await readState('config-log-analyzer'));
+      if (!saved.length) return 'Parser & linter ready';
+      return plural(saved.length, 'saved analysis', 'saved analyses');
+    },
+    extractRecords: buildGenericArrayExtractor(
+      'config-log-analyzer',
+      '/professional/config-log-analyzer',
+      ['title'],
+      ['logSource', 'errorCount'],
+      ['title', 'logSource', 'rootCauseSummary'],
+    ),
+    getAttentionItems: (data) => {
+      const saved = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const s of saved) {
+        const spikes = num(s.spikeCount);
+        const crit = num(s.criticalCount);
+        if ((spikes > 0 || crit > 0) && str(s.status) !== 'resolved') {
+          const id = str(s.id) || str(s.title);
+          alerts.push({
+            id: `log-${id}`,
+            moduleId: 'config-log-analyzer',
+            moduleTitle: 'Config & Log Analyzer',
+            title: str(s.title) || 'Log incident',
+            detail: `${crit} critical · ${num(s.errorCount)} errors${spikes ? ` · ${spikes} spike(s)` : ''}`,
+            severity: crit > 0 ? 'high' : 'medium',
+            route: recordUrl('/professional/config-log-analyzer', id),
+          });
+        }
+      }
+      return alerts.slice(0, 3);
+    },
     help: {
       summary:
-        'Parse syslog bursts, BGP flaps, OSPF drops, firewall denies, or stack traces locally to group recurring signatures and optionally diagnose with AI.',
+        'Parse Cisco IOS, FortiGate, Syslog, nginx/Apache, and application stack traces locally with error clustering, spike timelines, noise-free config diffing, and baseline security linting.',
       tips: [
-        'Automatically extracts severity counts (Emergency/Critical/Error/Warning), top IPs, and interface/daemon signatures.',
-        'Click "AI Root Cause Analysis" for deeper correlation and CLI verification commands.',
+        'Optional AI Root Cause summary automatically redacts IPs, emails, internal hostnames, and tokens before sending.',
+        'Save summarized analyses to Postgres without persisting sensitive raw logs.',
       ],
     },
   },

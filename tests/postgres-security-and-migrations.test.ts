@@ -34,7 +34,8 @@ describe('Postgres Migrations, Subnet Lockout Functions, Repository & Import Too
     );
     expect(rows.rows.length).toBe(firstRun.totalFiles);
     expect(rows.rows[0].filename).toBe('0001_security.sql');
-    expect(rows.rows[rows.rows.length - 1].filename).toBe('0011_professional_business.sql');
+    expect(rows.rows.map((r) => r.filename)).toContain('0011_professional_business.sql');
+    expect(rows.rows.map((r) => r.filename)).toContain('0012_professional_network_security_ext.sql');
   });
 
   it('locks the entire IPv4 /24 on the third failure, blocks sibling hosts in the same /24, and does not block a different /24', async () => {

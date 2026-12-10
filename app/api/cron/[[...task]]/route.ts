@@ -8,6 +8,7 @@ import {
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
 import { runDailyAlertScanAndDigest } from '../../../../src/lib/outbox-worker';
+import { parseAmfiNavText } from '../../../../src/lib/engines/moneyCalculators';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -65,6 +66,217 @@ async function handleCronRequest(
         expiredSessionsRevoked: expiredSessions.rowCount,
         ...digestResult,
         executedAt: digestResult.scannedAt,
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  if (taskName === 'amfi-nav') {
+    let updatedCount = 0;
+    let totalSchemes = 0;
+    let fallbackToManual = false;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      const res = await fetch('https://www.amfiindia.com/spages/NAVAll.txt', {
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Personal-Record/1.0 (+https://personal.jyotirmoyb.com)' },
+      });
+      clearTimeout(timeout);
+      if (res.ok) {
+        const navMap = parseAmfiNavText(await res.text());
+        totalSchemes = navMap.size;
+        const rows = await executeSql<{ id: string; symbol: string }>(
+          `select id, symbol from portfolio_holdings where archived_at is null and symbol ~ '^[0-9]{4,8}$'`,
+        );
+        for (const r of rows.rows) {
+          const hit = navMap.get(r.symbol.trim());
+          if (!hit) continue;
+          await executeSql(
+            `update portfolio_holdings
+             set current_price = $2,
+                 current_value = case when quantity > 0 then round(quantity * $2::numeric, 2) else current_value end,
+                 updated_at = now()
+             where id = $1::uuid`,
+            [r.id, hit.nav],
+          );
+          updatedCount++;
+        }
+      } else {
+        fallbackToManual = true;
+      }
+    } catch {
+      fallbackToManual = true;
+    }
+
+    await writeDatabaseAuditLog({
+      actor: 'cron',
+      action: 'cron.amfi_nav',
+      target: 'portfolio_holdings',
+      meta: { updatedCount, totalSchemes, fallbackToManual },
+      ip,
+    });
+
+    return NextResponse.json(
+      {
+        ok: true,
+        task: 'amfi-nav',
+        updatedCount,
+        totalSchemes,
+        fallbackToManual,
+        executedAt: new Date().toISOString(),
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  if (taskName === 'cert-check') {
+    const { handleCheckCertRequest } = await import('../../../../api/_lib/handlers');
+    const rows = await executeSql<{
+      id: string;
+      hostname: string;
+      port: number;
+      meta: Record<string, unknown> | null;
+    }>(
+      `select id, hostname, port, meta
+       from tracked_certificates
+       where archived_at is null
+       limit 30`,
+    );
+
+    let checkedCount = 0;
+    let changedDnsCount = 0;
+    let failedCount = 0;
+
+    for (const row of rows.rows) {
+      const prevMeta = (row.meta && typeof row.meta === 'object' ? row.meta : {}) as Record<string, unknown>;
+      const prevDns = prevMeta.dnsSnapshot as Record<string, string[]> | undefined;
+      const result = await handleCheckCertRequest({
+        hostname: row.hostname,
+        port: row.port || 443,
+        previousDns: prevDns,
+      });
+
+      if (result.status !== 200) {
+        failedCount++;
+        await executeSql(
+          `update tracked_certificates set status = 'unreachable', last_checked_at = now() where id = $1::uuid`,
+          [row.id],
+        );
+        continue;
+      }
+
+      const payload = result.json as {
+        cert?: {
+          issuer?: string;
+          subject?: string;
+          serialNumber?: string;
+          validFrom?: string;
+          validTo?: string;
+          daysRemaining?: number;
+          protocol?: string;
+          cipher?: string;
+          sans?: string[];
+          chain?: unknown[];
+        } | null;
+        dns?: {
+          a: string[];
+          aaaa: string[];
+          mx: string[];
+          ns: string[];
+          txt: string[];
+          spf: string | null;
+          dmarc: string[];
+          caa: string[];
+        };
+        dnsChanges?: { changed: boolean; added: string[]; removed: string[] };
+        rdap?: { expiresAt?: string | null; registrar?: string | null; registeredAt?: string | null };
+        checkedAt?: string;
+      };
+
+      const daysRem = payload.cert?.daysRemaining ?? null;
+      const nextStatus =
+        daysRem === null
+          ? 'unreachable'
+          : daysRem <= 0
+            ? 'expired'
+            : daysRem <= 30
+              ? 'expiring_soon'
+              : 'healthy';
+
+      const prevHistory = Array.isArray(prevMeta.history) ? prevMeta.history : [];
+      const nextHistory = [
+        ...prevHistory.slice(-29),
+        {
+          checkedAt: payload.checkedAt || new Date().toISOString(),
+          daysRemaining: daysRem,
+          status: nextStatus,
+          dnsChanged: Boolean(payload.dnsChanges?.changed),
+        },
+      ];
+
+      if (payload.dnsChanges?.changed) changedDnsCount++;
+
+      const nextMeta = {
+        ...prevMeta,
+        sans: payload.cert?.sans ?? prevMeta.sans ?? [],
+        chain: payload.cert?.chain ?? prevMeta.chain ?? [],
+        domainExpiry: payload.rdap?.expiresAt ?? prevMeta.domainExpiry ?? null,
+        registrar: payload.rdap?.registrar ?? prevMeta.registrar ?? null,
+        dnsSnapshot: payload.dns ?? prevMeta.dnsSnapshot ?? null,
+        lastDnsDiff: payload.dnsChanges ?? null,
+        history: nextHistory,
+      };
+
+      await executeSql(
+        `update tracked_certificates
+         set issuer = coalesce($2, issuer),
+             subject_cn = coalesce($3, subject_cn),
+             serial_number = coalesce($4, serial_number),
+             valid_from = coalesce($5::timestamptz, valid_from),
+             valid_to = coalesce($6::timestamptz, valid_to),
+             days_remaining = coalesce($7, days_remaining),
+             protocol = coalesce($8, protocol),
+             cipher = coalesce($9, cipher),
+             caa_present = $10,
+             status = $11,
+             last_checked_at = now(),
+             meta = $12::jsonb
+         where id = $1::uuid`,
+        [
+          row.id,
+          payload.cert?.issuer ?? null,
+          payload.cert?.subject ?? null,
+          payload.cert?.serialNumber ?? null,
+          payload.cert?.validFrom ? new Date(payload.cert.validFrom).toISOString() : null,
+          payload.cert?.validTo ? new Date(payload.cert.validTo).toISOString() : null,
+          daysRem,
+          payload.cert?.protocol ?? null,
+          payload.cert?.cipher ?? null,
+          Boolean(payload.dns?.caa?.length),
+          nextStatus,
+          JSON.stringify(nextMeta),
+        ],
+      );
+      checkedCount++;
+    }
+
+    await writeDatabaseAuditLog({
+      actor: 'cron',
+      action: 'cron.cert_check',
+      target: 'tracked_certificates',
+      meta: { checkedCount, changedDnsCount, failedCount },
+      ip,
+    });
+
+    return NextResponse.json(
+      {
+        ok: true,
+        task: 'cert-check',
+        checkedCount,
+        changedDnsCount,
+        failedCount,
+        executedAt: new Date().toISOString(),
       },
       { headers: { 'Cache-Control': 'no-store' } },
     );

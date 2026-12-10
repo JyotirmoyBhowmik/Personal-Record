@@ -1158,3 +1158,9 @@ create table if not exists inventory_movements (
 create index if not exists inventory_movements_sku_idx on inventory_movements (sku_id, occurred_at desc) where archived_at is null;
 drop trigger if exists trg_inventory_movements_updated_at on inventory_movements;
 create trigger trg_inventory_movements_updated_at before update on inventory_movements for each row execute function set_updated_at();
+
+-- 0012_professional_network_security_ext.sql
+alter table if exists firewall_reviews add column if not exists meta jsonb not null default '{}';
+alter table if exists network_changes add column if not exists meta jsonb not null default '{}';
+alter table if exists phishing_inspections add column if not exists meta jsonb not null default '{}';
+alter table if exists log_analyses add column if not exists meta jsonb not null default '{}';

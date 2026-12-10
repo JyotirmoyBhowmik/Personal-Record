@@ -1,8 +1,17 @@
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import tls from 'node:tls';
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
-import { assertPublicHostname } from './security';
+import {
+  assertPublicHostname,
+  checkRateLimit,
+  parseHostAndPort,
+} from './security';
+import { analyzeUrlStatically } from '../../src/lib/engines/phishingEngine';
+import { getResolvedSetting } from '../../src/lib/admin-settings';
 
 const aiRequestSchema = z.object({
   task: z.enum([
@@ -19,11 +28,23 @@ const aiRequestSchema = z.object({
 });
 
 const certRequestSchema = z.object({
-  hostname: z.string().min(3).max(253),
+  hostname: z.string().min(3).max(260),
+  port: z.number().int().min(1).max(65535).optional(),
+  previousDns: z
+    .object({
+      a: z.array(z.string()).optional(),
+      aaaa: z.array(z.string()).optional(),
+      mx: z.array(z.string()).optional(),
+      ns: z.array(z.string()).optional(),
+      txt: z.array(z.string()).optional(),
+      dmarc: z.array(z.string()).optional(),
+    })
+    .optional(),
 });
 
 const urlRequestSchema = z.object({
   url: z.string().url().max(2048),
+  checkReputation: z.boolean().optional(),
 });
 
 const notifyRequestSchema = z.object({
@@ -32,7 +53,24 @@ const notifyRequestSchema = z.object({
   message: z.string().min(1).max(1000),
 });
 
-function buildPrompt(task: z.infer<typeof aiRequestSchema>['task'], input: string, options: Record<string, string> = {}) {
+// Simple per-day counter for AI proxy quota protection
+const aiDailyUsage = new Map<string, number>();
+
+function checkAiDailyQuota(limit = 100): { allowed: boolean; used: number; limit: number } {
+  const dayKey = new Date().toISOString().slice(0, 10);
+  const used = aiDailyUsage.get(dayKey) ?? 0;
+  if (used >= limit) {
+    return { allowed: false, used, limit };
+  }
+  aiDailyUsage.set(dayKey, used + 1);
+  return { allowed: true, used: used + 1, limit };
+}
+
+function buildPrompt(
+  task: z.infer<typeof aiRequestSchema>['task'],
+  input: string,
+  options: Record<string, string> = {},
+) {
   switch (task) {
     case 'language_tutor':
       return {
@@ -46,12 +84,13 @@ function buildPrompt(task: z.infer<typeof aiRequestSchema>['task'], input: strin
       };
     case 'runbook':
       return {
-        system: `You are a Principal SRE & Network Architect. Convert these raw incident notes into a clean Markdown ${options.kind || 'Runbook'} titled "${options.title || 'Incident'}" with sections: Symptoms & Detection, Immediate Triage Commands, Mitigation Steps, and Prevention Follow-ups.`,
+        system: `You are a Principal SRE & Network Architect. Convert these raw incident notes into a clean Markdown ${options.kind || 'Runbook'} titled "${options.title || 'Incident'}" with sections: Symptoms & Detection, Immediate Triage Commands, Mitigation Steps, Rollback, and Prevention Follow-ups.`,
         contents: input,
       };
     case 'log_analyzer':
       return {
-        system: 'You are a Network & Security Architect. Summarize these logs, identify likely root causes ranked by probability, and provide exact CLI verification/remediation steps.',
+        system:
+          'You are a Principal Network & Security Architect. Summarize the provided logs/config findings, rank probable root causes by likelihood, and provide exact CLI verification and remediation steps. Keep it structured and actionable.',
         contents: input,
       };
     case 'meeting_actions':
@@ -73,14 +112,37 @@ export async function handleAiRequest(body: unknown) {
     return { status: 400, json: { error: 'Invalid AI request payload.', details: parsed.error.flatten() } };
   }
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  let apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+  let dailyLimit = 100;
+  try {
+    const dbKey = await getResolvedSetting('ai.gemini_api_key');
+    if (dbKey?.value?.trim()) apiKey = dbKey.value.trim();
+    const dbLimit = await getResolvedSetting('ai.daily_limit');
+    if (dbLimit?.value && Number.isFinite(Number(dbLimit.value))) {
+      dailyLimit = Math.max(5, Math.min(1000, Number(dbLimit.value)));
+    }
+  } catch {
+    // Fallback cleanly to env when DB is unavailable
+  }
+
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return {
       status: 200,
       json: {
         provider: 'fallback',
         text: '',
-        warning: 'GEMINI_API_KEY is not configured on the server; client fallback active.',
+        warning:
+          'AI assistant is not configured yet (no Gemini API key set on server). Local analysis remains fully active.',
+      },
+    };
+  }
+
+  const quota = checkAiDailyQuota(dailyLimit);
+  if (!quota.allowed) {
+    return {
+      status: 429,
+      json: {
+        error: `Daily AI request quota reached (${quota.used}/${quota.limit}). Try again tomorrow or raise ai.daily_limit in Admin.`,
       },
     };
   }
@@ -123,6 +185,7 @@ export async function handleAiRequest(body: unknown) {
       json: {
         provider: 'gemini',
         text: response.text || '',
+        quota: { used: quota.used, limit: quota.limit },
       },
     };
   } catch (err) {
@@ -138,13 +201,17 @@ function getRegistrableDomain(hostname: string): string {
   const parts = hostname.toLowerCase().replace(/\.$/, '').split('.').filter(Boolean);
   if (parts.length <= 2) return parts.join('.');
   const secondLevelCc = new Set(['co', 'in', 'org', 'net', 'gov', 'ac', 'edu', 'com']);
-  if (parts[parts.length - 1].length === 2 && secondLevelCc.has(parts[parts.length - 2]) && parts.length >= 3) {
+  if (
+    parts[parts.length - 1].length === 2 &&
+    secondLevelCc.has(parts[parts.length - 2]) &&
+    parts.length >= 3
+  ) {
     return parts.slice(-3).join('.');
   }
   return parts.slice(-2).join('.');
 }
 
-interface RdapInfo {
+export interface RdapInfo {
   domain: string;
   registeredAt: string | null;
   expiresAt: string | null;
@@ -161,6 +228,7 @@ async function fetchRdapInfo(hostname: string): Promise<RdapInfo> {
     ageDays: null,
     registrar: null,
   };
+  if (net.isIP(hostname)) return empty;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -199,78 +267,320 @@ async function fetchRdapInfo(hostname: string): Promise<RdapInfo> {
   }
 }
 
-function inspectTlsCert(
-  hostname: string,
-  resolvedIp?: string,
-): Promise<{
+export interface TlsInspectionResult {
   subject: string;
   issuer: string;
+  sans: string[];
   validFrom: string;
   validTo: string;
-} | null> {
+  daysRemaining: number;
+  certAgeDays: number;
+  serialNumber: string;
+  protocol: string | null;
+  cipher: string | null;
+  chain: Array<{ subject: string; issuer: string; validTo: string }>;
+}
+
+function inspectTlsCert(
+  hostname: string,
+  resolvedIp: string,
+  port = 443,
+): Promise<TlsInspectionResult | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const done = (val: TlsInspectionResult | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
     const socket = tls.connect(
       {
-        host: resolvedIp || hostname,
-        port: 443,
-        servername: hostname,
+        host: resolvedIp,
+        port,
+        servername: net.isIP(hostname) ? undefined : hostname,
         rejectUnauthorized: false,
-        timeout: 6000,
+        timeout: 5500,
       },
       () => {
-        const cert = socket.getPeerCertificate();
-        socket.end();
-        if (!cert || !cert.valid_to) {
-          resolve(null);
-          return;
+        try {
+          const cert = socket.getPeerCertificate(true);
+          const protocol = socket.getProtocol() || null;
+          const cipherInfo = socket.getCipher();
+          socket.end();
+
+          if (!cert || !cert.valid_to) {
+            done(null);
+            return;
+          }
+
+          const pick = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+          const sans = (cert.subjectaltname || '')
+            .split(',')
+            .map((s) => s.trim().replace(/^DNS:|^IP Address:/i, ''))
+            .filter(Boolean);
+
+          const validToMs = Date.parse(cert.valid_to);
+          const validFromMs = Date.parse(cert.valid_from);
+          const daysRemaining = Number.isFinite(validToMs)
+            ? Math.ceil((validToMs - Date.now()) / (24 * 3600 * 1000))
+            : 0;
+          const certAgeDays = Number.isFinite(validFromMs)
+            ? Math.max(0, Math.floor((Date.now() - validFromMs) / (24 * 3600 * 1000)))
+            : 0;
+
+          // Walk certificate chain safely (max 6 links, guard against self-signed cycles)
+          const chain: Array<{ subject: string; issuer: string; validTo: string }> = [];
+          const seenFingerprints = new Set<string>();
+          let cursor: tls.DetailedPeerCertificate | undefined = cert;
+          for (let depth = 0; depth < 6 && cursor && cursor.subject; depth++) {
+            const fp = cursor.fingerprint256 || cursor.serialNumber || `${depth}`;
+            if (seenFingerprints.has(fp)) break;
+            seenFingerprints.add(fp);
+            chain.push({
+              subject: pick(cursor.subject?.CN) || pick(cursor.subject?.O) || 'Unknown',
+              issuer: pick(cursor.issuer?.O) || pick(cursor.issuer?.CN) || 'Unknown CA',
+              validTo: cursor.valid_to || '',
+            });
+            cursor = cursor.issuerCertificate;
+          }
+
+          done({
+            subject: pick(cert.subject?.CN) || hostname,
+            issuer: pick(cert.issuer?.O) || pick(cert.issuer?.CN) || 'Unknown CA',
+            sans,
+            validFrom: cert.valid_from,
+            validTo: cert.valid_to,
+            daysRemaining,
+            certAgeDays,
+            serialNumber: cert.serialNumber || '',
+            protocol,
+            cipher: cipherInfo?.name || null,
+            chain,
+          });
+        } catch {
+          done(null);
         }
-        const pick = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
-        resolve({
-          subject: pick(cert.subject?.CN) || hostname,
-          issuer: pick(cert.issuer?.O) || pick(cert.issuer?.CN) || 'Unknown CA',
-          validFrom: cert.valid_from,
-          validTo: cert.valid_to,
-        });
       },
     );
-    socket.on('error', () => resolve(null));
+    socket.on('error', () => done(null));
     socket.on('timeout', () => {
       socket.destroy();
-      resolve(null);
+      done(null);
     });
   });
 }
 
-async function resolveDnsRecords(hostname: string) {
-  const [a, mx, txt, ns, dmarc] = await Promise.all([
+export interface DnsSnapshot {
+  a: string[];
+  aaaa: string[];
+  mx: string[];
+  ns: string[];
+  txt: string[];
+  spf: string | null;
+  dmarc: string[];
+  caa: string[];
+}
+
+async function resolveDnsRecords(hostname: string): Promise<DnsSnapshot> {
+  if (net.isIP(hostname)) {
+    return { a: [hostname], aaaa: [], mx: [], ns: [], txt: [], spf: null, dmarc: [], caa: [] };
+  }
+  const root = getRegistrableDomain(hostname);
+  const [a, aaaa, mx, txt, ns, dmarc, caa] = await Promise.all([
     dns.resolve4(hostname).catch(() => [] as string[]),
-    dns.resolveMx(hostname).then((r) => r.map((x) => `${x.priority} ${x.exchange}`)).catch(() => [] as string[]),
-    dns.resolveTxt(hostname).then((r) => r.map((chunks) => chunks.join('')).slice(0, 6)).catch(() => [] as string[]),
-    dns.resolveNs(getRegistrableDomain(hostname)).catch(() => [] as string[]),
-    dns.resolveTxt(`_dmarc.${getRegistrableDomain(hostname)}`).then((r) => r.map((c) => c.join(''))).catch(() => [] as string[]),
+    dns.resolve6(hostname).catch(() => [] as string[]),
+    dns
+      .resolveMx(hostname)
+      .then((r) => r.sort((x, y) => x.priority - y.priority).map((x) => `${x.priority} ${x.exchange}`))
+      .catch(() => [] as string[]),
+    dns
+      .resolveTxt(hostname)
+      .then((r) => r.map((chunks) => chunks.join('')).slice(0, 12))
+      .catch(() => [] as string[]),
+    dns.resolveNs(root).catch(() => [] as string[]),
+    dns
+      .resolveTxt(`_dmarc.${root}`)
+      .then((r) => r.map((c) => c.join('')))
+      .catch(() => [] as string[]),
+    dns
+      .resolveCaa(root)
+      .then((r) =>
+        r.map((c) => `${c.critical ? 'critical ' : ''}${c.issue || c.issuewild || c.iodef || ''}`.trim()),
+      )
+      .catch(() => [] as string[]),
   ]);
-  return { a, mx, txt, ns, dmarc };
+  const spf = txt.find((t) => /^v=spf1\b/i.test(t.trim())) ?? null;
+  return { a, aaaa, mx, ns, txt, spf, dmarc, caa };
+}
+
+export function diffDnsSnapshots(
+  prev: Partial<DnsSnapshot> | undefined,
+  next: DnsSnapshot,
+): { changed: boolean; added: string[]; removed: string[] } {
+  if (!prev) return { changed: false, added: [], removed: [] };
+  const keys: Array<keyof Pick<DnsSnapshot, 'a' | 'aaaa' | 'mx' | 'ns' | 'txt' | 'dmarc'>> = [
+    'a',
+    'aaaa',
+    'mx',
+    'ns',
+    'txt',
+    'dmarc',
+  ];
+  const added: string[] = [];
+  const removed: string[] = [];
+  for (const k of keys) {
+    const oldSet = new Set((prev[k] || []).map((v) => v.trim()));
+    const newSet = new Set((next[k] || []).map((v) => v.trim()));
+    for (const v of newSet) {
+      if (!oldSet.has(v)) added.push(`${k.toUpperCase()}: +${v}`);
+    }
+    for (const v of oldSet) {
+      if (!newSet.has(v)) removed.push(`${k.toUpperCase()}: -${v}`);
+    }
+  }
+  return { changed: added.length > 0 || removed.length > 0, added, removed };
 }
 
 export async function handleCheckCertRequest(body: unknown) {
   const parsed = certRequestSchema.safeParse(body);
   if (!parsed.success) {
-    return { status: 400, json: { error: 'Please provide a valid public hostname.' } };
+    return { status: 400, json: { error: 'Please provide a valid public hostname (optional :port).' } };
   }
 
   try {
-    const { hostname, addresses } = await assertPublicHostname(parsed.data.hostname);
+    const { hostname: cleanHost, port } = parseHostAndPort(parsed.data.hostname, parsed.data.port);
+
+    // Per-asset rate limit: max 6 live checks per minute per host:port
+    const assetLimit = checkRateLimit(`${cleanHost}:${port}`, 'check-cert-asset', 6, 60_000);
+    if (!assetLimit.allowed) {
+      return {
+        status: 429,
+        json: {
+          error: `Per-asset rate limit exceeded for ${cleanHost}:${port}. Retry in ${assetLimit.retryAfterSec}s.`,
+        },
+      };
+    }
+
+    const { hostname, addresses } = await assertPublicHostname(cleanHost);
     const [cert, dnsRecords, rdap] = await Promise.all([
-      inspectTlsCert(hostname, addresses[0]),
+      inspectTlsCert(hostname, addresses[0], port),
       resolveDnsRecords(hostname),
       fetchRdapInfo(hostname),
     ]);
+    const dnsChanges = diffDnsSnapshots(parsed.data.previousDns, dnsRecords);
+
     return {
       status: 200,
-      json: { hostname, cert, dns: dnsRecords, rdap, checkedAt: new Date().toISOString() },
+      json: {
+        hostname,
+        port,
+        resolvedIp: addresses[0],
+        cert,
+        dns: dnsRecords,
+        dnsChanges,
+        rdap,
+        checkedAt: new Date().toISOString(),
+      },
     };
   } catch (err) {
     return { status: 400, json: { error: err instanceof Error ? err.message : 'Host check rejected.' } };
+  }
+}
+
+/**
+ * Performs a single HEAD request pinned directly to a pre-validated resolved IP
+ * so DNS rebinding between assertPublicHostname() and connect() is impossible.
+ * Never reads body bytes or executes scripts.
+ */
+function safePinnedHeadRequest(
+  targetUrl: URL,
+  resolvedIp: string,
+  timeoutMs = 5000,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders }> {
+  return new Promise((resolve, reject) => {
+    const isHttps = targetUrl.protocol === 'https:';
+    const port = targetUrl.port ? Number(targetUrl.port) : isHttps ? 443 : 80;
+    const ipFamily = net.isIP(resolvedIp) === 6 ? 6 : 4;
+
+    const reqOptions: https.RequestOptions = {
+      protocol: targetUrl.protocol,
+      hostname: targetUrl.hostname,
+      port,
+      path: `${targetUrl.pathname || '/'}${targetUrl.search || ''}`,
+      method: 'HEAD',
+      headers: {
+        Host: targetUrl.host,
+        'User-Agent': 'personal.jyotirmoyb.com-link-inspector/1.0',
+        Accept: 'text/html,*/*;q=0.1',
+      },
+      timeout: timeoutMs,
+      lookup: (_h, _opts, cb) => {
+        cb(null, resolvedIp, ipFamily);
+      },
+    };
+
+    const mod = isHttps ? https : http;
+    const req = mod.request(reqOptions, (res) => {
+      res.destroy(); // Never download response body or attachments
+      resolve({ status: res.statusCode || 0, headers: res.headers });
+    });
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Request timed out while inspecting URL.'));
+    });
+    req.on('error', (err) => reject(err));
+    req.end();
+  });
+}
+
+async function optionalReputationLookup(targetUrl: string): Promise<{
+  enabled: boolean;
+  provider: string;
+  maliciousCount?: number;
+  suspiciousCount?: number;
+  summary?: string;
+}> {
+  let vtKey = '';
+  try {
+    const setting = await getResolvedSetting('security.virustotal_api_key');
+    vtKey = setting?.value?.trim() || '';
+  } catch {
+    vtKey = '';
+  }
+  if (!vtKey) {
+    return { enabled: false, provider: 'none' };
+  }
+  try {
+    const urlId = Buffer.from(targetUrl).toString('base64url').replace(/=+$/, '');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`https://www.virustotal.com/api/v3/urls/${encodeURIComponent(urlId)}`, {
+        signal: controller.signal,
+        headers: { 'x-apikey': vtKey },
+      });
+      if (!res.ok) {
+        return { enabled: true, provider: 'virustotal', summary: 'No prior VirusTotal record found.' };
+      }
+      const data = (await res.json()) as {
+        data?: { attributes?: { last_analysis_stats?: { malicious?: number; suspicious?: number } } };
+      };
+      const stats = data.data?.attributes?.last_analysis_stats;
+      const maliciousCount = stats?.malicious ?? 0;
+      const suspiciousCount = stats?.suspicious ?? 0;
+      return {
+        enabled: true,
+        provider: 'virustotal',
+        maliciousCount,
+        suspiciousCount,
+        summary: `VirusTotal: ${maliciousCount} malicious, ${suspiciousCount} suspicious engines.`,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return { enabled: true, provider: 'virustotal', summary: 'Reputation lookup timed out.' };
   }
 }
 
@@ -281,98 +591,148 @@ export async function handleAnalyzeUrlRequest(body: unknown) {
   }
 
   try {
+    const staticCheck = analyzeUrlStatically(parsed.data.url);
     let currentUrl = new URL(parsed.data.url);
     if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
       return { status: 400, json: { error: 'Only http:// and https:// URLs are allowed.' } };
     }
 
-    const redirects: { url: string; status: number }[] = [];
-    const signals: string[] = [];
+    const redirects: { url: string; status: number; resolvedIp?: string }[] = [];
+    const signals: string[] = staticCheck.findings.map((f) => f.reason);
+    let riskScore = staticCheck.score;
     let securityHeaders: Record<string, string | null> = {};
+    let finalResolvedIp = '';
 
     for (let hop = 0; hop < 5; hop++) {
-      await assertPublicHostname(currentUrl.hostname);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      let res: Response;
+      const checked = await assertPublicHostname(currentUrl.hostname);
+      finalResolvedIp = checked.addresses[0];
+
+      let res: { status: number; headers: http.IncomingHttpHeaders };
       try {
-        res = await fetch(currentUrl.toString(), {
-          method: 'HEAD',
-          redirect: 'manual',
-          signal: controller.signal,
-          headers: { 'User-Agent': 'personal.jyotirmoyb.com-link-inspector/1.0' },
-        });
-      } finally {
-        clearTimeout(timer);
+        res = await safePinnedHeadRequest(currentUrl, finalResolvedIp, 5000);
+      } catch {
+        redirects.push({ url: currentUrl.toString(), status: 0, resolvedIp: finalResolvedIp });
+        signals.push(`Hop ${hop + 1} (${currentUrl.hostname}) did not respond to HEAD within timeout.`);
+        break;
       }
 
-      redirects.push({ url: currentUrl.toString(), status: res.status });
+      redirects.push({
+        url: currentUrl.toString(),
+        status: res.status,
+        resolvedIp: finalResolvedIp,
+      });
+
+      const headerVal = (name: string) => {
+        const v = res.headers[name];
+        return Array.isArray(v) ? v.join('; ') : typeof v === 'string' ? v : null;
+      };
+
       securityHeaders = {
-        'strict-transport-security': res.headers.get('strict-transport-security'),
-        'content-security-policy': res.headers.get('content-security-policy'),
-        'x-frame-options': res.headers.get('x-frame-options'),
+        'strict-transport-security': headerVal('strict-transport-security'),
+        'content-security-policy': headerVal('content-security-policy'),
+        'x-frame-options': headerVal('x-frame-options'),
       };
 
       if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers.get('location');
+        const loc = headerVal('location');
         if (!loc) break;
         currentUrl = new URL(loc, currentUrl);
         if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
+          riskScore += 30;
           signals.push(`Blocked redirect to unsupported scheme: ${currentUrl.protocol}`);
           break;
         }
+        // Re-validate redirect destination immediately before next hop
+        await assertPublicHostname(currentUrl.hostname);
       } else {
         break;
       }
     }
 
     const finalHost = currentUrl.hostname.toLowerCase();
-    const [dnsRecords, rdap] = await Promise.all([resolveDnsRecords(finalHost), fetchRdapInfo(finalHost)]);
+    const finalPort = currentUrl.port
+      ? Number(currentUrl.port)
+      : currentUrl.protocol === 'https:'
+        ? 443
+        : 80;
 
-    let riskScore = 0;
-    if (currentUrl.protocol === 'http:') {
-      riskScore += 30;
-      signals.push('Final destination does not enforce HTTPS.');
-    }
-    if (finalHost.includes('xn--')) {
-      riskScore += 35;
-      signals.push('Punycode (IDN) domain detected — inspect carefully for lookalike characters.');
-    }
+    const [dnsRecords, rdap, cert, reputation] = await Promise.all([
+      resolveDnsRecords(finalHost),
+      fetchRdapInfo(finalHost),
+      currentUrl.protocol === 'https:' && finalResolvedIp
+        ? inspectTlsCert(finalHost, finalResolvedIp, finalPort)
+        : Promise.resolve(null),
+      parsed.data.checkReputation
+        ? optionalReputationLookup(currentUrl.toString())
+        : Promise.resolve<{
+            enabled: boolean;
+            provider: string;
+            maliciousCount?: number;
+            suspiciousCount?: number;
+            summary?: string;
+          }>({ enabled: false, provider: 'none' }),
+    ]);
+
     if (rdap.ageDays !== null && rdap.ageDays < 30) {
       riskScore += 35;
-      signals.push(`Newly registered domain (${rdap.ageDays} days old, created ${rdap.registeredAt}) — high phishing correlation.`);
+      signals.push(
+        `Newly registered domain (${rdap.ageDays} days old, created ${rdap.registeredAt}) — high phishing correlation.`,
+      );
     } else if (rdap.ageDays !== null && rdap.ageDays < 180) {
       riskScore += 15;
       signals.push(`Relatively young domain (${rdap.ageDays} days old, created ${rdap.registeredAt}).`);
     }
+
+    if (cert && cert.certAgeDays < 14) {
+      riskScore += 15;
+      signals.push(`Very recently issued TLS certificate (${cert.certAgeDays} days old, issuer: ${cert.issuer}).`);
+    }
+
     if (redirects.length >= 3) {
       riskScore += 20;
       signals.push(`Multi-hop redirect chain (${redirects.length} hops) detected.`);
     }
-    if (!securityHeaders['strict-transport-security']) {
-      riskScore += 10;
+
+    if (currentUrl.protocol === 'https:' && !securityHeaders['strict-transport-security']) {
+      riskScore += 5;
       signals.push('No Strict-Transport-Security (HSTS) header observed.');
     }
-    if (/\.(xyz|top|tk|ml|click|zip)$/i.test(finalHost)) {
-      riskScore += 25;
-      signals.push('Destination uses a high-abuse top-level domain.');
-    }
-    if (signals.length === 0) {
-      signals.push('HTTPS verified with established DNS/RDAP history and no suspicious redirect loops.');
+
+    if (reputation.enabled && (reputation.maliciousCount ?? 0) > 0) {
+      riskScore += 50;
+      signals.push(reputation.summary || 'Flagged malicious by reputation provider.');
     }
 
-    const verdict = riskScore >= 50 ? 'High Risk' : riskScore >= 20 ? 'Suspicious' : 'Low Risk';
+    const finalScore = Math.min(100, riskScore);
+    if (signals.length === 0) {
+      signals.push('HTTPS verified with established DNS/RDAP history and no suspicious redirect hops.');
+    }
+
+    const verdict = finalScore >= 50 ? 'High Risk' : finalScore >= 20 ? 'Suspicious' : 'Low Risk';
     return {
       status: 200,
       json: {
         url: parsed.data.url,
         finalUrl: currentUrl.toString(),
+        riskScore: finalScore,
+        verdict,
         redirects,
         dns: dnsRecords,
         rdap,
+        cert: cert
+          ? {
+              issuer: cert.issuer,
+              validFrom: cert.validFrom,
+              validTo: cert.validTo,
+              certAgeDays: cert.certAgeDays,
+              daysRemaining: cert.daysRemaining,
+              protocol: cert.protocol,
+            }
+          : null,
+        reputation,
         securityHeaders,
-        verdict,
         signals,
+        checkedAt: new Date().toISOString(),
       },
     };
   } catch (err) {
@@ -386,11 +746,18 @@ export async function handleNotifyRequest(body: unknown) {
     return { status: 400, json: { error: 'Provide channel, chatId, and message.' } };
   }
 
-  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  let botToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
+  try {
+    const dbTok = await getResolvedSetting('alerts.telegram.bot_token');
+    if (dbTok?.value?.trim()) botToken = dbTok.value.trim();
+  } catch {
+    // Fallback to env
+  }
+
   if (!botToken) {
     return {
       status: 501,
-      json: { error: 'TELEGRAM_BOT_TOKEN is not configured in server environment variables.' },
+      json: { error: 'Telegram bot token is not configured in Admin or server environment variables.' },
     };
   }
 
