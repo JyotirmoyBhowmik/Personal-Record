@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { db } from '../../../lib/db';
+import { hydrateShoppingFromPostgres } from '../postgresSync';
 import {
   DEFAULT_SHOPPING_CATEGORIES,
   QUICK_LIST_ID,
@@ -44,9 +45,9 @@ export function useShopping() {
   const [categories, setCategories] = useState<string[]>([...DEFAULT_SHOPPING_CATEGORIES]);
   const [aisleOrder, setAisleOrder] = useState<string[]>([...DEFAULT_SHOPPING_CATEGORIES]);
 
-  // Ensure Quick list exists on first visit and load category settings
+  // Ensure Quick list exists on first visit, hydrate from Postgres, and load category settings
   useEffect(() => {
-    void ensureQuickList();
+    void ensureQuickList().then(() => hydrateShoppingFromPostgres());
     void getShoppingCategories().then(setCategories);
     void getAisleOrder().then(setAisleOrder);
   }, []);

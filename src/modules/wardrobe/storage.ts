@@ -29,7 +29,18 @@ import {
   type WardrobeWishlistDraft,
   type WardrobeWishlistItem,
   type WearLog,
+  WARDROBE_SEASONS,
+  WARDROBE_STATUSES,
+  WARDROBE_OCCASIONS,
 } from './types';
+import {
+  deleteWardrobeItemFromPostgres,
+  deleteWearLogFromPostgres,
+  syncOutfitToPostgres,
+  syncWardrobeItemToPostgres,
+  syncWardrobeWishlistToPostgres,
+  syncWearLogToPostgres,
+} from './postgresSync';
 
 const CATEGORIES_KEY = 'wardrobeCategories';
 
@@ -168,6 +179,7 @@ export async function createWardrobeItem(
   };
 
   await db.wardrobeItems.put(item);
+  void syncWardrobeItemToPostgres(item);
   await addWardrobeCategory(item.category);
   await trackWardrobeRecent(item.id, item.name, `${item.category} · ${item.colorName}`);
   return item;
@@ -217,6 +229,7 @@ export async function updateWardrobeItem(
   delete (merged as unknown as Record<string, unknown>).removePhoto;
 
   await db.wardrobeItems.put(merged);
+  void syncWardrobeItemToPostgres(merged);
   if (patch.category) await addWardrobeCategory(patch.category);
   return merged;
 }
@@ -236,6 +249,7 @@ export async function permanentlyDeleteWardrobeItem(id: string): Promise<void> {
     await db.wardrobeItems.delete(id);
     await db.wardrobeWearLogs.where('itemId').equals(id).delete();
   });
+  void deleteWardrobeItemFromPostgres(id);
 }
 
 // ---------------------------------------------------------------------------
@@ -264,6 +278,7 @@ export async function bulkUpdateWardrobeStatus(
   });
 
   await db.wardrobeItems.bulkPut(nextRows);
+  for (const row of nextRows) void syncWardrobeItemToPostgres(row);
   return { updated: nextRows, previousStatuses };
 }
 
@@ -273,13 +288,13 @@ export async function restoreWardrobeStatuses(
   const now = new Date().toISOString();
   const ids = Object.keys(previousStatuses);
   const rows = (await db.wardrobeItems.bulkGet(ids)).filter((x): x is WardrobeItem => Boolean(x));
-  await db.wardrobeItems.bulkPut(
-    rows.map((item) => ({
-      ...item,
-      status: previousStatuses[item.id] ?? item.status,
-      updatedAt: now,
-    })),
-  );
+  const reverted = rows.map((item) => ({
+    ...item,
+    status: previousStatuses[item.id] ?? item.status,
+    updatedAt: now,
+  }));
+  await db.wardrobeItems.bulkPut(reverted);
+  for (const row of reverted) void syncWardrobeItemToPostgres(row);
 }
 
 /**
@@ -356,6 +371,8 @@ export async function markItemWornToday(
     await db.wardrobeItems.put(updated);
     await db.wardrobeWearLogs.put(log);
   });
+  void syncWardrobeItemToPostgres(updated);
+  void syncWearLogToPostgres(log);
 
   await trackWardrobeRecent(updated.id, updated.name, `Worn ${updated.wearCount}×`);
   return { item: updated, log };
@@ -423,6 +440,9 @@ export async function markOutfitWornToday(
       await db.wardrobeWearLogs.bulkPut([log, ...itemLogs]);
     },
   );
+  void syncOutfitToPostgres(updatedOutfit);
+  for (const it of updatedItems) void syncWardrobeItemToPostgres(it);
+  for (const wl of [log, ...itemLogs]) void syncWearLogToPostgres(wl);
 
   await trackWardrobeRecent(updatedOutfit.id, updatedOutfit.name, `Outfit worn ${updatedOutfit.wearCount}×`);
   return { outfit: updatedOutfit, log, updatedItems };
@@ -431,6 +451,9 @@ export async function markOutfitWornToday(
 export async function deleteWearLog(logId: string): Promise<void> {
   const log = await db.wardrobeWearLogs.get(logId);
   if (!log) return;
+
+  let syncedItem: WardrobeItem | undefined;
+  let syncedOutfit: Outfit | undefined;
 
   await db.transaction('rw', [db.wardrobeWearLogs, db.wardrobeItems, db.wardrobeOutfits], async () => {
     await db.wardrobeWearLogs.delete(logId);
@@ -442,12 +465,13 @@ export async function deleteWearLog(logId: string): Promise<void> {
         const latest = remaining
           .map((r) => r.date)
           .sort((a, b) => b.localeCompare(a))[0] ?? null;
-        await db.wardrobeItems.put({
+        syncedItem = {
           ...item,
           wearCount: Math.max(0, item.wearCount - 1),
           lastWornAt: latest,
           updatedAt: new Date().toISOString(),
-        });
+        };
+        await db.wardrobeItems.put(syncedItem);
       }
     } else if (log.outfitId) {
       const outfit = await db.wardrobeOutfits.get(log.outfitId);
@@ -460,15 +484,19 @@ export async function deleteWearLog(logId: string): Promise<void> {
         const latest = remaining
           .map((r) => r.date)
           .sort((a, b) => b.localeCompare(a))[0] ?? null;
-        await db.wardrobeOutfits.put({
+        syncedOutfit = {
           ...outfit,
           wearCount: Math.max(0, outfit.wearCount - 1),
           lastWornAt: latest,
           updatedAt: new Date().toISOString(),
-        });
+        };
+        await db.wardrobeOutfits.put(syncedOutfit);
       }
     }
   });
+  void deleteWearLogFromPostgres(logId);
+  if (syncedItem) void syncWardrobeItemToPostgres(syncedItem);
+  if (syncedOutfit) void syncOutfitToPostgres(syncedOutfit);
 }
 
 // ---------------------------------------------------------------------------
@@ -506,6 +534,7 @@ export async function createOutfit(
   };
 
   await db.wardrobeOutfits.put(outfit);
+  void syncOutfitToPostgres(outfit);
   await trackWardrobeRecent(outfit.id, outfit.name, `Outfit · ${outfit.items.length} pieces`);
   return outfit;
 }
@@ -542,6 +571,7 @@ export async function updateOutfit(
   delete (merged as unknown as Record<string, unknown>).removePhoto;
 
   await db.wardrobeOutfits.put(merged);
+  void syncOutfitToPostgres(merged);
   return merged;
 }
 
@@ -614,15 +644,22 @@ export async function createWardrobeWishlistItem(
     updatedAt: now,
   };
   await db.wardrobeWishlist.put(wish);
+  void syncWardrobeWishlistToPostgres(wish);
   return wish;
 }
 
 export async function archiveWardrobeWishlistItem(id: string): Promise<void> {
-  await db.wardrobeWishlist.update(id, { archived: true, updatedAt: new Date().toISOString() });
+  const updatedAt = new Date().toISOString();
+  await db.wardrobeWishlist.update(id, { archived: true, updatedAt });
+  const updated = await db.wardrobeWishlist.get(id);
+  if (updated) void syncWardrobeWishlistToPostgres(updated);
 }
 
 export async function restoreWardrobeWishlistItem(id: string): Promise<void> {
-  await db.wardrobeWishlist.update(id, { archived: false, updatedAt: new Date().toISOString() });
+  const updatedAt = new Date().toISOString();
+  await db.wardrobeWishlist.update(id, { archived: false, updatedAt });
+  const updated = await db.wardrobeWishlist.get(id);
+  if (updated) void syncWardrobeWishlistToPostgres(updated);
 }
 
 export async function sendWardrobeWishToShopping(
@@ -646,10 +683,13 @@ export async function sendWardrobeWishToShopping(
     tags: wish.tags,
   });
 
+  const now = new Date().toISOString();
   await db.wardrobeWishlist.update(wishId, {
-    addedToShoppingAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    addedToShoppingAt: now,
+    updatedAt: now,
   });
+  const updated = await db.wardrobeWishlist.get(wishId);
+  if (updated) void syncWardrobeWishlistToPostgres(updated);
 
   return res;
 }
@@ -739,6 +779,11 @@ export async function importWardrobeJson(rawJson: string): Promise<{
       if (parsed.wishlist.length) await db.wardrobeWishlist.bulkPut(parsed.wishlist);
     },
   );
+
+  for (const it of parsed.items) void syncWardrobeItemToPostgres(it);
+  for (const o of parsed.outfits) void syncOutfitToPostgres(o);
+  for (const wl of parsed.wearLogs) void syncWearLogToPostgres(wl);
+  for (const w of parsed.wishlist) void syncWardrobeWishlistToPostgres(w);
 
   if (parsed.categories?.length) {
     const existing = await getWardrobeCategories();
@@ -842,6 +887,11 @@ export async function importWardrobeZip(
     },
   );
 
+  for (const it of parsed.items) void syncWardrobeItemToPostgres(it);
+  for (const o of parsed.outfits) void syncOutfitToPostgres(o);
+  for (const wl of parsed.wearLogs) void syncWearLogToPostgres(wl);
+  for (const w of parsed.wishlist) void syncWardrobeWishlistToPostgres(w);
+
   if (parsed.categories?.length) {
     const existing = await getWardrobeCategories();
     await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
@@ -854,4 +904,202 @@ export async function importWardrobeZip(
     wishlist: parsed.wishlist.length,
     photos: photosToStore.length,
   };
+}
+
+// ---------------------------------------------------------------------------
+// CSV Export & Import (Garment Catalog)
+// ---------------------------------------------------------------------------
+
+function csvCell(val: unknown): string {
+  const raw = val === null || val === undefined ? '' : String(val);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(field.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((c) => c.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
+export async function exportWardrobeCsv(): Promise<string> {
+  const items = await db.wardrobeItems.toArray();
+  const headers = [
+    'id',
+    'name',
+    'category',
+    'colorName',
+    'colorHex',
+    'brand',
+    'size',
+    'season',
+    'occasions',
+    'status',
+    'location',
+    'purchaseDate',
+    'purchasePrice',
+    'wearCount',
+    'lastWornAt',
+    'careReminderDate',
+    'notes',
+    'tags',
+  ];
+  const lines = [
+    headers.join(','),
+    ...items
+      .filter((i) => !i.archived)
+      .map((i) =>
+        [
+          i.id,
+          i.name,
+          i.category,
+          i.colorName,
+          i.colorHex,
+          i.brand ?? '',
+          i.size ?? '',
+          i.season,
+          i.occasions.join('; '),
+          i.status,
+          i.location ?? '',
+          i.purchaseDate ?? '',
+          i.purchasePrice ?? '',
+          i.wearCount,
+          i.lastWornAt ?? '',
+          i.careReminderDate ?? '',
+          i.notes ?? '',
+          i.tags.join('; '),
+        ]
+          .map(csvCell)
+          .join(','),
+      ),
+  ];
+  return lines.join('\n');
+}
+
+export async function importWardrobeCsv(rawCsv: string): Promise<{ items: number }> {
+  const rows = parseCsvRows(rawCsv);
+  if (rows.length < 2) {
+    throw new Error('CSV must include a header row and at least one item row.');
+  }
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const idx = (names: string[]) => headers.findIndex((h) => names.includes(h));
+
+  const nameIdx = idx(['name', 'item', 'title']);
+  if (nameIdx < 0) throw new Error('CSV missing required "name" column.');
+
+  const idIdx = idx(['id']);
+  const catIdx = idx(['category']);
+  const colorNameIdx = idx(['colorname', 'color', 'colour']);
+  const colorHexIdx = idx(['colorhex', 'hex']);
+  const brandIdx = idx(['brand']);
+  const sizeIdx = idx(['size']);
+  const seasonIdx = idx(['season']);
+  const occasionsIdx = idx(['occasions', 'occasion']);
+  const statusIdx = idx(['status']);
+  const locationIdx = idx(['location']);
+  const purchaseDateIdx = idx(['purchasedate', 'purchase_date']);
+  const priceIdx = idx(['purchaseprice', 'purchase_price', 'price']);
+  const wearIdx = idx(['wearcount', 'wear_count']);
+  const lastWornIdx = idx(['lastwornat', 'last_worn_at']);
+  const careDateIdx = idx(['carereminderdate', 'care_reminder_date']);
+  const notesIdx = idx(['notes']);
+  const tagsIdx = idx(['tags']);
+
+  const now = new Date().toISOString();
+  const imported: WardrobeItem[] = [];
+
+  for (let r = 1; r < rows.length; r++) {
+    const cols = rows[r];
+    const clean = (i: number) => (i >= 0 ? (cols[i] ?? '').replace(/^'/, '').trim() : '');
+    const name = clean(nameIdx);
+    if (!name) continue;
+
+    const rawSeason = clean(seasonIdx);
+    const season =
+      WARDROBE_SEASONS.find((s) => s.toLowerCase() === rawSeason.toLowerCase()) ?? 'All';
+    const rawStatus = clean(statusIdx);
+    const status =
+      WARDROBE_STATUSES.find((s) => s.toLowerCase() === rawStatus.toLowerCase()) ?? 'In use';
+    const rawOcc = clean(occasionsIdx)
+      .split(/[;|]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const occasions = rawOcc
+      .map((o) => WARDROBE_OCCASIONS.find((v) => v.toLowerCase() === o.toLowerCase()))
+      .filter((v): v is (typeof WARDROBE_OCCASIONS)[number] => Boolean(v));
+    const priceRaw = Number(clean(priceIdx));
+    const wearRaw = Number(clean(wearIdx));
+    const rawHex = clean(colorHexIdx);
+
+    imported.push({
+      id: clean(idIdx) || newId('witem'),
+      name,
+      category: clean(catIdx) || 'Shirt',
+      colorName: clean(colorNameIdx) || 'Navy',
+      colorHex: /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(rawHex) ? rawHex : '#1E3A5F',
+      brand: clean(brandIdx) || undefined,
+      size: clean(sizeIdx) || undefined,
+      season,
+      occasions: occasions.length > 0 ? occasions : ['Casual'],
+      status,
+      location: clean(locationIdx) || undefined,
+      purchaseDate: clean(purchaseDateIdx) || undefined,
+      purchasePrice: Number.isFinite(priceRaw) && priceRaw > 0 ? priceRaw : undefined,
+      careInstructions: {
+        wash: 'Machine wash cold',
+        dryClean: false,
+        ironTemp: 'Medium',
+        notes: '',
+      },
+      wearCount: Number.isFinite(wearRaw) && wearRaw >= 0 ? Math.round(wearRaw) : 0,
+      lastWornAt: clean(lastWornIdx) || null,
+      lastDryCleanedAt: null,
+      careReminderDate: clean(careDateIdx) || undefined,
+      notes: clean(notesIdx) || undefined,
+      tags: normalizeTags(clean(tagsIdx).split(/[;|]/)),
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  if (imported.length > 0) {
+    await db.wardrobeItems.bulkPut(imported);
+    for (const item of imported) void syncWardrobeItemToPostgres(item);
+  }
+
+  return { items: imported.length };
 }

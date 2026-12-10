@@ -32,6 +32,9 @@ function isExceptionRoute(pathname: string): boolean {
 }
 
 function isStaticFrameworkInternal(pathname: string): boolean {
+  if (pathname.endsWith('.map')) {
+    return false;
+  }
   if (pathname.startsWith('/_next/static/') || pathname.startsWith('/_next/image/')) {
     return true;
   }
@@ -166,12 +169,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 8. Block API, manifest, service worker, and image assets with 401 when unauthenticated
+  // 8. Block API, manifest, service worker, source maps, and image assets with 401 when unauthenticated
   if (
     pathname.startsWith('/api/') ||
     pathname === '/manifest.webmanifest' ||
     pathname === '/sw.js' ||
-    /\.(?:png|svg|ico|webp|jpg|jpeg|json|webmanifest|js)$/i.test(pathname)
+    /\.(?:png|svg|ico|webp|jpg|jpeg|json|webmanifest|js|map)$/i.test(pathname)
   ) {
     return NextResponse.json(
       { error: 'Authentication required.' },

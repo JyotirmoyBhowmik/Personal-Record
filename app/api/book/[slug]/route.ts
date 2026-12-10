@@ -191,26 +191,43 @@ export async function POST(
   const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '';
 
   await ensureDatabaseMigrated();
-  const res = await executeSql<{ id: string }>(
-    `insert into appointments (
-       client_name, client_email, service_title, starts_at, ends_at, timezone, status, notes, tags
-     ) values ($1, $2, $3, $4::timestamptz, $5::timestamptz, 'Asia/Kolkata', 'scheduled', $6, $7::text[])
-     returning id`,
-    [
-      clientName,
-      clientEmail,
-      `Public Booking (${cleanSlug})`,
-      startsDate.toISOString(),
-      endsDate.toISOString(),
-      notes,
-      ['public-booking', cleanSlug],
-    ],
-  );
+  let bookingId: string | null = null;
+  try {
+    const res = await executeSql<{ id: string }>(
+      `insert into appointments (
+         client_name, client_email, service_title, starts_at, ends_at, timezone, status, notes, tags
+       ) values ($1, $2, $3, $4::timestamptz, $5::timestamptz, 'Asia/Kolkata', 'scheduled', $6, $7::text[])
+       returning id`,
+      [
+        clientName,
+        clientEmail,
+        `Public Booking (${cleanSlug})`,
+        startsDate.toISOString(),
+        endsDate.toISOString(),
+        notes,
+        ['public-booking', cleanSlug],
+      ],
+    );
+    bookingId = res.rows[0]?.id ?? null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const code = (err as { code?: string })?.code;
+    if (code === '23P01' || msg.includes('Double-booking prevented') || msg.includes('appointments_no_overlap_excl')) {
+      return NextResponse.json(
+        { error: 'Selected time slot is already booked. Please choose another time.' },
+        { status: 409, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+    return NextResponse.json(
+      { error: 'Unable to complete booking request.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
 
   await writeDatabaseAuditLog({
     actor: 'public-booking',
     action: 'appointments.public_create',
-    target: res.rows[0]?.id ?? cleanSlug,
+    target: bookingId ?? cleanSlug,
     meta: { slug: cleanSlug },
     ip,
   });
@@ -218,7 +235,7 @@ export async function POST(
   return NextResponse.json(
     {
       ok: true,
-      bookingId: res.rows[0]?.id ?? null,
+      bookingId,
       status: 'scheduled',
     },
     { status: 201, headers: { 'Cache-Control': 'no-store' } },

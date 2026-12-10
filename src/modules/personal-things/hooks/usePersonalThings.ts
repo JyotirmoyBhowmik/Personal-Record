@@ -42,6 +42,7 @@ import {
   updatePersonalThing,
   verifySerialVaultPassphrase,
 } from '../storage';
+import { hydratePersonalThingsFromPostgres } from '../postgresSync';
 import {
   DEFAULT_PERSONAL_THING_CATEGORIES,
   type CarryChecklistDraft,
@@ -55,6 +56,10 @@ import {
 const SERIAL_AUTO_LOCK_MS = 10 * 60 * 1000; // 10 minutes idle auto-lock
 
 export function usePersonalThings() {
+  useEffect(() => {
+    void hydratePersonalThingsFromPostgres();
+  }, []);
+
   const things = useLiveQuery(
     () => db.personalThings.orderBy('updatedAt').reverse().toArray(),
     [],

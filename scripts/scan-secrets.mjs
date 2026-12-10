@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ROOT_DIR = process.cwd();
+
+const IGNORED_DIRS = new Set([
+  'node_modules',
+  '.next',
+  'dist',
+  'build',
+  'coverage',
+  '.git',
+  '.aistudio',
+]);
+
+// Synthetic test fixture files that intentionally contain fake scanner sample strings
+const ALLOWLIST_FIXTURE_FILES = new Set([
+  'src/lib/engines/secretsEngine.ts',
+  'src/modules/professional/SecretsScannerModule.tsx',
+  'tests/professional-network-security.test.ts',
+  'tests/final-go-live-audit.test.ts',
+  'scripts/scan-secrets.mjs',
+]);
+
+const SECRET_RULES = [
+  {
+    id: 'aws-access-key',
+    label: 'AWS Access Key ID',
+    regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+  },
+  {
+    id: 'github-pat',
+    label: 'GitHub Personal Access Token',
+    regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255}\b/,
+  },
+  {
+    id: 'google-api-key',
+    label: 'Google / Gemini API Key',
+    regex: /\bAIza[0-9A-Za-z\-_]{35}\b/,
+  },
+  {
+    id: 'private-key-pem',
+    label: 'PEM Private Key Header',
+    regex: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PRIVATE )?PRIVATE KEY-----/,
+  },
+  {
+    id: 'postgres-live-uri',
+    label: 'Hardcoded Postgres Connection URI with password',
+    regex: /postgres(?:ql)?:\/\/[^:\s'"]+:[^@\s'"]+@ep-[a-z0-9-]+\.[a-z0-9-]+\.aws\.neon\.tech/i,
+  },
+  {
+    id: 'slack-token',
+    label: 'Slack Bot/User Token',
+    regex: /\bxox[baprs]-[0-9]{10,13}-[0-9]{10,13}-[a-zA-Z0-9]{24,34}\b/,
+  },
+];
+
+function walkFiles(dir, fileList = []) {
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (IGNORED_DIRS.has(entry.name)) continue;
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(fullPath, fileList);
+    } else if (entry.isFile()) {
+      fileList.push(fullPath);
+    }
+  }
+  return fileList;
+}
+
+export function runSecretScan(rootDir = ROOT_DIR) {
+  const files = walkFiles(rootDir);
+  const violations = [];
+
+  for (const fullPath of files) {
+    const relPath = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+    const baseName = path.basename(relPath);
+
+    // 1. Fail if any .env file other than .env.example exists in the workspace
+    if (baseName.startsWith('.env') && baseName !== '.env.example') {
+      violations.push({
+        file: relPath,
+        rule: 'tracked-env-file',
+        detail: `Tracked or local environment file "${relPath}" must not exist in repository.`,
+      });
+      continue;
+    }
+
+    if (ALLOWLIST_FIXTURE_FILES.has(relPath)) continue;
+    if (/\.(?:png|jpg|jpeg|webp|ico|woff2?|ttf|zip|lock)$/i.test(relPath)) continue;
+
+    let content = '';
+    try {
+      content = fs.readFileSync(fullPath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    for (const rule of SECRET_RULES) {
+      if (rule.regex.test(content)) {
+        violations.push({
+          file: relPath,
+          rule: rule.id,
+          detail: `Matched ${rule.label}`,
+        });
+      }
+    }
+  }
+
+  return {
+    scannedCount: files.length,
+    violations,
+  };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const result = runSecretScan();
+  if (result.violations.length > 0) {
+    console.error(`[scan:secrets] FAILED — ${result.violations.length} secret violation(s) found:`);
+    for (const v of result.violations) {
+      console.error(`  - ${v.file} [${v.rule}]: ${v.detail}`);
+    }
+    process.exit(1);
+  }
+  console.log(`[scan:secrets] OK — scanned ${result.scannedCount} files, 0 secrets or .env leaks found.`);
+}

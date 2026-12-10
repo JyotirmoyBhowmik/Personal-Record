@@ -1115,20 +1115,47 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'daily',
     accentColor: 'amber',
     title: 'Meal Planner & Grocery List',
-    shortDescription: 'Weekly breakfast/lunch/dinner grid that generates a categorized grocery list.',
+    shortDescription: 'Weekly breakfast/lunch/dinner grid with favourites, Repeat Last Week, and Pantry-subtracted groceries.',
     route: '/personal/meal-planner',
     icon: UtensilsCrossed,
     keywords: ['meal', 'planner', 'grocery', 'recipes', 'food', 'shopping list', 'kitchen', 'dinner'],
-    searchableFields: ['name', 'ingredients'],
+    searchableFields: ['dishName', 'name', 'title', 'ingredients', 'dayOfWeek'],
     offlineCapable: true,
     quickAdd: { label: 'Add Recipe', route: '/personal/meal-planner?action=add' },
     getSummary: async () => {
-      const obj = asObj(await readState('meal-planner'));
+      const raw = await readState('meal-planner');
+      if (Array.isArray(raw)) {
+        const active = asArray(raw).filter((r) => !r.archived && str(r.status) !== 'skipped');
+        if (!active.length) return 'No weekly plan yet';
+        return plural(active.length, 'planned meal');
+      }
+      const obj = asObj(raw);
       const recipes = asArray(obj?.recipes);
       if (!recipes.length) return 'No weekly plan yet';
       return plural(recipes.length, 'recipe');
     },
     extractRecords: (data) => {
+      if (Array.isArray(data)) {
+        return asArray(data).map((row, idx) => {
+          const recordId = str(row.id) || `meal-${idx}`;
+          const dish = str(row.dishName || row.dish_name || row.title || row.name) || `Meal ${idx + 1}`;
+          const day = str(row.dayOfWeek || row.day_of_week);
+          const slot = str(row.mealSlot || row.meal_slot);
+          const week = str(row.weekStartDate || row.week_start_date).slice(0, 10);
+          return {
+            recordId,
+            moduleId: 'meal-planner',
+            title: dish,
+            subtitle: [week, day, slot].filter(Boolean).join(' · ') || undefined,
+            fields: {
+              dishName: dish,
+              dayOfWeek: day,
+              mealSlot: slot,
+            },
+            route: recordUrl('/personal/meal-planner', recordId),
+          };
+        });
+      }
       const obj = asObj(data);
       const recipes = asArray(obj?.recipes);
       return recipes.map((r, idx) => {
@@ -1145,6 +1172,21 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
       });
     },
     getAttentionItems: (data) => {
+      if (Array.isArray(data)) {
+        const active = asArray(data).filter((r) => !r.archived && str(r.status) === 'planned');
+        if (!active.length) return [];
+        return [
+          {
+            id: 'meal-planned-slots',
+            moduleId: 'meal-planner',
+            moduleTitle: 'Meal Planner & Groceries',
+            title: `${plural(active.length, 'planned meal')} scheduled`,
+            detail: 'Review Pantry-subtracted grocery list before shopping',
+            severity: 'info',
+            route: '/personal/meal-planner?section=groceries',
+          },
+        ];
+      }
       const obj = asObj(data);
       if (!obj) return [];
       const recipes = asArray(obj.recipes);
@@ -1183,10 +1225,10 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     },
     help: {
       summary:
-        'Plan meals for Monday through Sunday and automatically aggregate required ingredients into a checkable grocery list grouped by aisle.',
+        'Plan Monday–Sunday meals, repeat previous weeks, star favourites, and automatically subtract live Pantry stock before sending deficits to Shopping.',
       tips: [
-        'Add custom recipes with comma-separated ingredients or pick from the built-in Indian home meal templates.',
-        'Check off pantry items you already have before heading to the store or ordering online.',
+        'Enter recipe ingredients with quantities (e.g. "Toor dal 200 g, Tomatoes 150 g") for accurate Pantry subtraction.',
+        'Use "Repeat Last Week" to copy last Monday\'s schedule into the current week in one tap.',
       ],
     },
   },
@@ -1197,28 +1239,84 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'daily',
     accentColor: 'violet',
     title: 'Language Companion',
-    shortDescription: 'Hindi and Bengali daily phrases, pronunciation guide, and AI dialogue practice.',
+    shortDescription: 'Hindi and Bengali topic phrases, Leitner flashcards, streak tracker, and AI correction practice.',
     route: '/personal/language-companion',
     icon: Languages,
-    keywords: ['hindi', 'bengali', 'language', 'phrases', 'practice', 'learning', 'pronunciation'],
-    searchableFields: ['language', 'text'],
+    keywords: ['hindi', 'bengali', 'language', 'phrases', 'flashcards', 'leitner', 'practice', 'learning', 'pronunciation'],
+    searchableFields: ['language', 'topic', 'frontText', 'backText', 'phonetic', 'text'],
     offlineCapable: true,
     aiPowered: true,
-    quickAdd: { label: 'Practice Dialogue', route: '/personal/language-companion?action=add' },
+    quickAdd: { label: 'Review Flashcards', route: '/personal/language-companion?action=add' },
     getSummary: async () => {
       const obj = asObj(await readState('language-companion'));
       if (!obj) return 'Hindi & Bengali ready';
       const lang = obj.language === 'bn' ? 'Bengali' : 'Hindi';
-      const hist = asObj(obj.history);
-      const msgs = hist ? asArray(hist[str(obj.language) || 'hi']).length : 0;
-      return msgs > 0 ? `${lang} · ${plural(msgs, 'msg')}` : `${lang} phrasebook`;
+      const today = new Date().toISOString().slice(0, 10);
+      const cards = asArray(obj.flashcards);
+      const due = cards.filter(
+        (c) =>
+          str(c.status) !== 'suspended' &&
+          (!str(c.nextReviewDate) || str(c.nextReviewDate).slice(0, 10) <= today),
+      ).length;
+      if (due > 0) return `${lang} · ${due} due · ${plural(cards.length, 'card')}`;
+      if (cards.length > 0) return `${lang} · ${plural(cards.length, 'card')}`;
+      return `${lang} phrasebook`;
+    },
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      if (!obj) return [];
+      const cards = asArray(obj.flashcards);
+      return cards.map((c, idx) => {
+        const id = str(c.id) || `lang-card-${idx}`;
+        const front = str(c.frontText);
+        const back = str(c.backText);
+        const lang = str(c.languageCode) === 'bn' ? 'Bengali' : 'Hindi';
+        return {
+          recordId: id,
+          moduleId: 'language-companion',
+          title: front || back || 'Flashcard',
+          subtitle: `${lang} · Box ${num(c.leitnerBox) || 1} · ${back}`,
+          fields: {
+            language: lang,
+            topic: str(c.topic),
+            frontText: front,
+            backText: back,
+            phonetic: str(c.phonetic),
+          },
+          route: recordUrl('/personal/language-companion', id),
+          updatedAt: str(c.updatedAt || c.createdAt),
+        };
+      });
+    },
+    getAttentionItems: (data) => {
+      const obj = asObj(data);
+      if (!obj) return [];
+      const today = new Date().toISOString().slice(0, 10);
+      const cards = asArray(obj.flashcards);
+      const due = cards.filter(
+        (c) =>
+          str(c.status) !== 'suspended' &&
+          (!str(c.nextReviewDate) || str(c.nextReviewDate).slice(0, 10) <= today),
+      );
+      if (due.length === 0) return [];
+      return [
+        {
+          id: 'language-cards-due',
+          moduleId: 'language-companion',
+          moduleTitle: 'Language Companion',
+          title: `${plural(due.length, 'flashcard')} due for review`,
+          detail: 'Complete today’s Leitner review to keep your Hindi/Bengali streak alive',
+          severity: 'info',
+          route: '/personal/language-companion',
+        },
+      ];
     },
     help: {
       summary:
-        'Build fluency in Hindi or Bengali using curated everyday phrases with Devanagari/Bengali script, phonetic transliteration, and interactive conversation practice.',
+        'Build fluency in Hindi or Bengali using topic phrasebooks, Phrase of the Day, Leitner spaced-repetition flashcards synced to Postgres, and AI conversation practice with Correction Mode.',
       tips: [
-        'Switch between Hindi (हिन्दी) and Bengali (বাংলা) at any time; offline phrasebooks always remain accessible.',
-        'Use Conversation Practice to chat in real-life scenarios and receive gentle grammar corrections.',
+        'Toggle Roman transliteration on or off across phrases, flashcards, and tutor replies.',
+        'Promote any phrase to your Leitner deck in one tap and practice daily to maintain your streak.',
       ],
     },
   },
@@ -1229,31 +1327,86 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'daily',
     accentColor: 'violet',
     title: 'Smart Inbox Triage',
-    shortDescription: 'Paste an email thread to extract key decisions, actions, and a tailored reply.',
+    shortDescription: 'Auto-redacts PII before AI, extracts urgency, deadlines & actions, and drafts replies in your voice.',
     route: '/personal/inbox-triage',
     icon: MailCheck,
-    keywords: ['email', 'inbox', 'triage', 'reply', 'summary', 'draft', 'decisions'],
-    searchableFields: ['inputSnippet', 'output', 'tone'],
-    offlineCapable: false,
+    keywords: ['email', 'inbox', 'triage', 'reply', 'summary', 'draft', 'decisions', 'redaction', 'samples'],
+    searchableFields: ['subject', 'snippet', 'suggestedReply', 'tone', 'urgency'],
+    offlineCapable: true,
     aiPowered: true,
     quickAdd: { label: 'Triage Thread', route: '/personal/inbox-triage?action=add' },
     getSummary: async () => {
-      const list = asArray(await readState('inbox-triage'));
-      return list.length ? plural(list.length, 'triage') : 'Ready to triage';
+      const raw = await readState('inbox-triage');
+      const obj = asObj(raw);
+      const list = obj && Array.isArray(obj.savedItems) ? asArray(obj.savedItems) : asArray(raw);
+      if (!list.length) return 'Ready to triage';
+      const pending = list.filter((i) => !['replied', 'done'].includes(str(i.status))).length;
+      return pending > 0
+        ? `${plural(list.length, 'saved')} · ${pending} open`
+        : plural(list.length, 'saved triage');
     },
-    extractRecords: buildGenericArrayExtractor(
-      'inbox-triage',
-      '/personal/inbox-triage',
-      ['inputSnippet'],
-      ['tone', 'createdAt'],
-      ['inputSnippet', 'output', 'tone'],
-    ),
+    extractRecords: (data) => {
+      const obj = asObj(data);
+      const list = obj && Array.isArray(obj.savedItems) ? asArray(obj.savedItems) : asArray(data);
+      return list.map((item, idx) => {
+        const id = str(item.id) || `triage-${idx}`;
+        const subject = str(item.subject || item.inputSnippet) || 'Saved Triage';
+        return {
+          recordId: id,
+          moduleId: 'inbox-triage',
+          title: subject,
+          subtitle: `${str(item.urgency || 'medium').toUpperCase()} · ${str(item.tone || 'Reply')} ${
+            str(item.dueDate) ? `· Due ${str(item.dueDate)}` : ''
+          }`.trim(),
+          fields: {
+            subject,
+            snippet: str(item.snippet || item.inputSnippet),
+            suggestedReply: str(item.suggestedReply || item.output),
+            tone: str(item.tone),
+            urgency: str(item.urgency),
+          },
+          route: recordUrl('/personal/inbox-triage', id),
+          updatedAt: str(item.updatedAt || item.createdAt),
+        };
+      });
+    },
+    getAttentionItems: (data) => {
+      const obj = asObj(data);
+      const list = obj && Array.isArray(obj.savedItems) ? asArray(obj.savedItems) : asArray(data);
+      const todayMs = Date.now();
+      const alerts: AttentionItem[] = [];
+      for (const item of list) {
+        const status = str(item.status).toLowerCase();
+        if (status === 'replied' || status === 'done') continue;
+        const due = str(item.dueDate);
+        if (!due) continue;
+        const diffDays = Math.round((new Date(`${due.slice(0, 10)}T00:00:00Z`).getTime() - todayMs) / 86_400_000);
+        if (Number.isFinite(diffDays) && diffDays <= 3) {
+          const id = str(item.id) || due;
+          alerts.push({
+            id: `inbox-due-${id}`,
+            moduleId: 'inbox-triage',
+            moduleTitle: 'Smart Inbox Triage',
+            title: str(item.subject) || 'Email follow-up due',
+            detail:
+              diffDays < 0
+                ? `Overdue by ${Math.abs(diffDays)}d (${due})`
+                : diffDays === 0
+                  ? `Due today (${due})`
+                  : `Due in ${diffDays}d (${due})`,
+            severity: diffDays <= 0 ? 'high' : 'medium',
+            route: recordUrl('/personal/inbox-triage', id),
+          });
+        }
+      }
+      return alerts;
+    },
     help: {
       summary:
-        'Condense long email chains into a crisp executive summary, action list, urgency rating, and ready-to-send reply matching your chosen tone.',
+        'Paste an email thread to automatically redact emails and phone numbers in your browser, extract urgency, deadlines, and action items, and draft a reply matched to 3–5 saved writing samples.',
       tips: [
-        'Select Direct, Diplomatic, Executive Brief, or Friendly tone before generating the draft.',
-        'Works with AI when configured on the server, and falls back to structured local extraction offline.',
+        'Inspect the redacted preview before sending to AI; threads are never saved to Postgres unless you explicitly click Save to History.',
+        'Add 3–5 short writing samples in the Writing Samples tab so replies mirror your natural greeting and sign-off.',
       ],
     },
   },
@@ -1266,37 +1419,50 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     group: 'home-and-things',
     accentColor: 'teal',
     title: 'Home Maintenance Log',
-    shortDescription: 'Appliances, warranties, AMC service dates, vendors, and recurring reminders.',
+    shortDescription: 'Appliances, warranties, AMC service dates, INR spend logs, vendors, and recurring reminders.',
     route: '/personal/home-maintenance',
     icon: Wrench,
-    keywords: ['home', 'maintenance', 'appliances', 'warranty', 'amc', 'ac', 'ro', 'vendor', 'service'],
-    searchableFields: ['name', 'category', 'vendorName', 'notes'],
+    keywords: ['home', 'maintenance', 'appliances', 'warranty', 'amc', 'ac', 'ro', 'vendor', 'service', 'inr'],
+    searchableFields: ['title', 'name', 'category', 'vendorName', 'vendorPhone', 'notes'],
     offlineCapable: true,
     quickAdd: { label: 'Log Appliance', route: '/personal/home-maintenance?action=add' },
     getSummary: async () => {
       const items = asArray(await readState('home-maintenance'));
-      return items.length ? plural(items.length, 'appliance') : 'No appliances logged';
+      if (!items.length) return 'No maintenance schedules';
+      const today = new Date().toISOString().slice(0, 10);
+      const overdue = items.filter((item) => {
+        const status = str(item.status).toLowerCase();
+        if (status === 'paused' || status === 'completed') return false;
+        const due = str(item.nextDueDate || item.next_due_date);
+        return Boolean(due) && due.slice(0, 10) < today;
+      }).length;
+      return overdue > 0
+        ? `${plural(items.length, 'appliance')} · ${overdue} overdue`
+        : plural(items.length, 'appliance');
     },
     extractRecords: buildGenericArrayExtractor(
       'home-maintenance',
       '/personal/home-maintenance',
-      ['name'],
-      ['category', 'vendorName'],
-      ['name', 'category', 'vendorName', 'vendorPhone', 'notes', 'warrantyUntil'],
+      ['title', 'name'],
+      ['category', 'vendorName', 'vendor_name'],
+      ['title', 'name', 'category', 'vendorName', 'vendorPhone', 'notes', 'warrantyExpiryDate', 'warrantyUntil'],
     ),
     getAttentionItems: (data) => {
       const items = asArray(data);
       const alerts: AttentionItem[] = [];
       for (const item of items) {
-        const id = str(item.id) || str(item.name);
-        const name = str(item.name) || 'Appliance';
-        const warrantyDays = daysUntilDate(str(item.warrantyUntil));
+        const status = str(item.status).toLowerCase();
+        if (status === 'paused' || status === 'completed') continue;
+        const id = str(item.id) || str(item.title || item.name);
+        const name = str(item.title || item.name) || 'Appliance';
+        const warrantyDate = str(item.warrantyExpiryDate || item.warranty_expiry_date || item.warrantyUntil);
+        const warrantyDays = daysUntilDate(warrantyDate);
         if (warrantyDays !== null && warrantyDays >= -30 && warrantyDays <= 60) {
           alerts.push({
             id: `warranty-${id}`,
             moduleId: 'home-maintenance',
             moduleTitle: 'Home Maintenance',
-            title: `${name} warranty`,
+            title: `${name} warranty/AMC`,
             detail:
               warrantyDays < 0
                 ? `Expired ${Math.abs(warrantyDays)}d ago`
@@ -1306,6 +1472,22 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
             severity: warrantyDays <= 14 ? 'high' : 'medium',
             route: recordUrl('/personal/home-maintenance', id),
           });
+        }
+        const nextDueStr = str(item.nextDueDate || item.next_due_date);
+        if (nextDueStr) {
+          const svcDays = daysUntilDate(nextDueStr);
+          if (svcDays !== null && svcDays <= 14) {
+            alerts.push({
+              id: `service-${id}`,
+              moduleId: 'home-maintenance',
+              moduleTitle: 'Home Maintenance',
+              title: `${name} service due`,
+              detail: svcDays < 0 ? `Overdue by ${Math.abs(svcDays)}d` : `Due in ${svcDays}d`,
+              severity: svcDays < 0 ? 'high' : 'medium',
+              route: recordUrl('/personal/home-maintenance', id),
+            });
+          }
+          continue;
         }
         const lastServiced = new Date(str(item.lastServiced));
         const interval = num(item.intervalMonths);
@@ -1326,14 +1508,14 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
           }
         }
       }
-      return alerts;
+      return alerts.slice(0, 6);
     },
     help: {
       summary:
-        'Track RO water purifiers, ACs, invertors, geysers, and vehicles with warranty end dates, service intervals, and trusted vendor contacts.',
+        'Track RO water purifiers, ACs, inverters, chimneys, and appliances in Postgres with linked rooms/assets, INR service cost history, vendor directory, and warranty/AMC expiry reminders.',
       tips: [
-        'Click "Mark Serviced Today" on any appliance to automatically schedule the next service date based on its interval.',
-        'Filter by overdue or expiring warranties to plan AMC renewals early.',
+        'Use "Log Service" to record actual INR spend, parts replaced, and automatically advance the next due date.',
+        'Overdue maintenance tasks and expiring warranties automatically appear in Home Needs Attention and the daily email/Telegram digest.',
       ],
     },
   },
@@ -1446,7 +1628,7 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
       const alerts: AttentionItem[] = [];
       for (const doc of items) {
         const days = daysUntilDate(str(doc.expiryDate));
-        if (days !== null && days >= -30 && days <= 60) {
+        if (days !== null && days >= -30 && days <= 90) {
           const id = str(doc.id);
           alerts.push({
             id: `vault-${id}`,
@@ -2432,6 +2614,32 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
         };
       });
     },
+    getAttentionItems: (data) => {
+      const obj = asObj(data);
+      const docs = asArray(obj?.docs);
+      const alerts: AttentionItem[] = [];
+      for (const d of docs) {
+        const docType = str(d.docType);
+        const status = str(d.status);
+        const dueDate = str(d.dueDate);
+        if (docType === 'Tax Invoice' && status !== 'Paid' && status !== 'Cancelled' && dueDate) {
+          const days = daysUntilDate(dueDate);
+          if (days !== null && days <= 7) {
+            const id = str(d.id) || str(d.docNumber);
+            alerts.push({
+              id: `gst-due-${id}`,
+              moduleId: 'gst-invoice',
+              moduleTitle: 'GST Invoice & Quotation',
+              title: `${str(d.docNumber)} (${str(d.clientName)})`,
+              detail: days < 0 ? `Overdue by ${Math.abs(days)} day(s)` : `Due in ${days} day(s)`,
+              severity: days < 0 ? 'high' : 'medium',
+              route: recordUrl('/professional/gst-invoice', id),
+            });
+          }
+        }
+      }
+      return alerts;
+    },
     help: {
       summary:
         'Create Indian GST-compliant Tax Invoices and Quotations with automatic intra-state (CGST+SGST) vs inter-state (IGST) calculation and HSN/SAC line items.',
@@ -2458,7 +2666,7 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
     getSummary: async () => {
       const bookings = asArray(await readState('appointment-booking'));
       if (!bookings.length) return 'No bookings';
-      const upcoming = bookings.filter((b) => str(b.status) !== 'Completed').length;
+      const upcoming = bookings.filter((b) => str(b.status) !== 'Completed' && str(b.status) !== 'Cancelled').length;
       return plural(upcoming, 'upcoming slot');
     },
     extractRecords: buildGenericArrayExtractor(
@@ -2468,6 +2676,30 @@ export const EXISTING_MODULES: ModuleRegistryEntry[] = [
       ['date', 'timeSlot', 'status'],
       ['clientName', 'clientContact', 'service', 'date', 'status'],
     ),
+    getAttentionItems: (data) => {
+      const bookings = asArray(data);
+      const alerts: AttentionItem[] = [];
+      for (const b of bookings) {
+        const status = str(b.status);
+        const date = str(b.date);
+        if (status !== 'Completed' && status !== 'Cancelled' && date) {
+          const days = daysUntilDate(date);
+          if (days !== null && days >= 0 && days <= 2) {
+            const id = str(b.id);
+            alerts.push({
+              id: `appt-soon-${id}`,
+              moduleId: 'appointment-booking',
+              moduleTitle: 'Appointment Booking',
+              title: `${str(b.clientName)} — ${str(b.service)}`,
+              detail: days === 0 ? `Today at ${str(b.timeSlot)}` : `In ${days} day(s) at ${str(b.timeSlot)}`,
+              severity: days === 0 ? 'high' : 'info',
+              route: recordUrl('/professional/appointment-booking', id),
+            });
+          }
+        }
+      }
+      return alerts;
+    },
     help: {
       summary:
         'Configure weekly availability windows and consulting session types, preview your client booking page, and manage confirmed appointments.',

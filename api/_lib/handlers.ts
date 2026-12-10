@@ -72,36 +72,79 @@ function buildPrompt(
   options: Record<string, string> = {},
 ) {
   switch (task) {
-    case 'language_tutor':
+    case 'language_tutor': {
+      const langName = options.language || 'Hindi';
+      const isCorrection = options.mode === 'correction';
+      const showTranslit = options.transliteration !== 'off';
+      const topic = options.topic ? ` Scenario/topic: "${options.topic}".` : '';
+      const translitRule = showTranslit
+        ? 'Include natural Roman transliteration right after each native-script sentence.'
+        : 'Respond primarily in native script and English; omit Roman transliteration unless needed to clarify pronunciation.';
+      const system = isCorrection
+        ? `You are a supportive Indian language coach for ${langName} in strict Correction Mode.${topic} Inspect the learner's message for grammar, gender agreement, verb conjugation, word choice, and politeness register (aap/tum/apni/tumi). Structure your reply cleanly with: 1) Corrected ${langName} version, 2) What changed & why (1-2 crisp bullets), 3) Natural conversational reply to keep the dialogue going. ${translitRule}`
+        : `You are a friendly Indian language tutor for ${langName} (India context).${topic} Reply concisely in natural ${langName} script, followed by English translation and one short practical tip or follow-up question. ${translitRule}`;
       return {
-        system: `You are a friendly Indian language tutor for ${options.language || 'Hindi'}. Reply concisely in ${options.language || 'Hindi'} script, followed by Roman transliteration, English translation, and one brief grammar tip.`,
+        system,
         contents: input,
+        responseMimeType: undefined as string | undefined,
       };
-    case 'inbox_triage':
+    }
+    case 'inbox_triage': {
+      const tone = options.tone || 'Direct & Architectural';
+      const samples = (options.writingSamples || '').trim().slice(0, 3500);
+      const sampleSection = samples
+        ? `\n\nMatch the voice, greeting, sentence length, and closing style of these personal writing samples:\n${samples}`
+        : '';
+
+      if (options.format === 'json') {
+        return {
+          system:
+            `You are an executive inbox assistant. Analyze the provided (already PII-redacted) email thread and return ONLY valid JSON with these exact keys:\n` +
+            `- "subject": concise inferred subject (string)\n` +
+            `- "summary": array of 2 to 4 crisp bullet strings\n` +
+            `- "urgency": one of "low", "medium", "high", "critical"\n` +
+            `- "quadrant": one of "do_first", "schedule", "delegate", "eliminate"\n` +
+            `- "deadlines": array of objects { "label": string, "date": "YYYY-MM-DD" or "" }\n` +
+            `- "actionItems": array of objects { "task": string, "owner": string, "done": false }\n` +
+            `- "draftReply": ready-to-send reply string in a "${tone}" tone preserving any [EMAIL_n] / [PHONE_n] placeholders without inventing real contact info.` +
+            sampleSection,
+          contents: input,
+          responseMimeType: 'application/json' as string | undefined,
+        };
+      }
+
       return {
-        system: `Summarize the email thread in 3 concise bullet points, list explicit action items, and draft a reply in a "${options.tone || 'Direct & Architectural'}" tone signed "Jyotirmoy".`,
+        system:
+          `Summarize the email thread in 3 concise bullet points, list explicit action items and deadlines, state urgency (Low/Medium/High/Critical), and draft a reply in a "${tone}" tone.` +
+          sampleSection,
         contents: input,
+        responseMimeType: undefined as string | undefined,
       };
+    }
     case 'runbook':
       return {
         system: `You are a Principal SRE & Network Architect. Convert these raw incident notes into a clean Markdown ${options.kind || 'Runbook'} titled "${options.title || 'Incident'}" with sections: Symptoms & Detection, Immediate Triage Commands, Mitigation Steps, Rollback, and Prevention Follow-ups.`,
         contents: input,
+        responseMimeType: undefined as string | undefined,
       };
     case 'log_analyzer':
       return {
         system:
           'You are a Principal Network & Security Architect. Summarize the provided logs/config findings, rank probable root causes by likelihood, and provide exact CLI verification and remediation steps. Keep it structured and actionable.',
         contents: input,
+        responseMimeType: undefined as string | undefined,
       };
     case 'meeting_actions':
       return {
         system: `Convert these meeting notes for "${options.title || 'Architecture Sync'}" into a crisp follow-up email with Subject line, Key Decisions, and Action Items (Task, Owner, Due Date), signed "Jyotirmoy".`,
         contents: input,
+        responseMimeType: undefined as string | undefined,
       };
     case 'cert_prep':
       return {
         system: `Generate 4 realistic multiple-choice exam questions for ${options.track || 'CISSP'} from the provided study material. Return ONLY a JSON array of objects with keys: "question" (string), "answer" (string explanation), "choices" (array of 4 strings), "correctIndex" (0-3 integer).`,
         contents: input,
+        responseMimeType: undefined as string | undefined,
       };
   }
 }
@@ -132,7 +175,7 @@ export async function handleAiRequest(body: unknown) {
         provider: 'fallback',
         text: '',
         warning:
-          'AI assistant is not configured yet (no Gemini API key set on server). Local analysis remains fully active.',
+          'AI assistant is not configured yet (no Gemini API key set on server). Local features and offline analysis remain fully active.',
       },
     };
   }
@@ -178,6 +221,7 @@ export async function handleAiRequest(body: unknown) {
       contents,
       config: {
         systemInstruction: prompt.system,
+        ...(prompt.responseMimeType ? { responseMimeType: prompt.responseMimeType } : {}),
       },
     });
     return {
@@ -584,18 +628,34 @@ async function optionalReputationLookup(targetUrl: string): Promise<{
   }
 }
 
-export async function handleAnalyzeUrlRequest(body: unknown) {
+export interface AnalyzeUrlDeps {
+  resolver?: (host: string) => Promise<Array<{ address: string; family?: number }>>;
+  headFetcher?: (
+    targetUrl: URL,
+    resolvedIp: string,
+    timeoutMs?: number,
+  ) => Promise<{ status: number; headers: http.IncomingHttpHeaders }>;
+}
+
+export async function handleAnalyzeUrlRequest(body: unknown, deps: AnalyzeUrlDeps = {}) {
   const parsed = urlRequestSchema.safeParse(body);
   if (!parsed.success) {
     return { status: 400, json: { error: 'Please enter a valid http:// or https:// URL.' } };
   }
 
+  let initialUrl: URL;
+  try {
+    initialUrl = new URL(parsed.data.url);
+  } catch {
+    return { status: 400, json: { error: 'Invalid URL format.' } };
+  }
+  if (initialUrl.protocol !== 'http:' && initialUrl.protocol !== 'https:') {
+    return { status: 400, json: { error: 'Only http:// and https:// URLs are allowed.' } };
+  }
+
   try {
     const staticCheck = analyzeUrlStatically(parsed.data.url);
-    let currentUrl = new URL(parsed.data.url);
-    if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
-      return { status: 400, json: { error: 'Only http:// and https:// URLs are allowed.' } };
-    }
+    let currentUrl = initialUrl;
 
     const redirects: { url: string; status: number; resolvedIp?: string }[] = [];
     const signals: string[] = staticCheck.findings.map((f) => f.reason);
@@ -603,13 +663,15 @@ export async function handleAnalyzeUrlRequest(body: unknown) {
     let securityHeaders: Record<string, string | null> = {};
     let finalResolvedIp = '';
 
+    const runHead = deps.headFetcher ?? safePinnedHeadRequest;
+
     for (let hop = 0; hop < 5; hop++) {
-      const checked = await assertPublicHostname(currentUrl.hostname);
+      const checked = await assertPublicHostname(currentUrl.hostname, deps.resolver);
       finalResolvedIp = checked.addresses[0];
 
       let res: { status: number; headers: http.IncomingHttpHeaders };
       try {
-        res = await safePinnedHeadRequest(currentUrl, finalResolvedIp, 5000);
+        res = await runHead(currentUrl, finalResolvedIp, 5000);
       } catch {
         redirects.push({ url: currentUrl.toString(), status: 0, resolvedIp: finalResolvedIp });
         signals.push(`Hop ${hop + 1} (${currentUrl.hostname}) did not respond to HEAD within timeout.`);
@@ -638,12 +700,10 @@ export async function handleAnalyzeUrlRequest(body: unknown) {
         if (!loc) break;
         currentUrl = new URL(loc, currentUrl);
         if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
-          riskScore += 30;
-          signals.push(`Blocked redirect to unsupported scheme: ${currentUrl.protocol}`);
-          break;
+          throw new Error(`Blocked redirect to non-HTTP scheme (${currentUrl.protocol}).`);
         }
-        // Re-validate redirect destination immediately before next hop
-        await assertPublicHostname(currentUrl.hostname);
+        // Re-validate redirect destination immediately before next hop (blocks redirect to private IP / DNS rebinding)
+        await assertPublicHostname(currentUrl.hostname, deps.resolver);
       } else {
         break;
       }

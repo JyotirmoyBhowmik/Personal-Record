@@ -7,6 +7,10 @@ import {
   encryptNotePayload,
 } from './crypto';
 import {
+  deleteNoteEntryFromPostgres,
+  syncNoteEntryToPostgres,
+} from './postgresSync';
+import {
   DEFAULT_CATEGORIES,
   noteDraftSchema,
   storedNoteEntrySchema,
@@ -204,6 +208,7 @@ export async function createNoteEntry(
 
   const toStore = await prepareForStorage(fullEntry, passphrase);
   await db.notesEntries.put(toStore);
+  void syncNoteEntryToPostgres(toStore);
   await addNoteCategory(toStore.category);
   await trackNoteRecent(toStore);
   return fullEntry;
@@ -255,6 +260,7 @@ export async function updateNoteEntry(
       updatedAt: merged.updatedAt,
     };
     await db.notesEntries.put(metadataOnly);
+    void syncNoteEntryToPostgres(metadataOnly);
     await trackNoteRecent(metadataOnly);
     return metadataOnly;
   }
@@ -277,6 +283,7 @@ export async function updateNoteEntry(
 
   const toStore = await prepareForStorage(merged, passphrase);
   await db.notesEntries.put(toStore);
+  void syncNoteEntryToPostgres(toStore);
   await addNoteCategory(toStore.category);
   await trackNoteRecent(toStore);
   return merged;
@@ -291,6 +298,7 @@ export async function archiveNoteEntry(id: string): Promise<NoteEntry> {
     updatedAt: new Date().toISOString(),
   };
   await db.notesEntries.put(updated);
+  void syncNoteEntryToPostgres(updated);
   return updated;
 }
 
@@ -304,6 +312,7 @@ export async function restoreNoteEntry(id: string): Promise<NoteEntry> {
     updatedAt: new Date().toISOString(),
   };
   await db.notesEntries.put(updated);
+  void syncNoteEntryToPostgres(updated);
   return updated;
 }
 
@@ -317,11 +326,13 @@ export async function deleteNoteEntry(id: string): Promise<NoteEntry> {
     updatedAt: new Date().toISOString(),
   };
   await db.notesEntries.put(updated);
+  void syncNoteEntryToPostgres(updated);
   return updated;
 }
 
 export async function permanentlyDeleteNoteEntry(id: string): Promise<void> {
   await db.notesEntries.delete(id);
+  void deleteNoteEntryFromPostgres(id);
 }
 
 export async function queryNoteEntries(options: NotesQueryOptions = {}): Promise<NoteEntry[]> {
@@ -423,7 +434,9 @@ export async function importRawJsonEntries(rawJson: string): Promise<number> {
   for (const item of arr) {
     const res = storedNoteEntrySchema.safeParse(item);
     if (res.success) {
-      await db.notesEntries.put(res.data as NoteEntry);
+      const entry = res.data as NoteEntry;
+      await db.notesEntries.put(entry);
+      void syncNoteEntryToPostgres(entry);
       count += 1;
     }
   }

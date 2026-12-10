@@ -13,7 +13,12 @@
     "lint": "tsc --noEmit",
     "hash-password": "node scripts/hash-password.mjs",
     "db:migrate": "tsx scripts/db-migrate.ts",
-    "db:unlock": "tsx scripts/db-unlock.ts"
+    "db:unlock": "tsx scripts/db-unlock.ts",
+    "scan:secrets": "node scripts/scan-secrets.mjs"
+  },
+  "overrides": {
+    "zod": "^4.6.7",
+    "esbuild": "^0.25.12"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",

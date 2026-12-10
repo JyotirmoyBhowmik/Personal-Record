@@ -109,49 +109,110 @@ export interface RawSqlResult<T = Record<string, unknown>> {
   rowCount: number;
 }
 
+function isTransientColdStartError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  const code = (err as { code?: string })?.code ?? '';
+  if (code === '57P03' || code === '08006' || code === '08001' || code === '08003') {
+    return true;
+  }
+  return (
+    msg.includes('connection terminated') ||
+    msg.includes('connection reset') ||
+    msg.includes('cannot connect now') ||
+    msg.includes('starting up') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('fetch failed')
+  );
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Executes a parameterized SQL statement against Neon Pool (when DATABASE_URL is set)
- * or embedded PGlite Postgres, wrapping driver errors so stack traces or credentials never leak.
+ * or embedded PGlite Postgres, with automatic cold-start retry (Neon wakes in <300ms after idle)
+ * and sanitized error wrapping so stack traces or credentials never leak.
  */
 export async function executeSql<T = Record<string, unknown>>(
   sqlText: string,
   params: unknown[] = [],
 ): Promise<RawSqlResult<T>> {
-  try {
-    if (isNeonConfigured()) {
-      const pool = getNeonPool();
-      const res = await pool.query(sqlText, params);
+  const maxAttempts = 3;
+  let lastErr: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      if (isNeonConfigured()) {
+        const pool = getNeonPool();
+        const res = await pool.query(sqlText, params);
+        return {
+          rows: (res.rows ?? []) as T[],
+          rowCount: res.rowCount ?? res.rows?.length ?? 0,
+        };
+      }
+      const pg = await getEmbeddedPglite();
+      const res = await pg.query<T>(sqlText, params);
       return {
-        rows: (res.rows ?? []) as T[],
-        rowCount: res.rowCount ?? res.rows?.length ?? 0,
+        rows: res.rows ?? [],
+        rowCount: res.affectedRows ?? res.rows?.length ?? 0,
       };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientColdStartError(err)) {
+        await sleepMs(attempt * 150);
+        continue;
+      }
+      break;
     }
-    const pg = await getEmbeddedPglite();
-    const res = await pg.query<T>(sqlText, params);
-    return {
-      rows: res.rows ?? [],
-      rowCount: res.affectedRows ?? res.rows?.length ?? 0,
-    };
-  } catch (err) {
-    console.error('[db] SQL execution error:', err instanceof Error ? err.message : 'unknown');
-    throw new Error('Database operation failed.', { cause: err });
   }
+
+  const rawMsg = lastErr instanceof Error ? lastErr.message : 'unknown';
+  const rawCode = (lastErr as { code?: string })?.code;
+  console.error('[db] SQL execution error:', rawMsg);
+  if (rawCode === '23P01' || rawMsg.includes('Double-booking prevented')) {
+    const conflictErr = new Error(
+      'Double-booking prevented: appointment time window overlaps an existing appointment.',
+      { cause: lastErr },
+    ) as Error & { code?: string };
+    conflictErr.code = '23P01';
+    throw conflictErr;
+  }
+  throw new Error('Database operation failed.', { cause: lastErr });
 }
 
 /**
- * Executes multi-statement raw SQL (used by migration runner for db/migrations/*.sql).
+ * Executes multi-statement raw SQL (used by migration runner for db/migrations/*.sql)
+ * with cold-start retry.
  */
 export async function executeMultiStatementSql(sqlScript: string): Promise<void> {
-  try {
-    if (isNeonConfigured()) {
-      const pool = getNeonPool();
-      await pool.query(sqlScript);
+  const maxAttempts = 3;
+  let lastErr: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      if (isNeonConfigured()) {
+        const pool = getNeonPool();
+        await pool.query(sqlScript);
+        return;
+      }
+      const pg = await getEmbeddedPglite();
+      await pg.exec(sqlScript);
       return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientColdStartError(err)) {
+        await sleepMs(attempt * 150);
+        continue;
+      }
+      break;
     }
-    const pg = await getEmbeddedPglite();
-    await pg.exec(sqlScript);
-  } catch (err) {
-    console.error('[db] Multi-statement SQL error:', err instanceof Error ? err.message : 'unknown');
-    throw new Error('Database migration failed.', { cause: err });
   }
+
+  console.error(
+    '[db] Multi-statement SQL error:',
+    lastErr instanceof Error ? lastErr.message : 'unknown',
+  );
+  throw new Error('Database migration failed.', { cause: lastErr });
 }

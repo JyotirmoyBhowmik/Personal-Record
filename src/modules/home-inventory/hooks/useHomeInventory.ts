@@ -42,6 +42,7 @@ import {
   updateHomeRoom,
   verifyHomeSecureNotePassphrase,
 } from '../storage';
+import { hydrateHomeInventoryFromPostgres } from '../postgresSync';
 import type {
   HomeAttachment,
   HomeItem,
@@ -62,7 +63,9 @@ export function useHomeInventory() {
   const lockTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    void ensureDefaultHomeRooms().then(() => setSeeded(true));
+    void ensureDefaultHomeRooms()
+      .then(() => hydrateHomeInventoryFromPostgres())
+      .finally(() => setSeeded(true));
     void getHomeCategories().then(setCategories);
     void hasHomeSecureNotePassphrase().then(setHasSecurePassphrase);
   }, []);

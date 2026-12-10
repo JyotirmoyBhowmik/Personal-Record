@@ -42,7 +42,16 @@ import {
   type PersonalThingStatus,
   type PersonalThingWishlistDraft,
   type PersonalThingWishlistItem,
+  PERSONAL_THING_CONDITIONS,
+  PERSONAL_THING_STATUSES,
 } from './types';
+import {
+  deletePersonalThingFromPostgres,
+  syncCarryChecklistToPostgres,
+  syncLendRecordToPostgres,
+  syncPersonalThingToPostgres,
+  syncPersonalThingWishlistToPostgres,
+} from './postgresSync';
 
 const CATEGORIES_KEY = 'personalThingCategories';
 const SERIAL_VERIFIER_KEY = 'personalThingsSerialVerifier';
@@ -264,6 +273,7 @@ export async function addPhotoToPersonalThing(
     updatedAt: new Date().toISOString(),
   };
   await db.personalThings.put(updated);
+  void syncPersonalThingToPostgres(updated);
   return { thing: updated, attachment };
 }
 
@@ -282,6 +292,7 @@ export async function removePhotoFromPersonalThing(
     await db.personalThings.put(updated);
     await db.personalThingAttachments.delete(attachmentId);
   });
+  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -314,6 +325,7 @@ export async function setInvoiceForPersonalThing(
       await db.personalThingAttachments.delete(prevInvoiceId);
     }
   });
+  void syncPersonalThingToPostgres(updated);
 
   return { thing: updated, attachment };
 }
@@ -331,6 +343,7 @@ export async function removeInvoiceFromPersonalThing(thingId: string): Promise<P
     await db.personalThings.put(updated);
     if (prevInvoiceId) await db.personalThingAttachments.delete(prevInvoiceId);
   });
+  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -420,6 +433,7 @@ export async function createPersonalThing(
   };
 
   await db.personalThings.put(thing);
+  void syncPersonalThingToPostgres(thing);
   await addPersonalThingCategory(thing.category);
   await trackRecentThing(thing.id, thing.name, `${thing.currentLocation} · ${thing.category}`);
   return thing;
@@ -506,6 +520,7 @@ export async function updatePersonalThing(
   };
 
   await db.personalThings.put(merged);
+  void syncPersonalThingToPostgres(merged);
   if (patch.category) await addPersonalThingCategory(merged.category);
   return merged;
 }
@@ -528,6 +543,7 @@ export async function permanentlyDeletePersonalThing(id: string): Promise<void> 
       await db.personalThingLends.where('thingId').equals(id).delete();
     },
   );
+  void deletePersonalThingFromPostgres(id);
 }
 
 // ---------------------------------------------------------------------------
@@ -559,6 +575,7 @@ export async function addMaintenanceTask(
     updatedAt: new Date().toISOString(),
   };
   await db.personalThings.put(updated);
+  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -599,6 +616,7 @@ export async function completeMaintenanceTask(
     updatedAt: new Date().toISOString(),
   };
   await db.personalThings.put(updated);
+  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -614,6 +632,7 @@ export async function removeMaintenanceTask(
     updatedAt: new Date().toISOString(),
   };
   await db.personalThings.put(updated);
+  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -645,14 +664,18 @@ export async function createLendRecord(draft: LendRecordDraft): Promise<LendReco
   const nextStatus: PersonalThingStatus =
     parsed.direction === 'lent-out' ? 'Lent out' : 'Borrowed';
 
+  const updatedThing: PersonalThing = {
+    ...thing,
+    status: nextStatus,
+    updatedAt: now,
+  };
+
   await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
     await db.personalThingLends.put(record);
-    await db.personalThings.put({
-      ...thing,
-      status: nextStatus,
-      updatedAt: now,
-    });
+    await db.personalThings.put(updatedThing);
   });
+  void syncLendRecordToPostgres(record, thing.name);
+  void syncPersonalThingToPostgres(updatedThing);
 
   await trackRecentThing(
     thing.id,
@@ -677,17 +700,21 @@ export async function markLendReturned(
     updatedAt: now,
   };
 
+  let restoredThing: PersonalThing | undefined;
   await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
     await db.personalThingLends.put(updated);
     const thing = await db.personalThings.get(record.thingId);
     if (thing && (thing.status === 'Lent out' || thing.status === 'Borrowed')) {
-      await db.personalThings.put({
+      restoredThing = {
         ...thing,
         status: restoredStatus,
         updatedAt: now,
-      });
+      };
+      await db.personalThings.put(restoredThing);
     }
   });
+  void syncLendRecordToPostgres(updated, restoredThing?.name);
+  if (restoredThing) void syncPersonalThingToPostgres(restoredThing);
 
   return updated;
 }
@@ -698,28 +725,38 @@ export async function undoMarkLendReturned(lendId: string): Promise<LendRecord> 
   const now = new Date().toISOString();
   const updated: LendRecord = { ...record, returnedOn: null, updatedAt: now };
   const status: PersonalThingStatus = record.direction === 'lent-out' ? 'Lent out' : 'Borrowed';
+  let syncedThing: PersonalThing | undefined;
   await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
     await db.personalThingLends.put(updated);
     const thing = await db.personalThings.get(record.thingId);
     if (thing) {
-      await db.personalThings.put({ ...thing, status, updatedAt: now });
+      syncedThing = { ...thing, status, updatedAt: now };
+      await db.personalThings.put(syncedThing);
     }
   });
+  void syncLendRecordToPostgres(updated, syncedThing?.name);
+  if (syncedThing) void syncPersonalThingToPostgres(syncedThing);
   return updated;
 }
 
 export async function archiveLendRecord(lendId: string): Promise<void> {
+  const updatedAt = new Date().toISOString();
   await db.personalThingLends.update(lendId, {
     archived: true,
-    updatedAt: new Date().toISOString(),
+    updatedAt,
   });
+  const updated = await db.personalThingLends.get(lendId);
+  if (updated) void syncLendRecordToPostgres(updated);
 }
 
 export async function restoreLendRecord(lendId: string): Promise<void> {
+  const updatedAt = new Date().toISOString();
   await db.personalThingLends.update(lendId, {
     archived: false,
-    updatedAt: new Date().toISOString(),
+    updatedAt,
   });
+  const updated = await db.personalThingLends.get(lendId);
+  if (updated) void syncLendRecordToPostgres(updated);
 }
 
 // ---------------------------------------------------------------------------
@@ -740,6 +777,7 @@ export async function createCarryChecklist(draft: CarryChecklistDraft): Promise<
     updatedAt: now,
   };
   await db.personalThingChecklists.put(checklist);
+  void syncCarryChecklistToPostgres(checklist);
   return checklist;
 }
 
@@ -760,6 +798,7 @@ export async function updateCarryChecklist(
     updatedAt: new Date().toISOString(),
   };
   await db.personalThingChecklists.put(updated);
+  void syncCarryChecklistToPostgres(updated);
   return updated;
 }
 
@@ -835,21 +874,28 @@ export async function createPersonalThingWishlistItem(
     updatedAt: now,
   };
   await db.personalThingWishlist.put(wish);
+  void syncPersonalThingWishlistToPostgres(wish);
   return wish;
 }
 
 export async function archivePersonalThingWishlistItem(id: string): Promise<void> {
+  const updatedAt = new Date().toISOString();
   await db.personalThingWishlist.update(id, {
     archived: true,
-    updatedAt: new Date().toISOString(),
+    updatedAt,
   });
+  const updated = await db.personalThingWishlist.get(id);
+  if (updated) void syncPersonalThingWishlistToPostgres(updated);
 }
 
 export async function restorePersonalThingWishlistItem(id: string): Promise<void> {
+  const updatedAt = new Date().toISOString();
   await db.personalThingWishlist.update(id, {
     archived: false,
-    updatedAt: new Date().toISOString(),
+    updatedAt,
   });
+  const updated = await db.personalThingWishlist.get(id);
+  if (updated) void syncPersonalThingWishlistToPostgres(updated);
 }
 
 function mapPersonalThingCategoryToShopping(category: string): string {
@@ -882,10 +928,13 @@ export async function sendPersonalThingWishToShopping(
     tags: wish.tags,
   });
 
+  const now = new Date().toISOString();
   await db.personalThingWishlist.update(wishId, {
-    addedToShoppingAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    addedToShoppingAt: now,
+    updatedAt: now,
   });
+  const updated = await db.personalThingWishlist.get(wishId);
+  if (updated) void syncPersonalThingWishlistToPostgres(updated);
 
   return result;
 }
@@ -936,6 +985,11 @@ export async function importPersonalThingsJson(rawJson: string): Promise<{
       if (parsed.wishlist.length) await db.personalThingWishlist.bulkPut(parsed.wishlist);
     },
   );
+
+  for (const t of parsed.things) void syncPersonalThingToPostgres(t);
+  for (const l of parsed.lends) void syncLendRecordToPostgres(l);
+  for (const c of parsed.checklists) void syncCarryChecklistToPostgres(c);
+  for (const w of parsed.wishlist) void syncPersonalThingWishlistToPostgres(w);
 
   if (parsed.categories?.length) {
     const existing = await getPersonalThingCategories();
@@ -1064,6 +1118,11 @@ export async function importPersonalThingsZip(
     },
   );
 
+  for (const t of parsed.things) void syncPersonalThingToPostgres(t);
+  for (const l of parsed.lends) void syncLendRecordToPostgres(l);
+  for (const c of parsed.checklists) void syncCarryChecklistToPostgres(c);
+  for (const w of parsed.wishlist) void syncPersonalThingWishlistToPostgres(w);
+
   if (parsed.categories?.length) {
     const existing = await getPersonalThingCategories();
     await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
@@ -1076,4 +1135,185 @@ export async function importPersonalThingsZip(
     wishlist: parsed.wishlist.length,
     attachments: attachmentsToStore.length,
   };
+}
+
+// ---------------------------------------------------------------------------
+// CSV Export & Import (Sensitive Serial Numbers Always Redacted)
+// ---------------------------------------------------------------------------
+
+function csvCell(val: unknown): string {
+  const raw = val === null || val === undefined ? '' : String(val);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(field.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((c) => c.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
+export async function exportPersonalThingsCsv(): Promise<string> {
+  const things = await db.personalThings.toArray();
+  const headers = [
+    'id',
+    'name',
+    'category',
+    'brand',
+    'model',
+    'serialNumber',
+    'currentLocation',
+    'condition',
+    'status',
+    'carryItem',
+    'purchaseDate',
+    'purchasePrice',
+    'purchasedFrom',
+    'warrantyExpiry',
+    'notes',
+    'tags',
+  ];
+  const lines = [
+    headers.join(','),
+    ...things
+      .filter((t) => !t.archived)
+      .map((t) =>
+        [
+          t.id,
+          t.name,
+          t.category,
+          t.brand ?? '',
+          t.model ?? '',
+          t.serialSensitive ? '[encrypted]' : (t.serialNumber ?? ''),
+          t.currentLocation,
+          t.condition,
+          t.status,
+          t.carryItem ? 'true' : 'false',
+          t.purchaseDate ?? '',
+          t.purchasePrice ?? '',
+          t.purchasedFrom ?? '',
+          t.warrantyExpiry ?? '',
+          t.notes ?? '',
+          t.tags.join('; '),
+        ]
+          .map(csvCell)
+          .join(','),
+      ),
+  ];
+  return lines.join('\n');
+}
+
+export async function importPersonalThingsCsv(rawCsv: string): Promise<{ things: number }> {
+  const rows = parseCsvRows(rawCsv);
+  if (rows.length < 2) {
+    throw new Error('CSV must include a header row and at least one item row.');
+  }
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const idx = (names: string[]) => headers.findIndex((h) => names.includes(h));
+
+  const nameIdx = idx(['name', 'item', 'title']);
+  if (nameIdx < 0) throw new Error('CSV missing required "name" column.');
+
+  const idIdx = idx(['id']);
+  const catIdx = idx(['category']);
+  const brandIdx = idx(['brand']);
+  const modelIdx = idx(['model']);
+  const serialIdx = idx(['serialnumber', 'serial_number', 'serial']);
+  const locIdx = idx(['currentlocation', 'location', 'current_location']);
+  const condIdx = idx(['condition']);
+  const statusIdx = idx(['status']);
+  const carryIdx = idx(['carryitem', 'carry_item', 'carry']);
+  const purchaseDateIdx = idx(['purchasedate', 'purchase_date']);
+  const priceIdx = idx(['purchaseprice', 'purchase_price', 'price']);
+  const fromIdx = idx(['purchasedfrom', 'purchased_from']);
+  const warIdx = idx(['warrantyexpiry', 'warranty_expiry']);
+  const notesIdx = idx(['notes']);
+  const tagsIdx = idx(['tags']);
+
+  const now = new Date().toISOString();
+  const imported: PersonalThing[] = [];
+
+  for (let r = 1; r < rows.length; r++) {
+    const cols = rows[r];
+    const clean = (i: number) => (i >= 0 ? (cols[i] ?? '').replace(/^'/, '').trim() : '');
+    const name = clean(nameIdx);
+    if (!name) continue;
+
+    const rawCond = clean(condIdx);
+    const condition =
+      PERSONAL_THING_CONDITIONS.find((c) => c.toLowerCase() === rawCond.toLowerCase()) ?? 'Good';
+    const rawStatus = clean(statusIdx);
+    const status =
+      PERSONAL_THING_STATUSES.find((s) => s.toLowerCase() === rawStatus.toLowerCase()) ?? 'In use';
+    const rawSerial = clean(serialIdx);
+    const serialNumber =
+      rawSerial && rawSerial.toLowerCase() !== '[encrypted]' ? rawSerial : undefined;
+    const priceRaw = Number(clean(priceIdx));
+
+    imported.push({
+      id: clean(idIdx) || newId('pthing'),
+      name,
+      category: clean(catIdx) || 'Other',
+      brand: clean(brandIdx) || undefined,
+      model: clean(modelIdx) || undefined,
+      serialNumber,
+      serialSensitive: false,
+      currentLocation: clean(locIdx) || 'Home',
+      condition,
+      status,
+      carryItem: ['true', 'yes', '1'].includes(clean(carryIdx).toLowerCase()),
+      purchaseDate: clean(purchaseDateIdx) || undefined,
+      purchasePrice: Number.isFinite(priceRaw) && priceRaw > 0 ? priceRaw : undefined,
+      purchasedFrom: clean(fromIdx) || undefined,
+      warrantyExpiry: clean(warIdx) || undefined,
+      photoIds: [],
+      maintenanceTasks: [],
+      maintenanceLogs: [],
+      notes: clean(notesIdx) || undefined,
+      tags: normalizeTags(clean(tagsIdx).split(/[;|]/)),
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  if (imported.length > 0) {
+    await db.personalThings.bulkPut(imported);
+    for (const thing of imported) void syncPersonalThingToPostgres(thing);
+  }
+
+  return { things: imported.length };
 }

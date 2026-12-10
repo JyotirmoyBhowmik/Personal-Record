@@ -634,21 +634,39 @@ export async function runDailyAlertScanAndDigest(options?: {
     // Ignore
   }
 
-  // 2. Document Expiry (`vault_documents`)
+  // 2. Document Expiry (`vault_documents`) — honors Admin leadDays (e.g. 90/30/7) and per-document reminder_days
   if (rules.documentExpiry.enabled) {
     try {
-      const docsRes = await executeSql<{ title: string; expiry_date: string | null }>(
-        `select title, expiry_date::text as expiry_date
+      const docsRes = await executeSql<{
+        title: string;
+        doc_category: string;
+        expiry_date: string | null;
+        reminder_days: number | null;
+      }>(
+        `select title, doc_category, expiry_date::text as expiry_date, reminder_days
          from vault_documents
-         where archived_at is null and expiry_date is not null`,
+         where archived_at is null
+           and status <> 'revoked'
+           and expiry_date is not null`,
       );
       for (const row of docsRes.rows) {
         const days = daysBetween(nowMs, row.expiry_date);
-        if (days !== null && shouldTriggerForDaysLeft(days, rules.documentExpiry.leadDays)) {
+        const mergedLeadDays = Array.from(
+          new Set([
+            ...rules.documentExpiry.leadDays,
+            ...(row.reminder_days && row.reminder_days > 0 ? [row.reminder_days] : []),
+          ]),
+        );
+        if (days !== null && shouldTriggerForDaysLeft(days, mergedLeadDays)) {
           alerts.push({
             category: 'Document Expiry',
             title: row.title,
-            detail: `Document expires in ${days} day(s) (${row.expiry_date})`,
+            detail:
+              days < 0
+                ? `Document expired ${Math.abs(days)} day(s) ago (${row.expiry_date})`
+                : days === 0
+                  ? `Document expires today (${row.expiry_date})`
+                  : `Document expires in ${days} day(s) (${row.expiry_date})`,
             daysRemaining: days,
           });
         }
@@ -658,7 +676,7 @@ export async function runDailyAlertScanAndDigest(options?: {
     }
   }
 
-  // 3. Warranty Expiry (`home_items` & `personal_things`) & Maintenance Due (`home_maintenance_tasks`)
+  // 3. Warranty Expiry (`home_items` & `home_maintenance_tasks`) & Maintenance Due (`home_maintenance_tasks`)
   if (rules.warrantyExpiry.enabled) {
     try {
       const assetsRes = await executeSql<{ name: string; warranty_expiry_date: string | null }>(
@@ -680,22 +698,23 @@ export async function runDailyAlertScanAndDigest(options?: {
     } catch {
       // Ignore
     }
-  }
 
-  if (rules.maintenanceDue.enabled) {
     try {
-      const maintRes = await executeSql<{ title: string; next_due_date: string | null }>(
-        `select title, next_due_date::text as next_due_date
+      const amcRes = await executeSql<{ title: string; warranty_expiry_date: string | null }>(
+        `select title, warranty_expiry_date::text as warranty_expiry_date
          from home_maintenance_tasks
-         where archived_at is null and next_due_date is not null`,
+         where archived_at is null and warranty_expiry_date is not null`,
       );
-      for (const row of maintRes.rows) {
-        const days = daysBetween(nowMs, row.next_due_date);
-        if (days !== null && shouldTriggerForDaysLeft(days, rules.maintenanceDue.leadDays)) {
+      for (const row of amcRes.rows) {
+        const days = daysBetween(nowMs, row.warranty_expiry_date);
+        if (days !== null && shouldTriggerForDaysLeft(days, rules.warrantyExpiry.leadDays)) {
           alerts.push({
-            category: 'Maintenance Due',
+            category: 'Warranty / AMC Expiry',
             title: row.title,
-            detail: `Maintenance due in ${days} day(s) (${row.next_due_date})`,
+            detail:
+              days < 0
+                ? `Warranty/AMC expired ${Math.abs(days)} day(s) ago (${row.warranty_expiry_date})`
+                : `Warranty/AMC expires in ${days} day(s) (${row.warranty_expiry_date})`,
             daysRemaining: days,
           });
         }
@@ -703,6 +722,347 @@ export async function runDailyAlertScanAndDigest(options?: {
     } catch {
       // Ignore
     }
+  }
+
+  if (rules.maintenanceDue.enabled) {
+    try {
+      const maintRes = await executeSql<{ title: string; next_due_date: string | null }>(
+        `select title, next_due_date::text as next_due_date
+         from home_maintenance_tasks
+         where archived_at is null
+           and status not in ('paused', 'completed')
+           and next_due_date is not null`,
+      );
+      for (const row of maintRes.rows) {
+        const days = daysBetween(nowMs, row.next_due_date);
+        if (days !== null && shouldTriggerForDaysLeft(days, rules.maintenanceDue.leadDays)) {
+          alerts.push({
+            category: 'Maintenance Due',
+            title: row.title,
+            detail:
+              days < 0
+                ? `Maintenance overdue by ${Math.abs(days)} day(s) (${row.next_due_date})`
+                : `Maintenance due in ${days} day(s) (${row.next_due_date})`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  // 3b. Kitchen Pantry Expiry, Low Stock & LPG Refill Due (`kitchen_items`, `kitchen_lpg_logs`)
+  try {
+    const pantryRes = await executeSql<{
+      name: string;
+      quantity: string;
+      min_threshold: string;
+      unit: string;
+      expiry_date: string | null;
+      stock_status: string;
+    }>(
+      `select name,
+              quantity::text as quantity,
+              min_threshold::text as min_threshold,
+              unit,
+              expiry_date::text as expiry_date,
+              stock_status
+       from kitchen_items
+       where archived_at is null`,
+    );
+
+    const lowItems: string[] = [];
+    const outItems: string[] = [];
+    for (const row of pantryRes.rows) {
+      const qty = Number(row.quantity ?? 0);
+      const minT = Number(row.min_threshold ?? 0);
+      if (row.expiry_date) {
+        const expDays = daysBetween(nowMs, row.expiry_date);
+        if (expDays !== null && expDays <= 7) {
+          alerts.push({
+            category: 'Pantry Expiry',
+            title: row.name,
+            detail:
+              expDays < 0
+                ? `Expired ${Math.abs(expDays)} day(s) ago (${row.expiry_date})`
+                : expDays === 0
+                  ? `Expires today (${row.expiry_date})`
+                  : `Expires in ${expDays} day(s) (${row.expiry_date})`,
+            daysRemaining: expDays,
+          });
+        }
+      }
+      if (qty <= 0 || row.stock_status === 'out') {
+        outItems.push(row.name);
+      } else if (minT > 0 && qty <= minT) {
+        lowItems.push(`${row.name} (${qty} ${row.unit})`);
+      }
+    }
+
+    if (outItems.length > 0) {
+      alerts.push({
+        category: 'Pantry Low Stock',
+        title: `${outItems.length} pantry item${outItems.length === 1 ? '' : 's'} out of stock`,
+        detail: outItems.slice(0, 8).join(', ') + (outItems.length > 8 ? ` (+${outItems.length - 8} more)` : ''),
+        daysRemaining: 0,
+      });
+    }
+    if (lowItems.length > 0) {
+      alerts.push({
+        category: 'Pantry Low Stock',
+        title: `${lowItems.length} pantry item${lowItems.length === 1 ? '' : 's'} running low`,
+        detail: lowItems.slice(0, 8).join(', ') + (lowItems.length > 8 ? ` (+${lowItems.length - 8} more)` : ''),
+        daysRemaining: 3,
+      });
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const lpgRes = await executeSql<{
+      connected_date: string;
+      provider: string | null;
+      cylinder_label: string | null;
+    }>(
+      `select connected_date::text as connected_date, provider, cylinder_label
+       from kitchen_lpg_logs
+       where archived_at is null
+       order by connected_date desc
+       limit 6`,
+    );
+    if (lpgRes.rows.length > 0) {
+      const dates = lpgRes.rows
+        .map((r) => new Date(r.connected_date).getTime())
+        .filter((ms) => Number.isFinite(ms))
+        .sort((a, b) => b - a);
+      if (dates.length > 0) {
+        let avgDays = 45;
+        if (dates.length >= 2) {
+          const diffs: number[] = [];
+          for (let i = 0; i < dates.length - 1; i++) {
+            const d = Math.round((dates[i] - dates[i + 1]) / (24 * 3600 * 1000));
+            if (d > 5 && d < 180) diffs.push(d);
+          }
+          if (diffs.length > 0) {
+            avgDays = Math.round(diffs.reduce((a, b) => a + b, 0) / diffs.length);
+          }
+        }
+        const elapsed = Math.floor((nowMs - dates[0]) / (24 * 3600 * 1000));
+        const daysLeft = avgDays - elapsed;
+        if (daysLeft <= 5) {
+          const label = lpgRes.rows[0].provider || lpgRes.rows[0].cylinder_label || 'Kitchen LPG';
+          alerts.push({
+            category: 'LPG Refill Due',
+            title: `${label} Cylinder`,
+            detail:
+              daysLeft <= 0
+                ? `Estimated empty (${elapsed}d since last change; avg ${avgDays}d)`
+                : `Estimated ${daysLeft} day(s) remaining (${elapsed}d used of ~${avgDays}d avg)`,
+            daysRemaining: daysLeft,
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 3c. Personal Things Warranty, Overdue Lends, Maintenance & Wardrobe Care
+  if (rules.warrantyExpiry.enabled) {
+    try {
+      const ptWarRes = await executeSql<{ name: string; warranty_expiry_date: string | null }>(
+        `select name, warranty_expiry_date::text as warranty_expiry_date
+         from personal_things
+         where archived_at is null
+           and status not in ('lost', 'retired')
+           and warranty_expiry_date is not null`,
+      );
+      for (const row of ptWarRes.rows) {
+        const days = daysBetween(nowMs, row.warranty_expiry_date);
+        if (days !== null && shouldTriggerForDaysLeft(days, rules.warrantyExpiry.leadDays)) {
+          alerts.push({
+            category: 'Personal Asset Warranty',
+            title: row.name,
+            detail:
+              days < 0
+                ? `Warranty expired ${Math.abs(days)} day(s) ago (${row.warranty_expiry_date})`
+                : `Warranty expires in ${days} day(s) (${row.warranty_expiry_date})`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  try {
+    const lendsRes = await executeSql<{
+      direction: string;
+      person: string;
+      expected_return_date: string | null;
+      thing_name: string | null;
+    }>(
+      `select l.direction,
+              l.person,
+              l.expected_return_date::text as expected_return_date,
+              coalesce(t.name, l.meta->>'thingName', 'Personal Item') as thing_name
+       from personal_thing_lends l
+       left join personal_things t on t.id = l.thing_id
+       where l.archived_at is null
+         and l.returned_on is null
+         and l.expected_return_date is not null`,
+    );
+    for (const row of lendsRes.rows) {
+      const days = daysBetween(nowMs, row.expected_return_date);
+      if (days !== null && days <= 0) {
+        const verb = row.direction === 'borrowed' ? `Borrowed from ${row.person}` : `Lent to ${row.person}`;
+        alerts.push({
+          category: 'Overdue Lend / Borrow',
+          title: row.thing_name || 'Personal Item',
+          detail:
+            days === 0
+              ? `${verb} — due back today (${row.expected_return_date})`
+              : `${verb} — overdue by ${Math.abs(days)} day(s) (due ${row.expected_return_date})`,
+          daysRemaining: days,
+        });
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  if (rules.maintenanceDue.enabled) {
+    try {
+      const ptMaintRes = await executeSql<{ name: string; meta: Record<string, unknown> | null }>(
+        `select name, meta
+         from personal_things
+         where archived_at is null
+           and status not in ('lost', 'retired')`,
+      );
+      for (const row of ptMaintRes.rows) {
+        const tasks = Array.isArray(row.meta?.maintenanceTasks)
+          ? (row.meta?.maintenanceTasks as Array<Record<string, unknown>>)
+          : [];
+        for (const t of tasks) {
+          const nextDue = typeof t.nextDueDate === 'string' ? t.nextDueDate : null;
+          const title = typeof t.title === 'string' && t.title.trim() ? t.title.trim() : 'Maintenance';
+          const days = daysBetween(nowMs, nextDue);
+          if (days !== null && shouldTriggerForDaysLeft(days, rules.maintenanceDue.leadDays)) {
+            alerts.push({
+              category: 'Personal Asset Maintenance',
+              title: `${row.name} — ${title}`,
+              detail:
+                days < 0
+                  ? `Overdue by ${Math.abs(days)} day(s) (${nextDue})`
+                  : `Due in ${days} day(s) (${nextDue})`,
+              daysRemaining: days,
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  try {
+    const careRes = await executeSql<{
+      name: string;
+      care_reminder_date: string | null;
+      care_reminder_note: string | null;
+    }>(
+      `select name,
+              meta->>'careReminderDate' as care_reminder_date,
+              meta->>'careReminderNote' as care_reminder_note
+       from wardrobe_items
+       where archived_at is null
+         and care_status <> 'archived'
+         and meta->>'careReminderDate' is not null
+         and meta->>'careReminderDate' <> ''`,
+    );
+    for (const row of careRes.rows) {
+      const days = daysBetween(nowMs, row.care_reminder_date);
+      if (days !== null && days <= 7) {
+        const noteSuffix = row.care_reminder_note ? ` — ${row.care_reminder_note}` : '';
+        alerts.push({
+          category: 'Wardrobe Care Reminder',
+          title: row.name,
+          detail:
+            days < 0
+              ? `Care overdue by ${Math.abs(days)} day(s) (${row.care_reminder_date})${noteSuffix}`
+              : days === 0
+                ? `Care due today (${row.care_reminder_date})${noteSuffix}`
+                : `Care due in ${days} day(s) (${row.care_reminder_date})${noteSuffix}`,
+          daysRemaining: days,
+        });
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 3d. Personal Learn & AI (`inbox_triage_items` deadlines & `language_flashcards` due reviews)
+  try {
+    const triageRes = await executeSql<{
+      subject: string;
+      urgency: string | null;
+      due_date: string | null;
+    }>(
+      `select subject, urgency, due_date::text as due_date
+       from inbox_triage_items
+       where archived_at is null
+         and status not in ('replied', 'done')
+         and due_date is not null`,
+    );
+    for (const row of triageRes.rows) {
+      const days = daysBetween(nowMs, row.due_date);
+      if (days !== null && days <= 3) {
+        const urgencyTag = row.urgency ? `[${row.urgency.toUpperCase()}] ` : '';
+        alerts.push({
+          category: 'Inbox Triage Deadline',
+          title: row.subject,
+          detail:
+            days < 0
+              ? `${urgencyTag}Reply/action overdue by ${Math.abs(days)} day(s) (${row.due_date})`
+              : days === 0
+                ? `${urgencyTag}Reply/action due today (${row.due_date})`
+                : `${urgencyTag}Reply/action due in ${days} day(s) (${row.due_date})`,
+          daysRemaining: days,
+        });
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+    const dueCardsRes = await executeSql<{ language_code: string; due_count: string }>(
+      `select language_code, count(*)::text as due_count
+       from language_flashcards
+       where archived_at is null
+         and status = 'learning'
+         and next_review_date <= $1::date
+       group by language_code`,
+      [todayIso],
+    );
+    const totalDue = dueCardsRes.rows.reduce((acc, r) => acc + Number(r.due_count || 0), 0);
+    if (totalDue > 0) {
+      const langSummary = dueCardsRes.rows
+        .map((r) => `${r.language_code === 'bn' ? 'Bengali' : 'Hindi'}: ${r.due_count}`)
+        .join(', ');
+      alerts.push({
+        category: 'Language Review Due',
+        title: `${totalDue} flashcard${totalDue === 1 ? '' : 's'} due for review`,
+        detail: `Leitner spaced-repetition deck ready (${langSummary})`,
+        daysRemaining: 0,
+      });
+    }
+  } catch {
+    // Ignore
   }
 
   // 4. Subscription Renewal (`subscriptions`)
@@ -1019,6 +1379,40 @@ export async function runDailyAlertScanAndDigest(options?: {
     } catch {
       // Ignore
     }
+  }
+
+  // 7b. Overdue & Due-Soon GST Invoices (`gst_invoices`)
+  try {
+    const invDueRes = await executeSql<{
+      invoice_number: string;
+      buyer_name: string;
+      due_date: string | null;
+      total_amount: number;
+      status: string;
+    }>(
+      `select invoice_number, buyer_name, due_date::text as due_date, total_amount::float as total_amount, status
+       from gst_invoices
+       where archived_at is null
+         and doc_type = 'tax_invoice'
+         and status in ('sent', 'overdue')
+         and due_date is not null`,
+    );
+    for (const row of invDueRes.rows) {
+      const days = daysBetween(nowMs, row.due_date);
+      if (days !== null && days <= 7) {
+        alerts.push({
+          category: 'GST Invoice Due',
+          title: `${row.invoice_number} — ${row.buyer_name}`,
+          detail:
+            days < 0
+              ? `Overdue by ${Math.abs(days)} day(s) (₹${row.total_amount.toLocaleString('en-IN')}, due ${row.due_date})`
+              : `Due in ${days} day(s) (₹${row.total_amount.toLocaleString('en-IN')}, due ${row.due_date})`,
+          daysRemaining: days,
+        });
+      }
+    }
+  } catch {
+    // Ignore
   }
 
   // 8. Low Stock (`kitchen_items` & `inventory_skus`)

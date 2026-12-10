@@ -65,6 +65,12 @@ export interface VaultItemRecord {
   expiryDate: string;
   reminderDays: number;
   envelope: EncryptedEnvelope;
+  holderName?: string;
+  issueDate?: string;
+  packs?: string[];
+  hasAttachment?: boolean;
+  attachmentName?: string;
+  tags?: string[];
   createdAt: string;
   updatedAt: string;
 }

@@ -1,8 +1,9 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { db } from '../../../lib/db';
 import { computeCareReminders, computeWardrobeInsights } from '../engine';
+import { hydrateWardrobeFromPostgres } from '../postgresSync';
 import {
   addWardrobeCategory,
   archiveOutfit,
@@ -36,6 +37,10 @@ import {
 } from '../types';
 
 export function useWardrobe() {
+  useEffect(() => {
+    void hydrateWardrobeFromPostgres();
+  }, []);
+
   const items = useLiveQuery(() => db.wardrobeItems.toArray(), [], []);
   const outfits = useLiveQuery(() => db.wardrobeOutfits.toArray(), [], []);
   const wearLogs = useLiveQuery(() => db.wardrobeWearLogs.toArray(), [], []);

@@ -29,7 +29,12 @@ export async function POST(request: NextRequest) {
   const secure = isHttpsRequest(request.headers, request.url);
   const res = NextResponse.json(
     { ok: true, clearLocalCache: true },
-    { headers: { 'Cache-Control': 'no-store' } },
+    {
+      headers: {
+        'Cache-Control': 'no-store',
+        'Clear-Site-Data': '"cache", "storage"',
+      },
+    },
   );
   res.headers.set('Set-Cookie', buildClearSessionCookieHeader(secure));
   return res;

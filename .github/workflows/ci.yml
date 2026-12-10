@@ -1,4 +1,4 @@
-name: CI
+name: CI — Security, Migrations, Tests & Build
 
 on:
   push:
@@ -8,27 +8,42 @@ on:
 
 jobs:
   verify:
-    name: Type-check, Test & Build
+    name: Secret Scan, Lint, Migration Dry-Run, Tests & Build
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
+      - name: Repository secret & .env leak scan
+        run: node scripts/scan-secrets.mjs
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Type-check (lint)
+      - name: TypeScript type-check & lint
         run: npm run lint
 
-      - name: Run unit and integration tests
+      - name: Database migration dry-run (Neon branch or embedded PostgreSQL 16)
+        env:
+          DATABASE_URL: ${{ secrets.NEON_BRANCH_DATABASE_URL || '' }}
+        run: npm run db:migrate
+
+      - name: Run unit, security & Postgres integration tests
         run: npm test
 
-      - name: Build production PWA bundle
-        run: npm run build
+      - name: Build production PWA bundle (source maps disabled)
+        run: |
+          npm run build
+          if find .next dist -name "*.map" 2>/dev/null | grep -q .; then
+            echo "ERROR: Production source map (.map) files were emitted!"
+            exit 1
+          fi

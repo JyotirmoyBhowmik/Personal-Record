@@ -23,6 +23,12 @@ import {
   toDateString,
 } from './engine';
 import {
+  syncHomeItemToPostgres,
+  syncHomeRoomToPostgres,
+  syncHomeTaskToPostgres,
+  syncHomeWishlistToPostgres,
+} from './postgresSync';
+import {
   DEFAULT_HOME_CATEGORIES,
   DEFAULT_HOME_ROOMS,
   homeItemDraftSchema,
@@ -316,6 +322,7 @@ export async function createHomeRoom(
 
   await db.homeRooms.put(room);
   await setSetting(SEEDED_KEY, true);
+  void syncHomeRoomToPostgres(room);
   return room;
 }
 
@@ -365,6 +372,7 @@ export async function updateHomeRoom(
   };
 
   await db.homeRooms.put(updated);
+  void syncHomeRoomToPostgres(updated);
   return updated;
 }
 
@@ -493,6 +501,7 @@ export async function createHomeItem(
 
   const room = await db.homeRooms.get(item.roomId);
   await trackRecentHomeItem(item.id, item.name, `${room?.name ?? 'Home'} · ${item.category}`);
+  void syncHomeItemToPostgres(item);
   return item;
 }
 
@@ -533,6 +542,7 @@ export async function updateHomeItem(
 
   await db.homeItems.put(merged);
   if (patch.category) await addHomeCategory(merged.category);
+  void syncHomeItemToPostgres(merged);
   return merged;
 }
 
@@ -671,6 +681,7 @@ export async function moveHomeItemToRoom(params: {
   });
 
   await trackRecentHomeItem(updated.id, updated.name, `Moved to ${toRoom.name}`);
+  void syncHomeItemToPostgres(updated);
   return { item: updated, log };
 }
 
@@ -698,6 +709,7 @@ export async function createHomeMaintenanceTask(
     updatedAt: now,
   };
   await db.homeMaintenanceTasks.put(task);
+  void syncHomeTaskToPostgres(task);
   return task;
 }
 
@@ -717,6 +729,7 @@ export async function completeHomeMaintenanceTask(
     updatedAt: new Date().toISOString(),
   };
   await db.homeMaintenanceTasks.put(updated);
+  void syncHomeTaskToPostgres(updated);
   return updated;
 }
 
@@ -725,6 +738,8 @@ export async function archiveHomeMaintenanceTask(taskId: string): Promise<void> 
     archived: true,
     updatedAt: new Date().toISOString(),
   });
+  const updated = await db.homeMaintenanceTasks.get(taskId);
+  if (updated) void syncHomeTaskToPostgres(updated);
 }
 
 export async function restoreHomeMaintenanceTask(taskId: string): Promise<void> {
@@ -732,6 +747,8 @@ export async function restoreHomeMaintenanceTask(taskId: string): Promise<void> 
     archived: false,
     updatedAt: new Date().toISOString(),
   });
+  const updated = await db.homeMaintenanceTasks.get(taskId);
+  if (updated) void syncHomeTaskToPostgres(updated);
 }
 
 export async function applyStudyDefaultsToItem(itemId: string): Promise<HomeMaintenanceTask[]> {
@@ -800,15 +817,20 @@ export async function createHomeWishlistItem(draft: HomeWishlistDraft): Promise<
     updatedAt: now,
   };
   await db.homeWishlists.put(wish);
+  void syncHomeWishlistToPostgres(wish);
   return wish;
 }
 
 export async function archiveHomeWishlistItem(id: string): Promise<void> {
   await db.homeWishlists.update(id, { archived: true, updatedAt: new Date().toISOString() });
+  const updated = await db.homeWishlists.get(id);
+  if (updated) void syncHomeWishlistToPostgres(updated);
 }
 
 export async function restoreHomeWishlistItem(id: string): Promise<void> {
   await db.homeWishlists.update(id, { archived: false, updatedAt: new Date().toISOString() });
+  const updated = await db.homeWishlists.get(id);
+  if (updated) void syncHomeWishlistToPostgres(updated);
 }
 
 function mapHomeCategoryToShopping(category: string): string {

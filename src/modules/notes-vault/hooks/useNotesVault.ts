@@ -16,6 +16,7 @@ import {
   updateNoteEntry,
   verifyVaultPassphrase,
 } from '../storage';
+import { hydrateNotesVaultFromPostgres } from '../postgresSync';
 import {
   createSampleEntries,
   type NoteEntry,
@@ -36,6 +37,7 @@ export function useNotesVault() {
   const clipboardTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    void hydrateNotesVaultFromPostgres();
     void hasVaultPassphrase().then(setHasPassphrase);
     void getNoteCategories().then(setCategories);
   }, []);

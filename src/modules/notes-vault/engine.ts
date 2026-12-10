@@ -283,7 +283,8 @@ export function exportNotesAsJson(entries: NoteEntry[]): string {
 }
 
 function csvCell(val: string): string {
-  const safe = val.replace(/"/g, '""');
+  const neutralized = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
+  const safe = neutralized.replace(/"/g, '""');
   return /[",\n\r]/.test(safe) ? `"${safe}"` : safe;
 }
 

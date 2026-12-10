@@ -1,7 +1,8 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { db } from '../../../lib/db';
+import { hydrateKitchenFromPostgres } from '../postgresSync';
 import {
   computeKitchenInsights,
   estimateLpgCylinder,
@@ -47,6 +48,10 @@ import {
 import type { RecipeCheckResult } from '../engine';
 
 export function useKitchen() {
+  useEffect(() => {
+    void hydrateKitchenFromPostgres();
+  }, []);
+
   const items = useLiveQuery(() => db.kitchenItems.toArray(), [], []) ?? [];
   const logs = useLiveQuery(() => db.kitchenLogs.orderBy('date').reverse().toArray(), [], []) ?? [];
   const lpgEntries = useLiveQuery(() => db.kitchenLpgEntries.toArray(), [], []) ?? [];

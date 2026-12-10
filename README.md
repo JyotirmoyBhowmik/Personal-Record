@@ -1,59 +1,126 @@
 # Personal-Record (`personal.jyotirmoyb.com`)
 
-A private, security-hardened personal and professional command platform built with **Next.js 16**, **Drizzle ORM + Neon Postgres (`@neondatabase/serverless`)**, **client-side Web Crypto AES-256-GCM encryption (PBKDF2 310,000 iterations)**, and **read-through offline IndexedDB caching (`Dexie`)**. Hosts **32 canonical modules** across 10 groups (`Personal` & `Professional`) designed for **India (`INR`, GST, UPI, Indian Income Tax regimes)** and Network/Security Engineering.
+**Personal-Record** is an India-first, mobile-first Personal & Professional Command Center built with Next.js App Router (TypeScript), Neon Serverless PostgreSQL, Tailwind CSS v4, and a hardened zero-trust authentication gate. It consolidates **32 specialized modules** across **10 groups** (6 Personal + 4 Professional) into a single encrypted, self-contained workspace.
 
 ---
 
-## Stack & Database Architecture
+## 1. Architecture & Repository Structure
 
-- **Database:** **Neon Postgres** (via Vercel Integration) + **Drizzle ORM (`drizzle-orm` / `drizzle-kit`)** + **`@neondatabase/serverless`** (HTTP driver for Edge, pooled connection for Node route handlers).
-- **Server-Only Access:** Database environment variables (`DATABASE_URL`, `DATABASE_URL_POOLED`, `BLOB_READ_WRITE_TOKEN`) are strictly server-only (never `NEXT_PUBLIC_`). All database access goes through authenticated route handlers (`/api/<module>/...`, `/api/attachments/...`, `/api/import`).
-- **Idempotent Plain SQL Migrations (`db/migrations/*.sql`):**
-  - `db/migrations/0001_security.sql` — `pgcrypto`, `sessions`, `auth_attempts`, `ip_failures`, `ip_blocks`, `ip_allowlist`, `app_settings`, `audit_log`, `notifications_outbox`, and SQL/PLpgSQL functions `is_ip_blocked(inet)`, `register_login_failure(...)`, and `register_login_success(inet)` enforcing `/24` IPv4 and `/64` IPv6 subnet lockouts.
-  - `db/migrations/0002_personal_money.sql` through `0011_professional_business.sql` — 36 module tables with `id uuid primary key default gen_random_uuid()`, `created_at`/`updated_at`/`archived_at timestamptz`, `set_updated_at()` trigger, `tags text[] default '{}'`, `numeric(14,2)`, check constraints, foreign keys, and `tsvector` GIN full-text search indexes (`vault_documents`, `vault_notes`, `sre_runbooks`, `meeting_records`).
-  - `db/schema.sql` — Full consolidated idempotent PostgreSQL schema.
-  - `db/seed.sql` — Default `app_settings`, localhost allowlist, and baseline reference data.
-- **Browser AES-256-GCM Encryption (`src/lib/crypto.ts`):**
-  - Vault documents, Vault secure notes/numbers, device serials, and Vault file attachments are encrypted in the browser using **AES-256-GCM** with a key derived from the user's passphrase via **PBKDF2-SHA256 (`310,000` iterations)** and a random 16-byte salt per record. The server and database only ever store `{ encrypted_payload, iv, salt, kdf_iterations }`.
-- **Private File Attachments (`/api/attachments`):**
-  - Uses `@vercel/blob` (or encrypted inline database fallback) and serves files exclusively through an authenticated route handler or short-lived HMAC-signed access token (`?token=...`)—never raw public URLs.
-- **Offline Support (`src/core/repository.ts`):**
-  - Read-through IndexedDB cache (`Dexie`) for non-sensitive modules, offline write queue (`pr_offline_write_queue_v1`) that automatically replays mutations on reconnect (`window.online`), and `clearOfflineCacheOnLogout()` to wipe local caches on logout.
-
----
-
-## Local Setup & Database Commands
-
-```bash
-npm install
-cp .env.example .env
-npm run db:migrate                # Applies db/migrations/0001..0011.sql in order + db/seed.sql
-npm run dev                       # Starts Next.js 16 server on http://localhost:3000
+```text
+/
+├── app/
+│   ├── (shell)/                      # Authenticated Command Shell & 32 module routes
+│   │   ├── admin/[tab]/              # Step-up elevated Admin Console (6 tabs)
+│   │   ├── personal/[group]/[module] # 17 Personal modules across 6 groups
+│   │   ├── professional/[group]/[module] # 15 Professional modules across 4 groups
+│   │   ├── search/                   # Unified Ctrl+K / ⌘K search across Postgres & local cache
+│   │   └── settings/                 # User appearance, security, & backup export/restore
+│   ├── api/                          # Server-only route handlers (Zod-validated + rate-limited)
+│   │   ├── auth/                     # login, logout (Clear-Site-Data), status, admin/elevate
+│   │   ├── admin/                    # settings, reference-data, security, outbox, audit, test-email
+│   │   ├── book/[slug]/              # Public slot booking endpoint (overlap trigger + ICS)
+│   │   ├── cron/reminders/           # Daily outbox scanner & SMTP/Resend dispatcher
+│   │   ├── health/                   # Session-gated system health & DB latency diagnostic
+│   │   ├── ingest/homelab/           # Per-device Bearer-authenticated home agent metrics ingest
+│   │   └── ...                       # Dedicated REST routes for all 32 modules
+│   ├── book/[slug]/                  # Public appointment booking page (rate-limited)
+│   ├── lock/                         # Minimal zero-leak password gate & subnet lockout screen
+│   ├── error.tsx                     # Stack-trace-free error boundary
+│   └── not-found.tsx                 # Clean 404 screen
+├── db/
+│   ├── migrations/                   # 20 versioned SQL migrations (0001_foundation.sql .. 0020_professional_business_ext.sql)
+│   └── schema.sql                    # Canonical consolidated PostgreSQL schema
+├── docs/
+│   ├── FINAL_REPORT.md               # Go-Live handover report, known limits, & next improvements
+│   ├── MODULES.md                    # Complete 32-module inventory & persistence matrix
+│   ├── RUNBOOK.md                    # Production deployment, password rotation, subnet unlock, backup restore
+│   ├── SECURITY.md                   # Threat model, gate architecture, SSRF, CSP, & encryption details
+│   ├── personal/                     # Group docs: MONEY, HOME, KITCHEN_FOOD, WARDROBE_THINGS, VAULT, LEARN_AI
+│   └── professional/                 # Group docs: WRITING_KNOWLEDGE, INFRA_OPS, CAREER_PORTFOLIO, BUSINESS
+├── scripts/
+│   ├── hash-password.mjs             # Interactive Argon2id / PBKDF2-SHA512 hash generator
+│   ├── migrate.mjs                   # Transactional SQL migration runner with schema_migrations tracking
+│   ├── scan-secrets.mjs              # Repository secret & tracked .env scanner
+│   └── unlock-subnet.mjs             # CLI emergency subnet lock clearing tool
+├── src/
+│   ├── core/                         # Module registry (32 modules), shell navigation, Command Palette
+│   ├── db/                           # Neon HTTP + PGlite adapter with cold-start retry & repositories
+│   ├── lib/
+│   │   ├── engines/                  # Shared deterministic engines (Decimal.js tax, ladders, stock, flashcards, etc.)
+│   │   └── ...                       # Security, rate-limit, outbox worker, encrypted backup export/restore
+│   └── modules/                      # Code-split lazy-loaded UI modules (personal/ & professional/)
+├── tests/                            # 27 Vitest test suites covering security, engines, APIs, & go-live smoke flows
+└── proxy.ts                          # Global authentication gate blocking all unauthenticated HTML/API/PWA/sourcemap requests
 ```
 
-### Database & Operations Scripts
-```bash
-npm run hash-password             # Interactive no-echo scrypt password hash generator for SITE_PASSWORD_HASH & ADMIN_PASSWORD_HASH
-npm run db:migrate                # Apply pending SQL migrations in db/migrations/*.sql and record in schema_migrations
-npm run db:unlock -- 203.0.113.0/24   # Emergency CLI to release a locked /24 or /64 subnet in ip_blocks
-npm test                          # Run Vitest suite (16 test files including site gate, lockout, and Admin area tests)
-npm run lint                      # TypeScript strict type-check (tsc --noEmit)
-npm run build                     # Production Next.js build
-```
+---
+
+## 2. Environment Variables (Names Only — Never Commit Values)
+
+Configure the following environment variable **names** in Vercel (**Production** and **Preview**) and locally in `.env.local` (which is git-ignored):
+
+| Variable Name | Required | Purpose |
+| :--- | :--- | :--- |
+| `DATABASE_URL` | **Yes** | Neon PostgreSQL pooled connection URI (`?sslmode=require`) |
+| `ENFORCE_PASSWORD_GATE` | **Yes** | Set to `true` in Production and Preview to enforce the zero-trust lock screen |
+| `SITE_PASSWORD_HASH` | **Yes** | Primary site password hash generated via `npm run hash-password` |
+| `ADMIN_PASSWORD_HASH` | **Yes** | Separate step-up password hash for `/admin/*` elevation (15-minute window) |
+| `SESSION_VERSION` | **Yes** | Integer string (e.g. `1`); increment to immediately revoke all active sessions |
+| `CONFIG_ENCRYPTION_KEY` | **Yes** | 32-byte key (64 hex chars or base64) used for server-side AES-256-GCM secrets in `app_settings` |
+| `CRON_SECRET` | **Yes** | 32-byte hex bearer secret authenticating `/api/cron/reminders` |
+| `SMTP_HOST` | Optional | SMTP server hostname (alternatively configured encrypted in `/admin/integrations`) |
+| `SMTP_PORT` | Optional | SMTP port (`587` or `465`) |
+| `SMTP_USER` | Optional | SMTP username |
+| `SMTP_PASS` | Optional | SMTP password |
+| `SMTP_FROM` | Optional | Sender address for daily digests and reminders |
+| `NOTIFY_EMAIL_TO` | Optional | Recipient email address for daily digests and lockout alerts |
+| `RESEND_API_KEY` | Optional | Optional Resend API key if using Resend instead of SMTP |
+| `GEMINI_API_KEY` | Optional | Server-side Gemini API key for Language Companion & Smart Inbox Triage |
 
 ---
 
-## Admin Console (`/admin`)
+## 3. Local Setup & Verification
 
-Protected by a valid site session plus a **15-minute sliding admin elevation** (`ADMIN_PASSWORD_HASH`, recorded on `sessions.is_admin`, sharing the `/24` IPv4 and `/64` IPv6 subnet lockout):
+1. **Install dependencies:**
+   ```bash
+   npm install
+   ```
+2. **Generate password hashes locally (interactive hidden prompt):**
+   ```bash
+   npm run hash-password
+   ```
+3. **Run database migrations (`0001` through `0020`):**
+   ```bash
+   npm run db:migrate
+   ```
+4. **Run the secret scanner, linter, and full test suite:**
+   ```bash
+   npm run scan:secrets
+   npm run lint
+   npm test
+   ```
+5. **Build for production (source maps disabled):**
+   ```bash
+   npm run build
+   ```
 
-1. **Dashboard (`/admin`):** DB connectivity & latency, last `/api/cron/daily` run, pending `notifications_outbox` count, active IP blocks, active sessions, last backup timestamp, app/schema version, and read-only Vercel env-only variable status.
-2. **Email & Alerts (`/admin/email-alerts`):** SMTP (`host`, `port`, `tls`/`starttls`/`none`, username, encrypted password) and Resend (`apiKey`) providers, built-in Gmail App Password guide, test email dispatcher, Email/Telegram/Web Push channel toggles, 11 configurable alert rules with lead times, quiet hours, and `Asia/Kolkata` daily digest schedule.
-3. **Security (`/admin/security`):** Subnet lockout policy, `ip_allowlist` CRUD, active `ip_blocks` with Unlock buttons, recent `auth_attempts` table, active `sessions` with per-session **Revoke** and **Sign Out Everywhere**, and toggles for `/api/cron/*`, `/api/ingest/*`, and `/book/<slug>`.
-4. **Modules (`/admin/modules`):** Enable/disable, reorder, move between groups, pin to Home, and mark sensitive (requires vault unlock to open).
-5. **Data (`/admin/data`):** Versioned JSON ZIP export (`jszip`), dry-run import with preview (`adds`, `updates`, `skips`) supporting legacy browser-storage and AI Studio exports, per-table Postgres row counts, `schema_migrations` status, and **Purge trash older than $N$ days**.
-6. **Audit Log (`/admin/audit-log`):** Filter by `actor`, `action`, and `date` range; export to CSV or JSON.
-7. **Reference Data (`/admin/reference-data`):** Editable config tables in `app_settings` with versioned change history for Indian Income Tax slabs (FY 2025-26), Cess & Section 87A rebate rules, GST rates & SAC codes, IaC Cost Guard cloud pricing, and Secrets/Phishing pattern libraries.
+---
 
-See `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/MODULES.md`, `docs/RESTRUCTURE.md`, `docs/RUNBOOK.md`, and `docs/DEPLOYMENT.md` for full documentation.
+## 4. Documentation Index
 
+- **Operations & Go-Live Runbook:** [`docs/RUNBOOK.md`](./docs/RUNBOOK.md)
+- **Security Architecture & Threat Model:** [`docs/SECURITY.md`](./docs/SECURITY.md)
+- **32-Module Inventory & Data Matrix:** [`docs/MODULES.md`](./docs/MODULES.md)
+- **Final Go-Live Handover Report:** [`docs/FINAL_REPORT.md`](./docs/FINAL_REPORT.md)
+- **Personal Module Documentation:**
+  - [`docs/personal/MONEY.md`](./docs/personal/MONEY.md)
+  - [`docs/personal/HOME.md`](./docs/personal/HOME.md)
+  - [`docs/personal/KITCHEN_FOOD.md`](./docs/personal/KITCHEN_FOOD.md)
+  - [`docs/personal/WARDROBE_THINGS.md`](./docs/personal/WARDROBE_THINGS.md)
+  - [`docs/personal/VAULT.md`](./docs/personal/VAULT.md)
+  - [`docs/personal/LEARN_AI.md`](./docs/personal/LEARN_AI.md)
+- **Professional Module Documentation:**
+  - [`docs/professional/WRITING_KNOWLEDGE.md`](./docs/professional/WRITING_KNOWLEDGE.md)
+  - [`docs/professional/INFRA_OPS.md`](./docs/professional/INFRA_OPS.md)
+  - [`docs/professional/CAREER_PORTFOLIO.md`](./docs/professional/CAREER_PORTFOLIO.md)
+  - [`docs/professional/BUSINESS.md`](./docs/professional/BUSINESS.md)

@@ -392,6 +392,7 @@ create table if not exists home_rooms (
   room_type text not null default 'living',
   notes text,
   sort_order int not null default 0,
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -440,16 +441,20 @@ create table if not exists home_maintenance_tasks (
   frequency_days int not null default 90,
   last_completed_date date,
   next_due_date date not null default current_date,
+  warranty_expiry_date date,
   estimated_cost numeric(14,2) not null default 0,
   priority text not null default 'medium' check (priority in ('low', 'medium', 'high', 'critical')),
   status text not null default 'scheduled' check (status in ('scheduled', 'due', 'overdue', 'completed', 'paused')),
+  notes text,
   service_history jsonb not null default '[]',
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   archived_at timestamptz
 );
 create index if not exists home_maintenance_tasks_due_idx on home_maintenance_tasks (status, next_due_date, priority) where archived_at is null;
+create index if not exists home_maintenance_tasks_warranty_idx on home_maintenance_tasks (warranty_expiry_date asc) where archived_at is null and warranty_expiry_date is not null;
 drop trigger if exists trg_home_maintenance_tasks_updated_at on home_maintenance_tasks;
 create trigger trg_home_maintenance_tasks_updated_at before update on home_maintenance_tasks for each row execute function set_updated_at();
 
@@ -488,14 +493,35 @@ create table if not exists kitchen_recipes (
   protein_grams numeric(8,2) not null default 18,
   instructions text,
   ingredients jsonb not null default '[]',
+  is_favourite boolean not null default false,
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   archived_at timestamptz
 );
 create index if not exists kitchen_recipes_cuisine_idx on kitchen_recipes (cuisine) where archived_at is null;
+create index if not exists kitchen_recipes_fav_idx on kitchen_recipes (is_favourite, title) where archived_at is null;
 drop trigger if exists trg_kitchen_recipes_updated_at on kitchen_recipes;
 create trigger trg_kitchen_recipes_updated_at before update on kitchen_recipes for each row execute function set_updated_at();
+
+create table if not exists kitchen_stock_logs (
+  id uuid primary key default gen_random_uuid(),
+  item_id uuid references kitchen_items(id) on delete cascade,
+  change_qty numeric(14,2) not null default 0,
+  reason text not null default 'corrected' check (reason in ('purchased', 'used', 'wasted', 'expired', 'corrected')),
+  logged_at timestamptz not null default now(),
+  price_inr numeric(14,2),
+  note text,
+  meta jsonb not null default '{}',
+  tags text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index if not exists kitchen_stock_logs_item_idx on kitchen_stock_logs (item_id, logged_at desc) where archived_at is null;
+drop trigger if exists trg_kitchen_stock_logs_updated_at on kitchen_stock_logs;
+create trigger trg_kitchen_stock_logs_updated_at before update on kitchen_stock_logs for each row execute function set_updated_at();
 
 create table if not exists kitchen_lpg_logs (
   id uuid primary key default gen_random_uuid(),
@@ -506,6 +532,8 @@ create table if not exists kitchen_lpg_logs (
   refill_cost numeric(14,2) not null default 903.00,
   days_lasted int,
   status text not null default 'active' check (status in ('active', 'empty', 'spare')),
+  provider text,
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -526,6 +554,7 @@ create table if not exists meal_plans (
   protein_grams numeric(8,2) not null default 0,
   status text not null default 'planned' check (status in ('planned', 'cooked', 'skipped')),
   grocery_items jsonb not null default '[]',
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -542,6 +571,7 @@ create table if not exists shopping_lists (
   store_name text,
   budget_amount numeric(14,2) not null default 0,
   status text not null default 'active' check (status in ('active', 'completed', 'archived')),
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -564,14 +594,58 @@ create table if not exists shopping_items (
   source_module text,
   priority text not null default 'normal' check (priority in ('low', 'normal', 'high', 'urgent')),
   status text not null default 'pending' check (status in ('pending', 'checked', 'deferred')),
+  is_wishlist boolean not null default false,
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   archived_at timestamptz
 );
 create index if not exists shopping_items_list_idx on shopping_items (list_id, status, priority) where archived_at is null;
+create index if not exists shopping_items_wishlist_idx on shopping_items (is_wishlist, status) where archived_at is null;
 drop trigger if exists trg_shopping_items_updated_at on shopping_items;
 create trigger trg_shopping_items_updated_at before update on shopping_items for each row execute function set_updated_at();
+
+create table if not exists shopping_catalogue (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  name_key text not null,
+  usual_unit text not null default 'pcs',
+  custom_unit text,
+  category text not null default 'Grocery',
+  last_price numeric(14,2),
+  times_bought int not null default 1,
+  price_history jsonb not null default '[]',
+  meta jsonb not null default '{}',
+  tags text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index if not exists shopping_catalogue_key_idx on shopping_catalogue (name_key, times_bought desc) where archived_at is null;
+drop trigger if exists trg_shopping_catalogue_updated_at on shopping_catalogue;
+create trigger trg_shopping_catalogue_updated_at before update on shopping_catalogue for each row execute function set_updated_at();
+
+create table if not exists shopping_trips (
+  id uuid primary key default gen_random_uuid(),
+  list_id uuid references shopping_lists(id) on delete set null,
+  list_name text not null default 'Shopping Trip',
+  store_name text,
+  budget_amount numeric(14,2),
+  estimated_total numeric(14,2) not null default 0,
+  actual_total numeric(14,2) not null default 0,
+  item_count int not null default 0,
+  completed_at timestamptz not null default now(),
+  items jsonb not null default '[]',
+  meta jsonb not null default '{}',
+  tags text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index if not exists shopping_trips_completed_idx on shopping_trips (completed_at desc) where archived_at is null;
+drop trigger if exists trg_shopping_trips_updated_at on shopping_trips;
+create trigger trg_shopping_trips_updated_at before update on shopping_trips for each row execute function set_updated_at();
 
 -- =============================================================================
 -- 0005_personal_wardrobe_things.sql — Personal · Wardrobe & Things
@@ -605,10 +679,13 @@ create table if not exists wardrobe_outfits (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   occasion text not null default 'casual',
+  season text not null default 'all' check (season in ('all', 'summer', 'monsoon', 'winter')),
   rating int not null default 5 check (rating between 1 and 5),
+  wear_count int not null default 0,
   last_worn_date date,
   item_ids uuid[] not null default '{}',
   notes text,
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -617,6 +694,43 @@ create table if not exists wardrobe_outfits (
 create index if not exists wardrobe_outfits_occasion_idx on wardrobe_outfits (occasion, last_worn_date desc) where archived_at is null;
 drop trigger if exists trg_wardrobe_outfits_updated_at on wardrobe_outfits;
 create trigger trg_wardrobe_outfits_updated_at before update on wardrobe_outfits for each row execute function set_updated_at();
+
+create table if not exists wardrobe_wear_logs (
+  id uuid primary key default gen_random_uuid(),
+  item_id uuid references wardrobe_items(id) on delete set null,
+  outfit_id uuid references wardrobe_outfits(id) on delete set null,
+  worn_date timestamptz not null default now(),
+  notes text,
+  meta jsonb not null default '{}',
+  tags text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index if not exists wardrobe_wear_logs_item_idx on wardrobe_wear_logs (item_id, worn_date desc) where archived_at is null;
+create index if not exists wardrobe_wear_logs_outfit_idx on wardrobe_wear_logs (outfit_id, worn_date desc) where archived_at is null;
+drop trigger if exists trg_wardrobe_wear_logs_updated_at on wardrobe_wear_logs;
+create trigger trg_wardrobe_wear_logs_updated_at before update on wardrobe_wear_logs for each row execute function set_updated_at();
+
+create table if not exists wardrobe_wishlist (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  category text not null default 'Shirt',
+  color_name text,
+  color_hex text,
+  brand text,
+  target_price numeric(14,2),
+  notes text,
+  added_to_shopping_at timestamptz,
+  meta jsonb not null default '{}',
+  tags text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index if not exists wardrobe_wishlist_cat_idx on wardrobe_wishlist (category, created_at desc) where archived_at is null;
+drop trigger if exists trg_wardrobe_wishlist_updated_at on wardrobe_wishlist;
+create trigger trg_wardrobe_wishlist_updated_at before update on wardrobe_wishlist for each row execute function set_updated_at();
 
 create table if not exists personal_things (
   id uuid primary key default gen_random_uuid(),
@@ -637,6 +751,7 @@ create table if not exists personal_things (
   due_return_date date,
   attachment_id uuid references file_attachments(id) on delete set null,
   checklist_items jsonb not null default '[]',
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -645,6 +760,59 @@ create table if not exists personal_things (
 create index if not exists personal_things_status_idx on personal_things (status, warranty_expiry_date, due_return_date) where archived_at is null;
 drop trigger if exists trg_personal_things_updated_at on personal_things;
 create trigger trg_personal_things_updated_at before update on personal_things for each row execute function set_updated_at();
+
+create table if not exists personal_thing_lends (
+  id uuid primary key default gen_random_uuid(),
+  thing_id uuid references personal_things(id) on delete set null,
+  direction text not null default 'lent-out' check (direction in ('lent-out', 'borrowed')),
+  person text not null,
+  lend_date date not null default current_date,
+  expected_return_date date,
+  returned_on date,
+  notes text,
+  meta jsonb not null default '{}',
+  tags text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index if not exists personal_thing_lends_open_idx on personal_thing_lends (returned_on, expected_return_date) where archived_at is null;
+drop trigger if exists trg_personal_thing_lends_updated_at on personal_thing_lends;
+create trigger trg_personal_thing_lends_updated_at before update on personal_thing_lends for each row execute function set_updated_at();
+
+create table if not exists personal_thing_checklists (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  items jsonb not null default '[]',
+  last_reset_at timestamptz,
+  notes text,
+  meta jsonb not null default '{}',
+  tags text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index if not exists personal_thing_checklists_name_idx on personal_thing_checklists (name) where archived_at is null;
+drop trigger if exists trg_personal_thing_checklists_updated_at on personal_thing_checklists;
+create trigger trg_personal_thing_checklists_updated_at before update on personal_thing_checklists for each row execute function set_updated_at();
+
+create table if not exists personal_thing_wishlist (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  category text not null default 'Gadgets',
+  brand text,
+  target_price numeric(14,2),
+  notes text,
+  added_to_shopping_at timestamptz,
+  meta jsonb not null default '{}',
+  tags text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index if not exists personal_thing_wishlist_cat_idx on personal_thing_wishlist (category, created_at desc) where archived_at is null;
+drop trigger if exists trg_personal_thing_wishlist_updated_at on personal_thing_wishlist;
+create trigger trg_personal_thing_wishlist_updated_at before update on personal_thing_wishlist for each row execute function set_updated_at();
 
 -- =============================================================================
 -- 0006_personal_vault.sql — Personal · Vault (Client-Side AES-GCM Encrypted)
@@ -665,6 +833,7 @@ create table if not exists vault_documents (
   kdf_iterations int not null default 310000,
   attachment_id uuid references file_attachments(id) on delete set null,
   search_summary text,
+  meta jsonb not null default '{}',
   search_vector tsvector generated always as (
     to_tsvector('english', coalesce(title, '') || ' ' || coalesce(issuer, '') || ' ' || coalesce(doc_category, '') || ' ' || coalesce(search_summary, ''))
   ) stored,
@@ -674,6 +843,7 @@ create table if not exists vault_documents (
   archived_at timestamptz
 );
 create index if not exists vault_documents_expiry_idx on vault_documents (doc_category, status, expiry_date) where archived_at is null;
+create index if not exists vault_documents_reminder_idx on vault_documents (expiry_date, reminder_days) where archived_at is null and expiry_date is not null;
 create index if not exists vault_documents_search_idx on vault_documents using gin (search_vector);
 drop trigger if exists trg_vault_documents_updated_at on vault_documents;
 create trigger trg_vault_documents_updated_at before update on vault_documents for each row execute function set_updated_at();
@@ -711,7 +881,8 @@ create trigger trg_vault_notes_updated_at before update on vault_notes for each 
 
 create table if not exists language_flashcards (
   id uuid primary key default gen_random_uuid(),
-  language_code text not null default 'es',
+  language_code text not null default 'hi',
+  topic text not null default 'Daily',
   front_text text not null,
   back_text text not null,
   phonetic text,
@@ -728,6 +899,7 @@ create table if not exists language_flashcards (
   archived_at timestamptz
 );
 create index if not exists language_flashcards_review_idx on language_flashcards (language_code, status, next_review_date, leitner_box) where archived_at is null;
+create index if not exists language_flashcards_topic_idx on language_flashcards (language_code, topic) where archived_at is null;
 drop trigger if exists trg_language_flashcards_updated_at on language_flashcards;
 create trigger trg_language_flashcards_updated_at before update on language_flashcards for each row execute function set_updated_at();
 
@@ -737,19 +909,36 @@ create table if not exists inbox_triage_items (
   subject text not null,
   snippet text,
   quadrant text not null default 'do_first' check (quadrant in ('do_first', 'schedule', 'delegate', 'eliminate')),
+  urgency text not null default 'medium' check (urgency in ('low', 'medium', 'high', 'critical')),
   priority_score int not null default 50,
   due_date date,
   suggested_reply text,
   action_items jsonb not null default '[]',
   status text not null default 'untriaged' check (status in ('untriaged', 'action_needed', 'waiting', 'replied', 'done')),
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   archived_at timestamptz
 );
 create index if not exists inbox_triage_quadrant_idx on inbox_triage_items (quadrant, status, due_date) where archived_at is null;
+create index if not exists inbox_triage_due_idx on inbox_triage_items (status, due_date) where archived_at is null and due_date is not null;
 drop trigger if exists trg_inbox_triage_items_updated_at on inbox_triage_items;
 create trigger trg_inbox_triage_items_updated_at before update on inbox_triage_items for each row execute function set_updated_at();
+
+create table if not exists inbox_writing_samples (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  tone text not null default 'Direct & Architectural',
+  sample_text text not null,
+  tags text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index if not exists inbox_writing_samples_active_idx on inbox_writing_samples (updated_at desc) where archived_at is null;
+drop trigger if exists trg_inbox_writing_samples_updated_at on inbox_writing_samples;
+create trigger trg_inbox_writing_samples_updated_at before update on inbox_writing_samples for each row execute function set_updated_at();
 
 -- =============================================================================
 -- 0008_professional_network_security.sql — Professional · Network & Security
@@ -1107,6 +1296,7 @@ create table if not exists gst_invoices (
   status text not null default 'draft' check (status in ('draft', 'sent', 'paid', 'overdue', 'cancelled')),
   line_items jsonb not null default '[]',
   notes text,
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -1130,6 +1320,7 @@ create table if not exists appointments (
   status text not null default 'scheduled' check (status in ('scheduled', 'confirmed', 'completed', 'cancelled', 'no_show')),
   meeting_link text,
   notes text,
+  meta jsonb not null default '{}',
   tags text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -1138,6 +1329,46 @@ create table if not exists appointments (
 create index if not exists appointments_window_idx on appointments (starts_at, ends_at, status) where archived_at is null;
 drop trigger if exists trg_appointments_updated_at on appointments;
 create trigger trg_appointments_updated_at before update on appointments for each row execute function set_updated_at();
+
+create or replace function prevent_appointment_overlap()
+returns trigger
+language plpgsql
+as $$
+declare
+  conflicting_id uuid;
+begin
+  if new.ends_at <= new.starts_at then
+    raise exception 'Appointment end time must be after start time'
+      using errcode = '22023';
+  end if;
+
+  if new.archived_at is null and new.status not in ('cancelled', 'no_show') then
+    select a.id
+      into conflicting_id
+      from appointments a
+     where a.id <> coalesce(new.id, '00000000-0000-0000-0000-000000000000'::uuid)
+       and a.archived_at is null
+       and a.status not in ('cancelled', 'no_show')
+       and new.starts_at < a.ends_at
+       and new.ends_at > a.starts_at
+     limit 1;
+
+    if conflicting_id is not null then
+      raise exception 'Double-booking prevented: appointment time window overlaps an existing scheduled/confirmed appointment (%)' , conflicting_id
+        using errcode = '23P01';
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_appointments_prevent_overlap on appointments;
+create trigger trg_appointments_prevent_overlap
+  before insert or update of starts_at, ends_at, status, archived_at
+  on appointments
+  for each row
+  execute function prevent_appointment_overlap();
 
 create table if not exists inventory_skus (
   id uuid primary key default gen_random_uuid(),
