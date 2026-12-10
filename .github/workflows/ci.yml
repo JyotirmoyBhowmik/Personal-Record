@@ -52,20 +52,37 @@ jobs:
   e2e-preview:
     name: Playwright E2E against Neon Preview Branch
     needs: [verify]
-    if: ${{ secrets.NEON_API_KEY != '' && vars.NEON_PROJECT_ID != '' }}
+    if: ${{ vars.NEON_PROJECT_ID != '' }}
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check Neon preview branch credentials
+        id: check-neon
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+        run: |
+          if [ -n "$NEON_API_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::NEON_API_KEY secret is not configured; skipping Neon preview branch E2E."
+          fi
+
       - name: Checkout repository
+        if: steps.check-neon.outputs.enabled == 'true'
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 22
+        if: steps.check-neon.outputs.enabled == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
       - name: Create Neon Preview Branch
+        if: steps.check-neon.outputs.enabled == 'true'
         id: create-branch
         uses: neondatabase/create-branch-action@v6
         with:
@@ -74,11 +91,13 @@ jobs:
           api_key: ${{ secrets.NEON_API_KEY }}
 
       - name: Install dependencies & Chromium
+        if: steps.check-neon.outputs.enabled == 'true'
         run: |
           npm ci --no-audit --no-fund
           npx playwright install chromium
 
       - name: Run migrations & Playwright E2E suite on Neon Preview Branch
+        if: steps.check-neon.outputs.enabled == 'true'
         env:
           NEON_PREVIEW_DATABASE_URL: ${{ steps.create-branch.outputs.db_url }}
           MIGRATION_DATABASE_URL: ${{ steps.create-branch.outputs.db_url }}
@@ -91,7 +110,7 @@ jobs:
           npx playwright test
 
       - name: Delete Neon Preview Branch
-        if: always()
+        if: always() && steps.check-neon.outputs.enabled == 'true' && steps.create-branch.outputs.branch_id != ''
         uses: neondatabase/delete-branch-action@v5
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
@@ -128,25 +147,41 @@ jobs:
   deploy-production:
     name: Production Deploy (After Migrations)
     needs: [verify, migrate-production]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.VERCEL_TOKEN != ''
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check Vercel deployment token
+        id: check-vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -n "$VERCEL_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::VERCEL_TOKEN secret is not configured; skipping GitHub Actions Vercel deploy."
+          fi
+
       - name: Checkout repository
+        if: steps.check-vercel.outputs.enabled == 'true'
         uses: actions/checkout@v4
 
       - name: Setup Node.js 22
+        if: steps.check-vercel.outputs.enabled == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
       - name: Install dependencies & Vercel CLI
+        if: steps.check-vercel.outputs.enabled == 'true'
         run: |
           npm ci --no-audit --no-fund
           npm i -g vercel
 
       - name: Deploy to Vercel Production
+        if: steps.check-vercel.outputs.enabled == 'true'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
