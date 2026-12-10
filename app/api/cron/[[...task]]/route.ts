@@ -80,7 +80,7 @@ async function handleCronRequest(
       const timeout = setTimeout(() => controller.abort(), 9000);
       const res = await fetch('https://www.amfiindia.com/spages/NAVAll.txt', {
         signal: controller.signal,
-        headers: { 'User-Agent': 'Personal-Record/1.0 (+https://personal.jyotirmoyb.com)' },
+        headers: { 'User-Agent': 'Personal-Record/1.0' },
       });
       clearTimeout(timeout);
       if (res.ok) {

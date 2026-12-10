@@ -1,5 +1,8 @@
+import crypto from 'node:crypto';
 import type { Table } from 'dexie';
 import { db, getModuleData, saveModuleData } from '../lib/db';
+import { apiFetch, reportClientDbError } from '../lib/csrf-client';
+import { isSensitiveModuleSlug } from '../lib/sensitive-modules';
 
 export interface BaseEntity {
   id: string;
@@ -24,8 +27,8 @@ export interface RepositoryListOptions {
 
 /**
  * Standard repository contract across Personal-Record modules.
- * Backed by Neon Postgres (/api/<module>) with a read-through IndexedDB cache
- * for non-sensitive modules and an offline write queue that replays on reconnect.
+ * Backed by Neon Postgres (`/api/<module>`) with read-through IndexedDB caching strictly
+ * for non-sensitive modules, cleared on logout. Refuses writes whenever Postgres is unreachable.
  */
 export interface RecordRepository<
   T extends BaseEntity,
@@ -41,30 +44,11 @@ export interface RecordRepository<
   search(query: string, fields?: Array<keyof T>): Promise<T[]>;
 }
 
-export interface QueuedOfflineMutation {
-  id: string;
-  moduleSlug: string;
-  op: 'create' | 'update' | 'delete';
-  recordId: string;
-  payload?: unknown;
-  hard?: boolean;
-  queuedAt: string;
-}
-
-const OFFLINE_QUEUE_KEY = 'pr_offline_write_queue_v1';
-const SENSITIVE_MODULES = new Set([
-  'document-vault',
-  'notes-vault',
-  'notes',
-  'secrets-scanner',
-  'file-attachments',
-]);
-
 function makeId(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}_${crypto.randomUUID()}`;
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
+    return `${prefix}_${globalThis.crypto.randomUUID()}`;
   }
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  return `${prefix}_${crypto.randomUUID()}`;
 }
 
 function normalizeModuleSlug(collection: string): string {
@@ -96,128 +80,107 @@ function matchesSearch<T extends BaseEntity>(
   return false;
 }
 
-export async function getOfflineWriteQueue(): Promise<QueuedOfflineMutation[]> {
-  try {
-    const raw = await getModuleData<QueuedOfflineMutation[]>(OFFLINE_QUEUE_KEY, []);
-    return Array.isArray(raw) ? raw : [];
-  } catch {
-    return [];
-  }
+function isBrowserFetchEnvironment(): boolean {
+  return typeof window !== 'undefined' && typeof fetch === 'function';
 }
 
-async function saveOfflineWriteQueue(queue: QueuedOfflineMutation[]): Promise<void> {
-  try {
-    await saveModuleData(OFFLINE_QUEUE_KEY, queue);
-  } catch {
-    // Ignore IndexedDB quota/closed errors
-  }
-}
+async function performRemoteMutation(params: {
+  op: 'create' | 'update' | 'delete';
+  slug: string;
+  recordId: string;
+  payload?: unknown;
+  hard?: boolean;
+}): Promise<unknown> {
+  if (!isBrowserFetchEnvironment()) return null;
 
-export async function enqueueOfflineMutation(
-  mutation: Omit<QueuedOfflineMutation, 'id' | 'queuedAt'>,
-): Promise<void> {
-  const queue = await getOfflineWriteQueue();
-  queue.push({
-    ...mutation,
-    id: makeId('outbox'),
-    queuedAt: new Date().toISOString(),
-  });
-  await saveOfflineWriteQueue(queue);
+  let res: Response;
+  if (params.op === 'create') {
+    res = await apiFetch(`/api/${encodeURIComponent(params.slug)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params.payload ?? {}),
+    });
+  } else if (params.op === 'update') {
+    res = await apiFetch(
+      `/api/${encodeURIComponent(params.slug)}/${encodeURIComponent(params.recordId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params.payload ?? {}),
+      },
+    );
+  } else {
+    const hardQuery = params.hard ? '?hard=true' : '';
+    res = await apiFetch(
+      `/api/${encodeURIComponent(params.slug)}/${encodeURIComponent(params.recordId)}${hardQuery}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  if (!res.ok) {
+    const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+    const msg = errBody.error || `Database ${params.op} refused (${res.status}).`;
+    if (res.status === 503) reportClientDbError(msg);
+    throw new Error(msg);
+  }
+
+  const json = (await res.json().catch(() => ({}))) as { data?: unknown };
+  return json.data ?? null;
 }
 
 /**
- * Replays queued offline mutations against /api/<module> in FIFO order on reconnect.
- */
-export async function replayOfflineWriteQueue(): Promise<{
-  replayed: number;
-  remaining: number;
-}> {
-  if (typeof window === 'undefined' || typeof fetch !== 'function') {
-    return { replayed: 0, remaining: 0 };
-  }
-  const queue = await getOfflineWriteQueue();
-  if (queue.length === 0) return { replayed: 0, remaining: 0 };
-
-  const remaining: QueuedOfflineMutation[] = [];
-  let replayed = 0;
-
-  for (const item of queue) {
-    const slug = normalizeModuleSlug(item.moduleSlug);
-    try {
-      let res: Response;
-      if (item.op === 'create') {
-        res = await fetch(`/api/${encodeURIComponent(slug)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
-          body: JSON.stringify(item.payload ?? {}),
-        });
-      } else if (item.op === 'update') {
-        res = await fetch(
-          `/api/${encodeURIComponent(slug)}/${encodeURIComponent(item.recordId)}`,
-          {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
-            body: JSON.stringify(item.payload ?? {}),
-          },
-        );
-      } else {
-        const hardParam = item.hard ? '?hard=true' : '';
-        res = await fetch(
-          `/api/${encodeURIComponent(slug)}/${encodeURIComponent(item.recordId)}${hardParam}`,
-          {
-            method: 'DELETE',
-            headers: { 'X-Requested-With': 'fetch' },
-          },
-        );
-      }
-      if (res.ok || res.status === 404) {
-        replayed++;
-      } else {
-        remaining.push(item);
-      }
-    } catch {
-      remaining.push(item);
-    }
-  }
-
-  await saveOfflineWriteQueue(remaining);
-  return { replayed, remaining: remaining.length };
-}
-
-// Automatically attach browser reconnect listener once
-if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('online', () => {
-    void replayOfflineWriteQueue();
-  });
-}
-
-/**
- * Clears the local IndexedDB read-through cache and offline queue on logout.
+ * Clears all local IndexedDB read-through caches, non-sensitive localStorage keys,
+ * and Service Worker Cache Storage on logout.
  */
 export async function clearOfflineCacheOnLogout(): Promise<void> {
   try {
     await Promise.all([
       db.moduleStates.clear(),
+      db.settings.clear(),
+      db.recents.clear(),
+      db.favorites.clear(),
       db.vaultItems.clear(),
       db.notesEntries.clear(),
       db.shoppingLists.clear(),
       db.shoppingItems.clear(),
+      db.shoppingCatalogue.clear(),
+      db.shoppingTrips.clear(),
       db.shoppingWishlist.clear(),
       db.wardrobeItems.clear(),
       db.wardrobeOutfits.clear(),
+      db.wardrobeWearLogs.clear(),
+      db.wardrobeWishlist.clear(),
+      db.wardrobePhotos.clear(),
       db.kitchenItems.clear(),
-      db.kitchenRecipes.clear(),
+      db.kitchenLogs.clear(),
       db.kitchenLpgEntries.clear(),
+      db.kitchenRecipes.clear(),
       db.personalThings.clear(),
       db.personalThingLends.clear(),
       db.personalThingChecklists.clear(),
+      db.personalThingWishlist.clear(),
+      db.personalThingAttachments.clear(),
       db.homeRooms.clear(),
       db.homeItems.clear(),
       db.homeMaintenanceTasks.clear(),
+      db.homeMoveLogs.clear(),
       db.homeWishlists.clear(),
+      db.homeAttachments.clear(),
     ]);
   } catch {
     // Ignore errors when clearing IndexedDB
+  }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('pr_collapsed_groups');
+      localStorage.removeItem('pr_secrets_scanner_suppressions_v1');
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('pr_session_booted');
+    }
+  } catch {
+    // Ignore Web Storage cleanup errors
   }
 
   try {
@@ -234,130 +197,56 @@ export async function clearOfflineCacheOnLogout(): Promise<void> {
 }
 
 /**
- * Dispatches a mutation to /api/<module> and queues it into the offline outbox
- * if the network is unreachable so it replays automatically on reconnect.
- */
-function dispatchToModuleApi(params: {
-  op: 'create' | 'update' | 'delete';
-  collection: string;
-  recordId: string;
-  payload?: unknown;
-  hard?: boolean;
-}): void {
-  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
-  const slug = normalizeModuleSlug(params.collection);
-
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    void enqueueOfflineMutation({
-      moduleSlug: slug,
-      op: params.op,
-      recordId: params.recordId,
-      payload: params.payload,
-      hard: params.hard,
-    });
-    return;
-  }
-
-  const runFetch = async () => {
-    if (params.op === 'create') {
-      const res = await fetch(`/api/${encodeURIComponent(slug)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
-        body: JSON.stringify(params.payload ?? {}),
-      });
-      if (!res.ok) throw new Error('API create failed');
-    } else if (params.op === 'update') {
-      const res = await fetch(
-        `/api/${encodeURIComponent(slug)}/${encodeURIComponent(params.recordId)}`,
-        {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
-          body: JSON.stringify(params.payload ?? {}),
-        },
-      );
-      if (res.status === 404 && params.payload) {
-        await fetch(`/api/${encodeURIComponent(slug)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
-          body: JSON.stringify(params.payload),
-        });
-      } else if (!res.ok) {
-        throw new Error('API update failed');
-      }
-    } else {
-      const hardQuery = params.hard ? '?hard=true' : '';
-      const res = await fetch(
-        `/api/${encodeURIComponent(slug)}/${encodeURIComponent(params.recordId)}${hardQuery}`,
-        {
-          method: 'DELETE',
-          headers: { 'X-Requested-With': 'fetch' },
-        },
-      );
-      if (!res.ok && res.status !== 404) throw new Error('API delete failed');
-    }
-  };
-
-  void runFetch().catch(() => {
-    void enqueueOfflineMutation({
-      moduleSlug: slug,
-      op: params.op,
-      recordId: params.recordId,
-      payload: params.payload,
-      hard: params.hard,
-    });
-  });
-}
-
-/**
- * Creates a RecordRepository backed by a dedicated Dexie IndexedDB table
- * (read-through cache for non-sensitive modules) with automatic write-through
- * and offline queueing to /api/<module>.
+ * Postgres-first RecordRepository with optional read-through Dexie cache for non-sensitive collections.
+ * In Node/Vitest (no window), operates directly on the supplied Dexie table for unit isolation.
  */
 export function createDexieTableRepository<
   T extends BaseEntity,
   Draft = Omit<T, 'id' | 'createdAt' | 'updatedAt'>,
 >(name: string, table: Table<T, string>): RecordRepository<T, Draft> {
   const slug = normalizeModuleSlug(name);
-  const isSensitive = SENSITIVE_MODULES.has(slug);
+  const isSensitive = isSensitiveModuleSlug(slug);
 
   return {
     name,
     async list(options) {
-      if (
-        typeof window !== 'undefined' &&
-        typeof fetch === 'function' &&
-        (typeof navigator === 'undefined' || navigator.onLine !== false)
-      ) {
-        try {
-          const qs = new URLSearchParams();
-          if (options?.includeArchived || options?.includeDeleted) {
-            qs.set('includeArchived', 'true');
-          }
-          if (options?.q) qs.set('q', options.q);
-          if (options?.tag) qs.set('tag', options.tag);
-          if (options?.sortBy) qs.set('sortBy', options.sortBy);
-          if (options?.sortDir) qs.set('sortDir', options.sortDir);
-          const res = await fetch(
-            `/api/${encodeURIComponent(slug)}${qs.toString() ? `?${qs.toString()}` : ''}`,
-          );
-          if (res.ok) {
-            const body = (await res.json()) as { items?: T[] };
-            if (Array.isArray(body.items) && body.items.length > 0) {
-              if (!isSensitive) {
-                await table.bulkPut(body.items);
-              } else {
-                return filterActive(body.items, options);
-              }
-            }
-          }
-        } catch {
-          // Offline fallback to IndexedDB read-through cache
+      if (isBrowserFetchEnvironment()) {
+        const qs = new URLSearchParams();
+        if (options?.includeArchived || options?.includeDeleted) {
+          qs.set('includeArchived', 'true');
         }
+        if (options?.q) qs.set('q', options.q);
+        if (options?.tag) qs.set('tag', options.tag);
+        if (options?.sortBy) qs.set('sortBy', options.sortBy);
+        if (options?.sortDir) qs.set('sortDir', options.sortDir);
+
+        const res = await apiFetch(
+          `/api/${encodeURIComponent(slug)}${qs.toString() ? `?${qs.toString()}` : ''}`,
+        );
+        if (!res.ok) {
+          const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+          throw new Error(errBody.error || `Failed to load ${slug} from database (${res.status}).`);
+        }
+        const body = (await res.json()) as { items?: T[] };
+        const items = Array.isArray(body.items) ? body.items : [];
+        if (!isSensitive) {
+          await table.clear().catch(() => {});
+          if (items.length > 0) await table.bulkPut(items).catch(() => {});
+        }
+        return filterActive(items, options);
       }
+
       const all = await table.toArray();
       return filterActive(all, options);
     },
     async get(id) {
+      if (isBrowserFetchEnvironment()) {
+        const res = await apiFetch(`/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}`);
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error(`Failed to fetch ${slug}/${id}`);
+        const json = (await res.json()) as { data?: T };
+        return json.data ?? null;
+      }
       const row = await table.get(id);
       return row ?? null;
     },
@@ -371,60 +260,64 @@ export function createDexieTableRepository<
         createdAt: draft.createdAt || now,
         updatedAt: now,
       } as unknown as T;
-      await table.put(entity);
-      dispatchToModuleApi({
+      const remote = await performRemoteMutation({
         op: 'create',
-        collection: slug,
+        slug,
         recordId: entity.id,
         payload: entity,
       });
-      return entity;
+      const saved = (remote as T) || entity;
+      if (!isSensitive || !isBrowserFetchEnvironment()) {
+        await table.put(saved);
+      }
+      return saved;
     },
     async update(id, patch) {
+      if (isBrowserFetchEnvironment()) {
+        const remote = await performRemoteMutation({
+          op: 'update',
+          slug,
+          recordId: id,
+          payload: { ...patch, id },
+        });
+        const saved = (remote as T) || null;
+        if (saved && !isSensitive) {
+          await table.put(saved);
+        }
+        return saved;
+      }
       const existing = await table.get(id);
       if (!existing) return null;
-      const updated: T = {
-        ...existing,
-        ...patch,
-        id,
-        updatedAt: new Date().toISOString(),
-      };
+      const updated: T = { ...existing, ...patch, id, updatedAt: new Date().toISOString() };
       await table.put(updated);
-      dispatchToModuleApi({
-        op: 'update',
-        collection: slug,
-        recordId: id,
-        payload: updated,
-      });
       return updated;
     },
     async archive(id, archived = true) {
-      return this.update(id, { archived } as Partial<T>);
+      return this.update(id, { archived, archivedAt: archived ? new Date().toISOString() : null } as unknown as Partial<T>);
     },
     async delete(id, options) {
+      if (isBrowserFetchEnvironment()) {
+        await performRemoteMutation({
+          op: 'delete',
+          slug,
+          recordId: id,
+          hard: Boolean(options?.hard),
+        });
+        if (!isSensitive) {
+          await table.delete(id).catch(() => {});
+        }
+        return true;
+      }
       const existing = await table.get(id);
       if (!existing) return false;
       if (options?.hard) {
         await table.delete(id);
-        dispatchToModuleApi({
-          op: 'delete',
-          collection: slug,
-          recordId: id,
-          hard: true,
-        });
         return true;
       }
-      const softDeleted: T = {
+      await table.put({
         ...existing,
         deletedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-      };
-      await table.put(softDeleted);
-      dispatchToModuleApi({
-        op: 'delete',
-        collection: slug,
-        recordId: id,
-        hard: false,
       });
       return true;
     },
@@ -436,15 +329,14 @@ export function createDexieTableRepository<
 }
 
 /**
- * Creates a RecordRepository backed by a read-through IndexedDB cache (`db.moduleStates`)
- * with write-through and offline write queue replay against `/api/<moduleId>`.
+ * Postgres-first RecordRepository for module_states collections with non-sensitive read-through cache.
  */
 export function createModuleStateRepository<
   T extends BaseEntity,
   Draft = Omit<T, 'id' | 'createdAt' | 'updatedAt'>,
 >(moduleId: string, fallback: T[] = []): RecordRepository<T, Draft> {
   const slug = normalizeModuleSlug(moduleId);
-  const isSensitive = SENSITIVE_MODULES.has(slug);
+  const isSensitive = isSensitiveModuleSlug(slug);
 
   const readAll = async (): Promise<T[]> => {
     const raw = await getModuleData<T[]>(moduleId, fallback);
@@ -460,42 +352,38 @@ export function createModuleStateRepository<
   return {
     name: moduleId,
     async list(options) {
-      if (
-        typeof window !== 'undefined' &&
-        typeof fetch === 'function' &&
-        (typeof navigator === 'undefined' || navigator.onLine !== false)
-      ) {
-        try {
-          const qs = new URLSearchParams();
-          if (options?.includeArchived || options?.includeDeleted) {
-            qs.set('includeArchived', 'true');
-          }
-          if (options?.q) qs.set('q', options.q);
-          const res = await fetch(
-            `/api/${encodeURIComponent(slug)}${qs.toString() ? `?${qs.toString()}` : ''}`,
-          );
-          if (res.ok) {
-            const body = (await res.json()) as { items?: T[] };
-            if (Array.isArray(body.items) && body.items.length > 0) {
-              await writeAll(body.items);
-              if (isSensitive) {
-                return filterActive(body.items, options);
-              }
-            }
-          }
-        } catch {
-          // Offline fallback to IndexedDB read-through cache
+      if (isBrowserFetchEnvironment()) {
+        const qs = new URLSearchParams();
+        if (options?.includeArchived || options?.includeDeleted) {
+          qs.set('includeArchived', 'true');
         }
+        if (options?.q) qs.set('q', options.q);
+        const res = await apiFetch(
+          `/api/${encodeURIComponent(slug)}${qs.toString() ? `?${qs.toString()}` : ''}`,
+        );
+        if (!res.ok) {
+          throw new Error(`Failed to fetch ${slug} from database (${res.status}).`);
+        }
+        const body = (await res.json()) as { items?: T[] };
+        const items = Array.isArray(body.items) ? body.items : [];
+        await writeAll(items);
+        return filterActive(items, options);
       }
       const all = await readAll();
       return filterActive(all, options);
     },
     async get(id) {
+      if (isBrowserFetchEnvironment()) {
+        const res = await apiFetch(`/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}`);
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error(`Failed to fetch ${slug}/${id}`);
+        const json = (await res.json()) as { data?: T };
+        return json.data ?? null;
+      }
       const all = await readAll();
       return all.find((item) => item.id === id) ?? null;
     },
     async create(draft) {
-      const all = await readAll();
       const now = new Date().toISOString();
       const entity = {
         ...draft,
@@ -505,66 +393,59 @@ export function createModuleStateRepository<
         createdAt: draft.createdAt || now,
         updatedAt: now,
       } as unknown as T;
-      await writeAll([...all, entity]);
-      dispatchToModuleApi({
+      const remote = await performRemoteMutation({
         op: 'create',
-        collection: slug,
+        slug,
         recordId: entity.id,
         payload: entity,
       });
-      return entity;
+      const saved = (remote as T) || entity;
+      const all = await readAll();
+      await writeAll([...all.filter((x) => x.id !== saved.id), saved]);
+      return saved;
     },
     async update(id, patch) {
+      if (isBrowserFetchEnvironment()) {
+        const remote = await performRemoteMutation({
+          op: 'update',
+          slug,
+          recordId: id,
+          payload: { ...patch, id },
+        });
+        return (remote as T) || null;
+      }
       const all = await readAll();
       const idx = all.findIndex((item) => item.id === id);
       if (idx === -1) return null;
-      const updated: T = {
-        ...all[idx],
-        ...patch,
-        id,
-        updatedAt: new Date().toISOString(),
-      };
+      const updated: T = { ...all[idx], ...patch, id, updatedAt: new Date().toISOString() };
       const next = [...all];
       next[idx] = updated;
       await writeAll(next);
-      dispatchToModuleApi({
-        op: 'update',
-        collection: slug,
-        recordId: id,
-        payload: updated,
-      });
       return updated;
     },
     async archive(id, archived = true) {
-      return this.update(id, { archived } as Partial<T>);
+      return this.update(id, { archived, archivedAt: archived ? new Date().toISOString() : null } as unknown as Partial<T>);
     },
     async delete(id, options) {
+      if (isBrowserFetchEnvironment()) {
+        await performRemoteMutation({
+          op: 'delete',
+          slug,
+          recordId: id,
+          hard: Boolean(options?.hard),
+        });
+        return true;
+      }
       const all = await readAll();
       const idx = all.findIndex((item) => item.id === id);
       if (idx === -1) return false;
       if (options?.hard) {
         await writeAll(all.filter((item) => item.id !== id));
-        dispatchToModuleApi({
-          op: 'delete',
-          collection: slug,
-          recordId: id,
-          hard: true,
-        });
         return true;
       }
       const next = [...all];
-      next[idx] = {
-        ...next[idx],
-        deletedAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
+      next[idx] = { ...next[idx], deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
       await writeAll(next);
-      dispatchToModuleApi({
-        op: 'delete',
-        collection: slug,
-        recordId: id,
-        hard: false,
-      });
       return true;
     },
     async search(query, fields) {
@@ -575,15 +456,13 @@ export function createModuleStateRepository<
 }
 
 /**
- * Pushes a full snapshot of local IndexedDB tables to Neon Postgres (/api/records)
- * and replays any queued offline writes.
+ * Legacy helper kept for explicit admin migration uploads (`syncLocalDatabaseToPostgres`).
  */
 export async function syncLocalDatabaseToPostgres(): Promise<{
   ok: boolean;
   configured: boolean;
   syncedCount: number;
 }> {
-  await replayOfflineWriteQueue();
   const [
     moduleStates,
     vaultItems,
@@ -612,12 +491,9 @@ export async function syncLocalDatabaseToPostgres(): Promise<{
     db.homeItems.toArray(),
   ]);
 
-  const res = await fetch('/api/records', {
+  const res = await apiFetch('/api/records', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'fetch',
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       op: 'sync-snapshot',
       snapshot: {

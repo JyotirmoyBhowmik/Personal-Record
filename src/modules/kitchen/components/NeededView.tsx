@@ -37,7 +37,6 @@ interface NeededViewProps {
   onUsedUp: (item: KitchenItem, reason?: 'used' | 'wasted' | 'expired') => void;
   onEdit: (item: KitchenItem) => void;
   onOpenQuickAdd: () => void;
-  onOpenStarterPack: () => void;
   onOpenRestock: (trip: PendingRestockTrip) => void;
   onDismissRestock: (tripId: string) => void;
   onOpenLpgTab: () => void;
@@ -57,7 +56,6 @@ export const NeededView: React.FC<NeededViewProps> = ({
   onUsedUp,
   onEdit,
   onOpenQuickAdd,
-  onOpenStarterPack,
   onOpenRestock,
   onDismissRestock,
   onOpenLpgTab,
@@ -207,17 +205,14 @@ export const NeededView: React.FC<NeededViewProps> = ({
             <Sparkles className="h-5 w-5" aria-hidden="true" />
           </div>
           <div className="max-w-md mx-auto space-y-1.5">
-            <h2 className="text-base font-semibold text-foreground">Set up your Kitchen in one tap</h2>
+            <h2 className="text-base font-semibold text-foreground">No kitchen items yet</h2>
             <p className="text-xs sm:text-sm text-muted-foreground">
-              Start with our editable Indian kitchen starter pack (rice, atta, dals, oils, ghee, spices, tea, milk, LPG, dish soap &amp; essentials) or add items one by one.
+              Add groceries, spices, staples, equipment, or refills one by one to track stock and restock triggers.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-            <Button size="sm" onClick={onOpenStarterPack}>
-              Load Indian Starter Pack
-            </Button>
-            <Button variant="outline" size="sm" onClick={onOpenQuickAdd}>
-              Add Single Item
+            <Button size="sm" onClick={onOpenQuickAdd}>
+              Add First Item
             </Button>
           </div>
         </Card>

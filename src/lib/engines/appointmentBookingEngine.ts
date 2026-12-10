@@ -1,3 +1,9 @@
+import { apiFetch } from '../csrf-client';
+import {
+  deleteRecordFromPostgresApi,
+  fetchCollectionFromPostgresApi,
+} from '../postgres-sync-helper';
+
 export interface Booking {
   id: string;
   pgId?: string;
@@ -124,7 +130,7 @@ export function generateAppointmentIcs(booking: Booking): string {
   const dtStart = formatIcsUtcTimestamp(win.startMs);
   const dtEnd = formatIcsUtcTimestamp(win.endMs);
   const dtStamp = formatIcsUtcTimestamp(Date.now());
-  const uid = `${booking.id}@jyotirmoy.in`;
+  const uid = `${booking.id}@personal-record.local`;
   const summary = `${booking.service} — ${booking.clientName}`.replace(/[\r\n]+/g, ' ');
   const description = [
     `Client: ${booking.clientName} (${booking.clientContact})`,
@@ -380,68 +386,63 @@ export function mapPgRowToBooking(row: Record<string, unknown>): Booking {
   };
 }
 
-export async function hydrateBookingsFromPg(): Promise<Booking[] | null> {
-  if (typeof window === 'undefined') return null;
-  try {
-    const res = await fetch('/api/appointment-booking', { credentials: 'include' });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { rows?: Array<Record<string, unknown>> };
-    if (!Array.isArray(body.rows) || body.rows.length === 0) return [];
-    return body.rows.map(mapPgRowToBooking);
-  } catch {
-    return null;
-  }
+export async function hydrateBookingsFromPg(): Promise<Booking[]> {
+  if (typeof window === 'undefined') return [];
+  const rows = await fetchCollectionFromPostgresApi('appointment-booking');
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  return rows.map(mapPgRowToBooking);
 }
 
 export async function syncBookingToPg(
   booking: Booking,
 ): Promise<{ ok: boolean; booking?: Booking; conflictError?: string }> {
-  if (typeof window === 'undefined') return { ok: false };
-  try {
-    const payload = mapBookingToPgPayload(booking);
-    const hasUuid = Boolean(payload.id);
-    const res = await fetch('/api/appointment-booking', {
-      method: hasUuid ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
-      const errText = `${errBody.error || ''} ${errBody.detail || ''}`;
-      if (
-        res.status === 409 ||
-        errText.includes('Double-booking prevented') ||
-        errText.includes('23P01')
-      ) {
-        return {
-          ok: false,
-          conflictError: 'Time slot overlaps an existing scheduled/confirmed appointment in Postgres.',
-        };
-      }
-      return { ok: false };
-    }
-    const body = (await res.json()) as { row?: Record<string, unknown> };
-    return {
-      ok: true,
-      booking: body.row ? mapPgRowToBooking(body.row) : booking,
-    };
-  } catch {
-    return { ok: false };
+  if (typeof window === 'undefined') {
+    throw new Error('Appointments can only sync in a browser session.');
   }
+  const payload = mapBookingToPgPayload(booking);
+  const hasUuid = Boolean(payload.id);
+  const url = hasUuid
+    ? `/api/appointment-booking/${encodeURIComponent(String(payload.id))}`
+    : '/api/appointment-booking';
+  const res = await apiFetch(url, {
+    method: hasUuid ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as {
+      error?: string | { message?: string };
+      detail?: string;
+    };
+    const errMsg = typeof errBody.error === 'string' ? errBody.error : errBody.error?.message || '';
+    const errText = `${errMsg} ${errBody.detail || ''}`;
+    if (
+      res.status === 409 ||
+      errText.includes('Double-booking prevented') ||
+      errText.includes('23P01')
+    ) {
+      return {
+        ok: false,
+        conflictError: 'Time slot overlaps an existing scheduled/confirmed appointment in Postgres.',
+      };
+    }
+    throw new Error(errMsg || `Failed to save appointment (${res.status}).`);
+  }
+  const body = (await res.json()) as {
+    data?: Record<string, unknown>;
+    row?: Record<string, unknown>;
+  };
+  const saved = body.data ?? body.row;
+  return {
+    ok: true,
+    booking: saved ? mapPgRowToBooking(saved) : booking,
+  };
 }
 
 export async function deleteBookingFromPg(b: Pick<Booking, 'id' | 'pgId'>): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   const targetId = b.pgId || (UUID_RE.test(b.id) ? b.id : '');
-  if (!targetId) return false;
-  try {
-    const res = await fetch(`/api/appointment-booking?id=${encodeURIComponent(targetId)}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  if (!targetId) return true;
+  await deleteRecordFromPostgresApi('appointment-booking', targetId, true);
+  return true;
 }

@@ -5,6 +5,7 @@ import { ensureDatabaseMigrated } from '../../../../src/db/migrate';
 import { getNextClientIp } from '../../../../src/lib/api-guard';
 import {
   getSecurityGateConfig,
+  verifySameOriginRequest,
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
 
@@ -117,6 +118,13 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ slug: string }> },
 ) {
+  if (!verifySameOriginRequest(request.headers, request.url)) {
+    return NextResponse.json(
+      { error: 'Cross-origin booking submission blocked.' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
   const ip = getNextClientIp(request);
   const rl = checkRateLimit(ip, 'public-book-post', 5, 60_000);
   if (!rl.allowed) {

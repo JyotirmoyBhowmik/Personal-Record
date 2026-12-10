@@ -8,6 +8,7 @@ import {
   type VaultItemRecord,
 } from '../lib/db';
 import { decryptString, encryptString, type EncryptedEnvelope } from '../lib/crypto';
+import { isSensitiveModuleSlug } from '../lib/sensitive-modules';
 import { MODULE_REGISTRY_BY_ID } from './moduleRegistry';
 import { storedNoteEntrySchema, type NoteEntry } from '../modules/notes-vault/types';
 import {
@@ -186,7 +187,7 @@ const backupPayloadSchema = z.object({
   schemaVersion: z.number().int().min(1).max(BACKUP_SCHEMA_VERSION),
   app: z.string().optional(),
   exportedAt: z.string(),
-  origin: z.string().optional().default('personal.jyotirmoyb.com'),
+  origin: z.string().optional().default('localhost'),
   moduleStates: z.array(moduleStateSchema).optional().default([]),
   settings: z.array(settingSchema).optional().default([]),
   favorites: z.array(favoriteSchema).optional().default([]),
@@ -225,7 +226,10 @@ function stableStringify(value: unknown): string {
   }
 }
 
-export async function exportVersionedBackup(passphrase?: string): Promise<string> {
+export async function exportVersionedBackup(
+  passphrase?: string,
+  options?: { requireEncrypted?: boolean },
+): Promise<string> {
   const [
     moduleStates,
     settings,
@@ -290,7 +294,7 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     schemaVersion: BACKUP_SCHEMA_VERSION,
     app: 'personal-record',
     exportedAt: new Date().toISOString(),
-    origin: 'personal.jyotirmoyb.com',
+    origin: typeof window !== 'undefined' ? window.location.hostname || 'localhost' : 'localhost',
     moduleStates,
     settings,
     favorites,
@@ -321,11 +325,23 @@ export async function exportVersionedBackup(passphrase?: string): Promise<string
     homeWishlists,
   };
 
-  if (passphrase && passphrase.trim().length > 0) {
-    if (passphrase.trim().length < 4) {
+  const cleanPassphrase = passphrase?.trim() || '';
+  const hasSensitiveData =
+    vaultItems.length > 0 ||
+    notesEntries.length > 0 ||
+    moduleStates.some((m) => isSensitiveModuleSlug(m.moduleId));
+
+  if ((hasSensitiveData || options?.requireEncrypted) && !cleanPassphrase) {
+    throw new Error(
+      'Encryption passphrase is required when exporting sensitive modules (vault, notes, secrets). Plain JSON export is blocked.',
+    );
+  }
+
+  if (cleanPassphrase.length > 0) {
+    if (cleanPassphrase.length < 4) {
       throw new Error('Encryption passphrase must be at least 4 characters.');
     }
-    const envelope = await encryptString(JSON.stringify(payload), passphrase.trim());
+    const envelope = await encryptString(JSON.stringify(payload), cleanPassphrase);
     return JSON.stringify(
       {
         schemaVersion: BACKUP_SCHEMA_VERSION,

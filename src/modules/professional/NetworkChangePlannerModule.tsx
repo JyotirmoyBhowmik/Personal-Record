@@ -280,7 +280,7 @@ export const NetworkChangePlannerModule: React.FC = () => {
           }
           return {
             id: row.id || generateId(),
-            rfcNumber: row.rfcNumber || `CHG-${Math.floor(10000 + Math.random() * 89999)}`,
+            rfcNumber: row.rfcNumber || `CHG-${10000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 90000)}`,
             title: row.title || 'Imported Network Change',
             systems: row.systems || '',
             environment: (['production', 'staging', 'core_wan', 'datacenter', 'cloud_vpc', 'dr'].includes(

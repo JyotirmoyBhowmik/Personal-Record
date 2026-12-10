@@ -40,53 +40,17 @@ export interface GstLedgerState {
   docs: GstDoc[];
 }
 
-const SAMPLE_DOC: GstDoc = {
-  id: 'inv-1',
-  docType: 'Tax Invoice',
-  docNumber: 'JB/2026-27/001',
-  issueDate: '2026-12-09',
-  dueDate: '2026-12-24',
-  supplierName: 'Jyotirmoy Bhowmik Consulting',
-  supplierGstin: '29ABCDE1234F1Z5',
-  supplierStateCode: '29',
-  clientName: 'Acme Enterprise India Pvt. Ltd.',
-  clientEmail: 'accounts@acme.example.in',
-  clientGstin: '27AAACR5055K1Z2',
-  clientStateCode: '27',
-  status: 'Sent',
-  notes: 'Payment via NEFT/IMPS or UPI within 15 days of invoice date.',
-  lines: [
-    {
-      id: 'l1',
-      description: 'Network Security Architecture & Zero-Trust Review',
-      hsnSac: '998313',
-      qty: 1,
-      rate: 85_000,
-      gstPct: 18,
-    },
-    {
-      id: 'l2',
-      description: 'Firewall Rulebase Hardening & Audit Report',
-      hsnSac: '998313',
-      qty: 1,
-      rate: 35_000,
-      gstPct: 18,
-    },
-  ],
-};
-
-const DEFAULT_LEDGER: GstLedgerState = {
-  activeId: 'inv-1',
-  docs: [SAMPLE_DOC],
+const EMPTY_LEDGER: GstLedgerState = {
+  activeId: '',
+  docs: [],
 };
 
 export const GstInvoiceModule: React.FC = () => {
-  const { data: rawState, setData, replace } = useModuleState<GstLedgerState>('gst-invoice', DEFAULT_LEDGER);
-  const state: GstLedgerState = Array.isArray(rawState?.docs)
-    ? rawState
-    : { activeId: SAMPLE_DOC.id, docs: [SAMPLE_DOC] };
+  const { data: rawState, loaded, setData, replace } = useModuleState<GstLedgerState>('gst-invoice', EMPTY_LEDGER);
+  const state: GstLedgerState = Array.isArray(rawState?.docs) ? rawState : EMPTY_LEDGER;
 
-  const doc = state.docs.find((d) => d.id === state.activeId) || state.docs[0] || SAMPLE_DOC;
+  const doc: GstDoc | null =
+    state.docs.find((d) => d.id === state.activeId) || state.docs[0] || null;
   const [newLine, setNewLine] = useState<Omit<InvoiceLine, 'id'>>({
     description: '',
     hsnSac: '998313',
@@ -99,52 +63,45 @@ export const GstInvoiceModule: React.FC = () => {
   const hydratedRef = useRef(false);
 
   useEffect(() => {
-    if (hydratedRef.current) return;
+    if (!loaded || hydratedRef.current) return;
     hydratedRef.current = true;
-    void (async () => {
-      const pgDocs = await hydrateGstDocsFromPg();
-      if (pgDocs && pgDocs.length > 0) {
-        setData((prev) => ({
-          activeId: pgDocs[0].id,
+    void hydrateGstDocsFromPg()
+      .then((pgDocs) => {
+        setData({
+          activeId: pgDocs[0]?.id ?? '',
           docs: pgDocs,
-        }));
-      } else if (pgDocs && pgDocs.length === 0 && state.docs.length > 0) {
-        for (const existing of state.docs) {
-          await syncGstDocToPg(existing);
-        }
-      }
-    })();
-  }, [setData, state.docs]);
-
-  const updateDoc = (updater: (d: GstDoc) => GstDoc) => {
-    let updatedDoc: GstDoc | null = null;
-    setData((prev) => {
-      const safe = Array.isArray(prev?.docs) ? prev : DEFAULT_LEDGER;
-      const nextDocs = safe.docs.map((x) => {
-        if (x.id === doc.id) {
-          updatedDoc = updater(x);
-          return updatedDoc;
-        }
-        return x;
+        });
+      })
+      .catch((err) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load GST documents from database.');
       });
-      return {
-        ...safe,
-        docs: nextDocs,
-      };
-    });
-    if (updatedDoc) {
-      void syncGstDocToPg(updatedDoc);
+  }, [loaded, setData]);
+
+  const updateDoc = async (updater: (d: GstDoc) => GstDoc) => {
+    if (!doc) return;
+    const updatedDoc = updater(doc);
+    try {
+      const saved = await syncGstDocToPg(updatedDoc);
+      await setData((prev) => {
+        const safe = Array.isArray(prev?.docs) ? prev : EMPTY_LEDGER;
+        return {
+          ...safe,
+          docs: safe.docs.map((x) => (x.id === doc.id ? saved : x)),
+        };
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused GST document update.');
     }
   };
 
-  const totals = useMemo(() => computeGstDocTotals(doc), [doc]);
+  const totals = useMemo(() => (doc ? computeGstDocTotals(doc) : null), [doc]);
   const supplierGstinCheck = useMemo(
-    () => validateIndianGstin(doc.supplierGstin, doc.supplierStateCode),
-    [doc.supplierGstin, doc.supplierStateCode],
+    () => (doc ? validateIndianGstin(doc.supplierGstin, doc.supplierStateCode) : null),
+    [doc],
   );
   const clientGstinCheck = useMemo(
-    () => validateIndianGstin(doc.clientGstin, doc.clientStateCode),
-    [doc.clientGstin, doc.clientStateCode],
+    () => (doc ? validateIndianGstin(doc.clientGstin, doc.clientStateCode) : null),
+    [doc],
   );
 
   const ledgerStats = useMemo(() => {
@@ -167,65 +124,80 @@ export const GstInvoiceModule: React.FC = () => {
     return state.docs.filter((d) => d.status === filterStatus || d.docType === filterStatus);
   }, [state.docs, filterStatus]);
 
-  const createNewDoc = (docType: GstDoc['docType'] = 'Tax Invoice') => {
-    const prefix = docType === 'Quotation' ? 'QT' : 'JB';
+  const createNewDoc = async (docType: GstDoc['docType'] = 'Tax Invoice') => {
+    const prefix = docType === 'Quotation' ? 'QT' : 'INV';
     const num = `${prefix}/2026-27/${String(state.docs.length + 1).padStart(3, '0')}`;
     const created: GstDoc = {
-      ...SAMPLE_DOC,
       id: generateId(),
       pgId: undefined,
       docType,
       docNumber: num,
       issueDate: new Date().toISOString().slice(0, 10),
       dueDate: new Date(Date.now() + 15 * 86400_000).toISOString().slice(0, 10),
-      clientName: 'New Client',
+      supplierName: '',
+      supplierGstin: '',
+      supplierStateCode: '29',
+      clientName: '',
       clientEmail: '',
+      clientGstin: '',
+      clientStateCode: '29',
       status: 'Draft',
+      notes: '',
       lines: [
         {
           id: generateId(),
           description: 'Consulting Services',
           hsnSac: '998313',
           qty: 1,
-          rate: 25_000,
+          rate: 0,
           gstPct: 18,
         },
       ],
     };
-    setData((prev) => ({
-      activeId: created.id,
-      docs: [created, ...(Array.isArray(prev?.docs) ? prev.docs : [])],
-    }));
-    void syncGstDocToPg(created);
-    toast.success(`Created ${num}`);
-  };
-
-  const handleConvertQuote = () => {
-    const nextNum = `JB/2026-27/${String(state.docs.length + 1).padStart(3, '0')}`;
-    const converted = convertQuotationToTaxInvoice(doc, nextNum);
-    setData((prev) => ({
-      activeId: converted.id,
-      docs: [converted, ...(Array.isArray(prev?.docs) ? prev.docs : [])],
-    }));
-    void syncGstDocToPg(converted);
-    toast.success(`Converted ${doc.docNumber} to Tax Invoice ${nextNum}`);
-  };
-
-  const handleDeleteCurrentDoc = () => {
-    if (state.docs.length <= 1) {
-      toast.error('At least one document must remain in the ledger.');
-      return;
+    try {
+      const saved = await syncGstDocToPg(created);
+      await setData((prev) => ({
+        activeId: saved.id,
+        docs: [saved, ...(Array.isArray(prev?.docs) ? prev.docs : [])],
+      }));
+      toast.success(`Created ${num}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused creating document.');
     }
+  };
+
+  const handleConvertQuote = async () => {
+    if (!doc) return;
+    const nextNum = `INV/2026-27/${String(state.docs.length + 1).padStart(3, '0')}`;
+    const converted = convertQuotationToTaxInvoice(doc, nextNum);
+    try {
+      const saved = await syncGstDocToPg(converted);
+      await setData((prev) => ({
+        activeId: saved.id,
+        docs: [saved, ...(Array.isArray(prev?.docs) ? prev.docs : [])],
+      }));
+      toast.success(`Converted ${doc.docNumber} to Tax Invoice ${nextNum}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused conversion.');
+    }
+  };
+
+  const handleDeleteCurrentDoc = async () => {
+    if (!doc) return;
     const target = doc;
-    setData((prev) => {
-      const remaining = prev.docs.filter((d) => d.id !== target.id);
-      return {
-        activeId: remaining[0]?.id ?? SAMPLE_DOC.id,
-        docs: remaining,
-      };
-    });
-    void deleteGstDocFromPg(target);
-    toast.success(`Deleted ${target.docNumber}`);
+    try {
+      await deleteGstDocFromPg(target);
+      await setData((prev) => {
+        const remaining = prev.docs.filter((d) => d.id !== target.id);
+        return {
+          activeId: remaining[0]?.id ?? '',
+          docs: remaining,
+        };
+      });
+      toast.success(`Deleted ${target.docNumber}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused delete.');
+    }
   };
 
   const sendPaymentReminder = (target: GstDoc) => {
@@ -238,12 +210,14 @@ export const GstInvoiceModule: React.FC = () => {
   };
 
   const handleExportMarkdown = () => {
+    if (!doc) return;
     const md = exportGstDocToMarkdown(doc);
     downloadTextFile(`${doc.docNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.md`, md, 'text/markdown');
     toast.success('Downloaded Markdown invoice');
   };
 
   const handleCopyMarkdown = async () => {
+    if (!doc) return;
     const md = exportGstDocToMarkdown(doc);
     if (navigator.clipboard) {
       await navigator.clipboard.writeText(md);
@@ -261,21 +235,26 @@ export const GstInvoiceModule: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const text = typeof reader.result === 'string' ? reader.result : '';
       const imported = parseGstDocsCsv(text);
       if (imported.length === 0) {
         toast.error('No valid GST invoices found in CSV');
         return;
       }
-      setData((prev) => ({
-        activeId: imported[0].id,
-        docs: [...imported, ...(Array.isArray(prev?.docs) ? prev.docs : [])],
-      }));
-      for (const item of imported) {
-        void syncGstDocToPg(item);
+      try {
+        const saved: GstDoc[] = [];
+        for (const item of imported) {
+          saved.push(await syncGstDocToPg(item));
+        }
+        await setData((prev) => ({
+          activeId: saved[0].id,
+          docs: [...saved, ...(Array.isArray(prev?.docs) ? prev.docs : [])],
+        }));
+        toast.success(`Imported ${saved.length} GST document(s) from CSV`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Database refused CSV import.');
       }
-      toast.success(`Imported ${imported.length} GST document(s) from CSV`);
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -283,26 +262,26 @@ export const GstInvoiceModule: React.FC = () => {
 
   const addLine = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newLine.description.trim()) return;
-    updateDoc((p) => ({ ...p, lines: [...p.lines, { ...newLine, id: generateId() }] }));
+    if (!doc || !newLine.description.trim()) return;
+    void updateDoc((p) => ({ ...p, lines: [...p.lines, { ...newLine, id: generateId() }] }));
     setNewLine({ description: '', hsnSac: '998313', qty: 1, rate: 10_000, gstPct: 18 });
   };
 
-  const dueDays = daysUntil(doc.dueDate);
+  const dueDays = doc ? daysUntil(doc.dueDate) : 0;
 
   return (
     <ModuleShell
       moduleId="gst-invoice"
       exportData={state}
-      onImportData={(inc) => {
+      onImportData={async (inc) => {
         if (inc && typeof inc === 'object' && 'docs' in inc) {
           const next = inc as GstLedgerState;
-          void replace(next);
-          if (Array.isArray(next.docs)) {
-            for (const item of next.docs) {
-              void syncGstDocToPg(item);
-            }
+          const docsList = Array.isArray(next.docs) ? next.docs : [];
+          const savedDocs: GstDoc[] = [];
+          for (const item of docsList) {
+            savedDocs.push(await syncGstDocToPg(item));
           }
+          await replace({ activeId: savedDocs[0]?.id ?? '', docs: savedDocs });
         }
       }}
       actions={
@@ -314,21 +293,23 @@ export const GstInvoiceModule: React.FC = () => {
             className="hidden"
             onChange={handleImportCsvFile}
           />
-          <Button variant="outline" size="sm" onClick={() => createNewDoc('Tax Invoice')}>
+          <Button variant="outline" size="sm" onClick={() => void createNewDoc('Tax Invoice')}>
             <Save className="h-3.5 w-3.5" />
             New Invoice
           </Button>
-          {doc.docType === 'Quotation' && (
-            <Button variant="outline" size="sm" onClick={handleConvertQuote}>
+          {doc?.docType === 'Quotation' && (
+            <Button variant="outline" size="sm" onClick={() => void handleConvertQuote()}>
               <ArrowRightLeft className="h-3.5 w-3.5" />
               Convert to Tax Invoice
             </Button>
           )}
-          <Button variant="outline" size="sm" onClick={handleExportMarkdown}>
-            <FileText className="h-3.5 w-3.5" />
-            Markdown
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleExportCsv}>
+          {doc && (
+            <Button variant="outline" size="sm" onClick={handleExportMarkdown}>
+              <FileText className="h-3.5 w-3.5" />
+              Markdown
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={!state.docs.length}>
             <FileSpreadsheet className="h-3.5 w-3.5" />
             Export CSV
           </Button>
@@ -336,11 +317,13 @@ export const GstInvoiceModule: React.FC = () => {
             <Upload className="h-3.5 w-3.5" />
             Import CSV
           </Button>
-          <Button variant="outline" size="sm" onClick={() => sendPaymentReminder(doc)}>
-            <Bell className="h-3.5 w-3.5" />
-            Remind Client
-          </Button>
-          <Button size="sm" onClick={() => window.print()}>
+          {doc && (
+            <Button variant="outline" size="sm" onClick={() => sendPaymentReminder(doc)}>
+              <Bell className="h-3.5 w-3.5" />
+              Remind Client
+            </Button>
+          )}
+          <Button size="sm" onClick={() => window.print()} disabled={!doc}>
             <Printer className="h-3.5 w-3.5" />
             Print / Save PDF
           </Button>
@@ -366,6 +349,20 @@ export const GstInvoiceModule: React.FC = () => {
           <div className="mt-1 text-lg font-bold font-mono tabular-nums">{ledgerStats.overdueCount}</div>
         </Card>
       </div>
+
+      {!doc || !totals || !supplierGstinCheck || !clientGstinCheck ? (
+        <Card className="p-8 text-center space-y-3">
+          <h2 className="text-base font-semibold text-foreground">No data yet</h2>
+          <p className="text-xs text-muted-foreground max-w-md mx-auto">
+            Create your first GST Tax Invoice or Quotation to calculate IGST/CGST+SGST breakdowns, track payments, and export Markdown or CSV.
+          </p>
+          <Button size="sm" onClick={() => void createNewDoc('Tax Invoice')}>
+            <Save className="h-3.5 w-3.5" />
+            Create First Invoice
+          </Button>
+        </Card>
+      ) : (
+        <>
 
       {/* Saved Invoices Switcher & Filter */}
       <Card className="no-print p-4 flex flex-wrap items-center justify-between gap-2">
@@ -395,8 +392,8 @@ export const GstInvoiceModule: React.FC = () => {
             <option value="Paid">Paid</option>
             <option value="Quotation">Quotations</option>
           </Select>
-          {state.docs.length > 1 && (
-            <Button variant="outline" size="sm" onClick={handleDeleteCurrentDoc} title="Delete current document">
+          {state.docs.length > 0 && (
+            <Button variant="outline" size="sm" onClick={() => void handleDeleteCurrentDoc()} title="Delete current document">
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
           )}
@@ -714,6 +711,8 @@ export const GstInvoiceModule: React.FC = () => {
           </div>
         </div>
       </Card>
+      </>
+      )}
     </ModuleShell>
   );
 };

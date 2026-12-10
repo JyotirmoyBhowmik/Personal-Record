@@ -25,6 +25,7 @@ import {
   Textarea,
 } from '../../components/ui/primitives';
 import { parseCsv, toCsv } from '../../lib/csv';
+import { useModuleState } from '../../hooks/useModuleState';
 import {
   generateGithubActionsWorkflow,
   generatePreCommitHookScript,
@@ -34,7 +35,6 @@ import {
 } from '../../lib/engines/secretsScanner';
 import { downloadTextFile } from '../../lib/utils';
 
-const SUPPRESSION_STORAGE_KEY = 'pr_secrets_suppressions_v1';
 const BINARY_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'pdf', 'zip', 'tar', 'gz', '7z',
   'woff', 'woff2', 'ttf', 'eot', 'mp3', 'mp4', 'mov', 'exe', 'dll', 'so', 'dylib', 'bin', 'class', 'jar',
@@ -44,17 +44,6 @@ const MAX_SCAN_FILE_BYTES = 1024 * 1024; // 1 MB per text file
 interface ScannedFile {
   name: string;
   content: string;
-}
-
-function loadSuppressions(): SecretSuppressionEntry[] {
-  try {
-    const raw = localStorage.getItem(SUPPRESSION_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SecretSuppressionEntry[]) : [];
-  } catch {
-    return [];
-  }
 }
 
 function isLikelyBinaryName(name: string): boolean {
@@ -67,21 +56,16 @@ export const SecretsScannerModule: React.FC = () => {
   const [pastedText, setPastedText] = useState('');
   const [uploadedFiles, setUploadedFiles] = useState<ScannedFile[]>([]);
   const [scanSummaryNote, setScanSummaryNote] = useState('');
-  const [suppressions, setSuppressions] = useState<SecretSuppressionEntry[]>(() => loadSuppressions());
+  const { data: suppressions, setData: setSuppressions } = useModuleState<SecretSuppressionEntry[]>(
+    'secrets-scanner',
+    [],
+  );
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [scanningZip, setScanningZip] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
   const csvImportRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SUPPRESSION_STORAGE_KEY, JSON.stringify(suppressions));
-    } catch {
-      // Ignore quota errors
-    }
-  }, [suppressions]);
 
   const suppressedSet = useMemo(
     () => new Set(suppressions.map((s) => s.fingerprint)),

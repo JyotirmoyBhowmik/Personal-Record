@@ -47,7 +47,7 @@ describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
     await resetDb();
   });
 
-  it('exports a schemaVersion 2 plain JSON payload containing all tables including vault items', async () => {
+  it('blocks plain JSON export when vault items exist and exports schemaVersion 2 encrypted payload', async () => {
     await saveModuleData('subscriptions', [{ id: '1', name: 'Netflix', amount: 649 }]);
     await setSetting('theme', 'dark');
     await db.vaultItems.put({
@@ -69,17 +69,19 @@ describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
       updatedAt: '2026-12-01T00:00:00.000Z',
     });
 
-    const raw = await exportVersionedBackup();
+    await expect(exportVersionedBackup()).rejects.toThrow(/passphrase/i);
+
+    const raw = await exportVersionedBackup('vault-export-passphrase');
     const parsed = JSON.parse(raw);
 
     expect(parsed.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
-    expect(parsed.encrypted).toBe(false);
-    expect(parsed.payload.moduleStates).toHaveLength(1);
-    expect(parsed.payload.vaultItems).toHaveLength(1);
-    expect(parsed.payload.settings).toHaveLength(1);
+    expect(parsed.encrypted).toBe(true);
+    expect(parsed.envelope?.alg).toBe('AES-256-GCM');
+    expect(raw).not.toContain('Netflix');
 
     await db.vaultItems.clear();
-    const preview = await previewBackupImport(raw);
+    const preview = await previewBackupImport(raw, 'vault-export-passphrase');
+    expect(preview.encrypted).toBe(true);
     expect(preview.vaultItems).toHaveLength(1);
     expect(preview.vaultItems[0].status).toBe('added');
   });
@@ -175,14 +177,14 @@ describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
       deletedAt: null,
     });
 
-    const raw = await exportVersionedBackup();
+    await expect(exportVersionedBackup()).rejects.toThrow(/passphrase/i);
+    const raw = await exportVersionedBackup('notes-backup-pass');
     const parsed = JSON.parse(raw);
-    expect(parsed.payload.notesEntries).toHaveLength(1);
-    expect(parsed.payload.notesEntries[0].encryptedPayload.ciphertext).toBe('ZW5jcnlwdGVkLWxvY2tlcg==');
-    expect(parsed.payload.notesEntries[0].encryptedPayload.iter).toBe(310000);
+    expect(parsed.encrypted).toBe(true);
+    expect(raw).not.toContain('ZW5jcnlwdGVkLWxvY2tlcg==');
 
     await db.notesEntries.clear();
-    const preview = await previewBackupImport(raw);
+    const preview = await previewBackupImport(raw, 'notes-backup-pass');
     expect(preview.notesEntries).toHaveLength(1);
     expect(preview.notesEntries[0].status).toBe('added');
 

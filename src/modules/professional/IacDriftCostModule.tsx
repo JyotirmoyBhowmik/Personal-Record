@@ -60,155 +60,6 @@ interface SavedIacResource {
   createdAt?: string;
 }
 
-const SAMPLE_PRESETS = {
-  azure: {
-    label: 'Azure HCL + Resource Graph',
-    iac: `resource "azurerm_linux_virtual_machine" "app_vm_01" {
-  sku = "B2s"
-  public_ip = false
-}
-resource "azurerm_managed_disk" "data_disk_01" {
-  sku = "Premium_LRS"
-  disk_size_gb = 128
-  attached = true
-}
-resource "azurerm_firewall" "hub_fw" {
-  sku = "AZFW_VNet_Standard"
-}`,
-    live: JSON.stringify(
-      {
-        data: [
-          {
-            id: '/subscriptions/demo/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/app_vm_01',
-            name: 'app_vm_01',
-            type: 'Microsoft.Compute/virtualMachines',
-            location: 'centralindia',
-            sku: { name: 'Standard_D8s_v5' },
-            properties: { publicIPAddress: { id: 'pip-exposed-01' } },
-          },
-          {
-            id: '/subscriptions/demo/resourceGroups/prod/providers/Microsoft.Compute/disks/data_disk_01',
-            name: 'data_disk_01',
-            type: 'Microsoft.Compute/disks',
-            sku: { name: 'Premium_LRS' },
-            properties: { diskSizeGB: 128, diskState: 'Attached' },
-          },
-          {
-            id: '/subscriptions/demo/resourceGroups/prod/providers/Microsoft.Compute/disks/orphan_disk_99',
-            name: 'orphan_disk_99',
-            type: 'Microsoft.Compute/disks',
-            sku: { name: 'Premium_LRS' },
-            properties: { diskSizeGB: 256, diskState: 'Unattached' },
-          },
-          {
-            id: '/subscriptions/demo/resourceGroups/prod/providers/Microsoft.Network/publicIPAddresses/unused_pip_04',
-            name: 'unused_pip_04',
-            type: 'Microsoft.Network/publicIPAddresses',
-            sku: { name: 'Standard' },
-            properties: {},
-          },
-          {
-            id: '/subscriptions/demo/resourceGroups/prod/providers/Microsoft.Network/azureFirewalls/hub_fw',
-            name: 'hub_fw',
-            type: 'Microsoft.Network/azureFirewalls',
-            sku: { name: 'AZFW_VNet_Standard' },
-            properties: {},
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-  },
-  aws: {
-    label: 'AWS Terraform State + EC2/EBS Export',
-    iac: JSON.stringify(
-      {
-        version: 4,
-        terraform_version: '1.9.0',
-        resources: [
-          {
-            mode: 'managed',
-            type: 'aws_instance',
-            name: 'api_gw_01',
-            instances: [
-              {
-                attributes: {
-                  id: 'i-0a1b2c3d',
-                  instance_type: 't3.medium',
-                  associate_public_ip_address: false,
-                },
-              },
-            ],
-          },
-          {
-            mode: 'managed',
-            type: 'aws_ebs_volume',
-            name: 'pg_data_vol',
-            instances: [
-              {
-                attributes: {
-                  id: 'vol-001122',
-                  type: 'gp3',
-                  size: 200,
-                  state: 'in-use',
-                },
-              },
-            ],
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-    live: JSON.stringify(
-      {
-        Reservations: [
-          {
-            Instances: [
-              {
-                InstanceId: 'i-0a1b2c3d',
-                InstanceType: 'm6i.large',
-                PublicIpAddress: '13.234.10.21',
-                AvgCpuPct: 2.8,
-                Tags: [{ Key: 'Name', Value: 'api_gw_01' }],
-              },
-            ],
-          },
-        ],
-        Volumes: [
-          {
-            VolumeId: 'vol-001122',
-            VolumeType: 'gp3',
-            Size: 200,
-            State: 'in-use',
-            Attachments: [{ InstanceId: 'i-0a1b2c3d' }],
-            Tags: [{ Key: 'Name', Value: 'pg_data_vol' }],
-          },
-          {
-            VolumeId: 'vol-orphan-88',
-            VolumeType: 'gp3',
-            Size: 500,
-            State: 'available',
-            Attachments: [],
-            Tags: [{ Key: 'Name', Value: 'old_staging_disk' }],
-          },
-        ],
-        Addresses: [{ AllocationId: 'eipalloc-unused-01', PublicIp: '3.109.12.44' }],
-        Snapshots: [
-          {
-            SnapshotId: 'snap-legacy-2025',
-            VolumeSize: 300,
-            StartTime: '2025-06-01T00:00:00Z',
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-  },
-};
-
 function mapRawToSaved(raw: Record<string, unknown>): SavedIacResource {
   const meta = (raw.meta && typeof raw.meta === 'object' ? raw.meta : {}) as SavedIacResource['meta'];
   const recs = Array.isArray(raw.finopsRecommendations || raw.finops_recommendations)
@@ -248,8 +99,8 @@ export const IacDriftCostModule: React.FC = () => {
   const [pricing, setPricing] = useState<CloudPricingEntry[]>(DEFAULT_REFERENCE_DATA.cloudPricing);
   const [pricingSource, setPricingSource] = useState<'admin' | 'default'>('default');
   const [environment, setEnvironment] = useState('production');
-  const [iacText, setIacText] = useState(SAMPLE_PRESETS.azure.iac);
-  const [liveText, setLiveText] = useState(SAMPLE_PRESETS.azure.live);
+  const [iacText, setIacText] = useState('');
+  const [liveText, setLiveText] = useState('');
   const [activeTab, setActiveTab] = useState<'analyzer' | 'saved'>('analyzer');
   const [saving, setSaving] = useState(false);
 
@@ -512,26 +363,6 @@ export const IacDriftCostModule: React.FC = () => {
             <option value="staging">staging</option>
             <option value="sandbox">sandbox</option>
           </Select>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setIacText(SAMPLE_PRESETS.azure.iac);
-              setLiveText(SAMPLE_PRESETS.azure.live);
-            }}
-          >
-            Azure Sample
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setIacText(SAMPLE_PRESETS.aws.iac);
-              setLiveText(SAMPLE_PRESETS.aws.live);
-            }}
-          >
-            AWS State Sample
-          </Button>
         </div>
       </div>
 

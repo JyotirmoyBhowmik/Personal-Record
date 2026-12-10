@@ -1,4 +1,11 @@
 import { db } from '../../lib/db';
+import {
+  canSyncWithServer,
+  deleteRecordFromPostgresApi,
+  fetchCollectionFromPostgresApi,
+  replaceDexieCache,
+  syncRecordToPostgresApi,
+} from '../../lib/postgres-sync-helper';
 import type {
   CatalogueItem,
   CataloguePricePoint,
@@ -14,10 +21,6 @@ import type {
   WishlistItem,
   WishlistPriceLog,
 } from './types';
-
-function canSyncWithServer(): boolean {
-  return typeof window !== 'undefined' && typeof fetch === 'function';
-}
 
 function toIsoTimestamp(val: unknown): string {
   if (val instanceof Date && !Number.isNaN(val.getTime())) return val.toISOString();
@@ -333,97 +336,47 @@ export function mapPgRowToShoppingTrip(row: Record<string, unknown>): ShoppingTr
   };
 }
 
-async function upsertPgRecord(slug: string, payload: Record<string, unknown>): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    const id = encodeURIComponent(String(payload.id ?? ''));
-    const patchRes = await fetch(`/api/${slug}/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-    if (patchRes.ok) return;
-    if (patchRes.status === 404) {
-      await fetch(`/api/${slug}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-    }
-  } catch {
-    // Offline-safe non-blocking sync
-  }
-}
-
-async function deletePgRecord(slug: string, id: string): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    await fetch(`/api/${slug}/${encodeURIComponent(id)}?hard=true`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-  } catch {
-    // Offline-safe
-  }
-}
-
 export async function syncShoppingListToPostgres(list: ShoppingList): Promise<void> {
-  await upsertPgRecord('shopping-lists', mapShoppingListToPgPayload(list));
+  await syncRecordToPostgresApi('shopping-lists', mapShoppingListToPgPayload(list));
 }
 
 export async function syncShoppingItemToPostgres(item: ShoppingItem): Promise<void> {
-  await upsertPgRecord('shopping-items', mapShoppingItemToPgPayload(item));
+  await syncRecordToPostgresApi('shopping-items', mapShoppingItemToPgPayload(item));
 }
 
 export async function deleteShoppingItemFromPostgres(id: string): Promise<void> {
-  await deletePgRecord('shopping-items', id);
+  await deleteRecordFromPostgresApi('shopping-items', id, true);
 }
 
 export async function syncWishlistItemToPostgres(item: WishlistItem): Promise<void> {
-  await upsertPgRecord('shopping-items', mapWishlistItemToPgPayload(item));
+  await syncRecordToPostgresApi('shopping-items', mapWishlistItemToPgPayload(item));
 }
 
 export async function syncCatalogueItemToPostgres(item: CatalogueItem): Promise<void> {
-  await upsertPgRecord('shopping-catalogue', mapCatalogueItemToPgPayload(item));
+  await syncRecordToPostgresApi('shopping-catalogue', mapCatalogueItemToPgPayload(item));
 }
 
 export async function deleteCatalogueItemFromPostgres(id: string): Promise<void> {
-  await deletePgRecord('shopping-catalogue', id);
+  await deleteRecordFromPostgresApi('shopping-catalogue', id, true);
 }
 
 export async function syncShoppingTripToPostgres(trip: ShoppingTrip): Promise<void> {
-  await upsertPgRecord('shopping-trips', mapShoppingTripToPgPayload(trip));
-}
-
-async function fetchPgCollection(slug: string): Promise<Record<string, unknown>[] | null> {
-  if (!canSyncWithServer()) return null;
-  try {
-    const res = await fetch(`/api/${slug}?limit=500&includeArchived=true`, {
-      credentials: 'include',
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { items?: Record<string, unknown>[] };
-    return Array.isArray(json.items) ? json.items : [];
-  } catch {
-    return null;
-  }
+  await syncRecordToPostgresApi('shopping-trips', mapShoppingTripToPgPayload(trip));
 }
 
 export async function hydrateShoppingFromPostgres(): Promise<void> {
   if (!canSyncWithServer()) return;
   const [pgLists, pgItems, pgCatalogue, pgTrips] = await Promise.all([
-    fetchPgCollection('shopping-lists'),
-    fetchPgCollection('shopping-items'),
-    fetchPgCollection('shopping-catalogue'),
-    fetchPgCollection('shopping-trips'),
+    fetchCollectionFromPostgresApi('shopping-lists'),
+    fetchCollectionFromPostgresApi('shopping-items'),
+    fetchCollectionFromPostgresApi('shopping-catalogue'),
+    fetchCollectionFromPostgresApi('shopping-trips'),
   ]);
 
-  if (pgLists && pgLists.length > 0) {
-    await db.shoppingLists.bulkPut(pgLists.map(mapPgRowToShoppingList));
+  if (pgLists) {
+    await replaceDexieCache(db.shoppingLists, pgLists.map(mapPgRowToShoppingList));
   }
-  if (pgItems && pgItems.length > 0) {
+  if (pgItems) {
     const regularItems: ShoppingItem[] = [];
     const wishlistItems: WishlistItem[] = [];
     for (const row of pgItems) {
@@ -433,13 +386,13 @@ export async function hydrateShoppingFromPostgres(): Promise<void> {
         regularItems.push(mapPgRowToShoppingItem(row));
       }
     }
-    if (regularItems.length > 0) await db.shoppingItems.bulkPut(regularItems);
-    if (wishlistItems.length > 0) await db.shoppingWishlist.bulkPut(wishlistItems);
+    await replaceDexieCache(db.shoppingItems, regularItems);
+    await replaceDexieCache(db.shoppingWishlist, wishlistItems);
   }
-  if (pgCatalogue && pgCatalogue.length > 0) {
-    await db.shoppingCatalogue.bulkPut(pgCatalogue.map(mapPgRowToCatalogueItem));
+  if (pgCatalogue) {
+    await replaceDexieCache(db.shoppingCatalogue, pgCatalogue.map(mapPgRowToCatalogueItem));
   }
-  if (pgTrips && pgTrips.length > 0) {
-    await db.shoppingTrips.bulkPut(pgTrips.map(mapPgRowToShoppingTrip));
+  if (pgTrips) {
+    await replaceDexieCache(db.shoppingTrips, pgTrips.map(mapPgRowToShoppingTrip));
   }
 }

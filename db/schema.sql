@@ -19,6 +19,9 @@ create table if not exists schema_migrations (
 create table if not exists sessions (
   id uuid primary key default gen_random_uuid(),
   is_admin boolean not null default false,
+  csrf_token text,
+  sensitive_unlocked_until timestamptz,
+  admin_elevated_until timestamptz,
   ip inet,
   user_agent text,
   created_at timestamptz not null default now(),
@@ -66,6 +69,13 @@ create table if not exists app_settings (
   updated_at timestamptz not null default now(),
   updated_by text
 );
+
+create table if not exists module_states (
+  module_id text primary key,
+  data jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+create index if not exists module_states_updated_idx on module_states (updated_at desc);
 
 create table if not exists audit_log (
   id bigserial primary key,
@@ -1415,3 +1425,9 @@ alter table if exists firewall_reviews add column if not exists meta jsonb not n
 alter table if exists network_changes add column if not exists meta jsonb not null default '{}';
 alter table if exists phishing_inspections add column if not exists meta jsonb not null default '{}';
 alter table if exists log_analyses add column if not exists meta jsonb not null default '{}';
+
+-- 0021_three_level_access.sql
+alter table if exists sessions add column if not exists csrf_token text;
+alter table if exists sessions add column if not exists sensitive_unlocked_until timestamptz;
+alter table if exists sessions add column if not exists admin_elevated_until timestamptz;
+create index if not exists sessions_active_csrf_idx on sessions (id) where revoked_at is null;

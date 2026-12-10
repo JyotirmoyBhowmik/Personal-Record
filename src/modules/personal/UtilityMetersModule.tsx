@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Calculator, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Calculator, Plus, Trash2 } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
@@ -29,20 +29,12 @@ const UNITS: Record<UtilityKind, string> = {
   'PNG Gas': 'SCM',
 };
 
-const SAMPLE_READINGS: UtilitySeriesEntry[] = [
-  { id: 'u1', utility: 'Electricity', date: '2026-07-01', reading: 14200, billAmount: 3240 },
-  { id: 'u2', utility: 'Electricity', date: '2026-08-01', reading: 14560, billAmount: 3180 },
-  { id: 'u3', utility: 'Electricity', date: '2026-09-01', reading: 14910, billAmount: 3090 },
-  { id: 'u4', utility: 'Electricity', date: '2026-10-01', reading: 15280, billAmount: 3290 },
-  { id: 'u5', utility: 'Electricity', date: '2026-11-01', reading: 15795, billAmount: 4680 },
-  { id: 'u6', utility: 'PNG Gas', date: '2026-10-01', reading: 312, billAmount: 980 },
-  { id: 'u7', utility: 'PNG Gas', date: '2026-11-01', reading: 334, billAmount: 1090 },
-];
+const EMPTY_READINGS: UtilitySeriesEntry[] = [];
 
 export const UtilityMetersModule: React.FC = () => {
   const { data: readings, setData, replace } = useModuleState<UtilitySeriesEntry[]>(
     'utility-meters',
-    SAMPLE_READINGS,
+    EMPTY_READINGS,
   );
   const [activeUtility, setActiveUtility] = useState<UtilityKind>('Electricity');
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
@@ -263,13 +255,7 @@ export const UtilityMetersModule: React.FC = () => {
       {series.length === 0 ? (
         <EmptyState
           title={`No ${activeUtility} readings yet`}
-          description="Enter at least two cumulative meter readings to chart usage and detect ≥25% spikes."
-          action={
-            <Button onClick={() => void replace(SAMPLE_READINGS)}>
-              <Sparkles className="h-4 w-4" />
-              Load Sample Readings
-            </Button>
-          }
+          description="Enter at least two cumulative meter readings above to chart usage and detect >=25% spikes."
         />
       ) : (
         <Card className="overflow-hidden">

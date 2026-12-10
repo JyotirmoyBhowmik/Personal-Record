@@ -23,7 +23,8 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
-  distDir: isVercel ? 'dist' : '.next',
+  serverExternalPackages: ['@electric-sql/pglite'],
+  distDir: isProd || isVercel ? 'dist' : '.next',
   allowedDevOrigins: [
     '**.run.app',
     '*.run.app',
@@ -42,7 +43,7 @@ const nextConfig: NextConfig = {
         source: '/(.*)',
         headers: [
           { key: 'X-Content-Type-Options', value: 'nosniff' },
-          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Referrer-Policy', value: 'same-origin' },
           { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
           {
             key: 'Permissions-Policy',

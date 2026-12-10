@@ -1,8 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { executeSql } from '../../../src/db/index';
 import { ensureDatabaseMigrated } from '../../../src/db/migrate';
-import { getNextClientIp } from '../../../src/lib/api-guard';
-import { verifyDatabaseSession, verifySameOriginRequest } from '../../../src/lib/auth-server';
+import { requireAuthenticatedApiPost } from '../../../src/lib/api-guard';
 import { parseAmfiNavText } from '../../../src/lib/engines/moneyCalculators';
 
 export const runtime = 'nodejs';
@@ -15,21 +14,8 @@ const AMFI_NAV_URL = 'https://www.amfiindia.com/spages/NAVAll.txt';
  * Falls back gracefully if AMFI is unreachable (never blocks manual NAV entry).
  */
 export async function POST(request: NextRequest) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      { ok: false, error: 'Cross-origin request blocked.' },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const ip = getNextClientIp(request);
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      { ok: false, error: 'Valid active session required.' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireAuthenticatedApiPost(request, 'portfolio-nav', 20);
+  if (!guard.ok) return guard.response;
 
   let schemeCodes: string[] = [];
   try {
@@ -49,7 +35,7 @@ export async function POST(request: NextRequest) {
     const timeout = setTimeout(() => controller.abort(), 9000);
     const res = await fetch(AMFI_NAV_URL, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'Personal-Record/1.0 (+https://personal.jyotirmoyb.com)' },
+      headers: { 'User-Agent': 'Personal-Record/1.0' },
     });
     clearTimeout(timeout);
 

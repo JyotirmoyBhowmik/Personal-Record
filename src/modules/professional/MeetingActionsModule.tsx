@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   CalendarClock,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   Copy,
@@ -10,12 +13,15 @@ import {
   History,
   ListChecks,
   Mail,
+  Pencil,
   Plus,
   ShieldCheck,
   Sparkles,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
+import { apiFetch } from '../../lib/csrf-client';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
   Badge,
@@ -34,7 +40,6 @@ import {
   evaluateActionDueState,
   extractMeetingStructure,
   redactMeetingNotesForAi,
-  SAMPLE_MEETING_NOTES,
   type ActionPriority,
   type ActionStatus,
   type MeetingActionRecordModel,
@@ -95,20 +100,27 @@ export function MeetingActionsModule() {
     importItems: importMeetings,
   } = useDbModuleCollection<MeetingRecordModel>({ moduleId: 'meeting-actions' });
 
+  const [showArchivedActions, setShowArchivedActions] = useState(false);
+  const [editingActionId, setEditingActionId] = useState<string | null>(null);
+  const [editActionTitle, setEditActionTitle] = useState('');
+
   const {
     items: actions,
     loaded: actionsLoaded,
     createItem: createAction,
     updateItem: updateAction,
+    archiveItem: archiveAction,
     deleteItem: deleteAction,
     importItems: importActions,
-  } = useDbModuleCollection<MeetingActionRecordModel>({
+    reload: reloadActions,
+  } = useDbModuleCollection<MeetingActionRecordModel & { archived?: boolean; archivedAt?: string | null }>({
     moduleId: 'meeting-action-items',
     apiSlug: 'meeting-action-items',
+    includeArchived: showArchivedActions,
   });
 
   const [tab, setTab] = useState<ActiveTab>('capture');
-  const [title, setTitle] = useState('Core WAN & Azure Hub-Spoke CAB Sync');
+  const [title, setTitle] = useState('');
   const [meetingDate, setMeetingDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [rawNotes, setRawNotes] = useState('');
   const [storeTranscript, setStoreTranscript] = useState(false);
@@ -138,16 +150,21 @@ export function MeetingActionsModule() {
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(null);
 
   const stats = useMemo(() => {
-    const open = actions.filter((a) => a.status !== 'done').length;
-    const overdue = actions.filter((a) => evaluateActionDueState(a.dueDate, a.status).state === 'overdue').length;
-    const blocked = actions.filter((a) => a.status === 'blocked').length;
-    const done = actions.filter((a) => a.status === 'done').length;
+    const active = actions.filter((a) => !a.archived && !a.archivedAt);
+    const open = active.filter((a) => a.status !== 'done').length;
+    const overdue = active.filter((a) => evaluateActionDueState(a.dueDate, a.status).state === 'overdue').length;
+    const blocked = active.filter((a) => a.status === 'blocked').length;
+    const done = active.filter((a) => a.status === 'done').length;
     return { totalMeetings: meetings.length, open, overdue, blocked, done };
   }, [meetings, actions]);
 
   const filteredActions = useMemo(() => {
     const q = ownerSearch.trim().toLowerCase();
     return actions
+      .filter((a) => {
+        const isArch = Boolean(a.archived || a.archivedAt);
+        return showArchivedActions ? isArch : !isArch;
+      })
       .filter((a) => (statusFilter === 'all' ? true : a.status === statusFilter))
       .filter((a) => (priorityFilter === 'all' ? true : a.priority === priorityFilter))
       .filter((a) =>
@@ -190,7 +207,7 @@ export function MeetingActionsModule() {
   function handleParseLocal(notesOverride?: string) {
     const src = typeof notesOverride === 'string' ? notesOverride : rawNotes;
     if (!src.trim()) {
-      setNotice({ tone: 'warn', text: 'Paste meeting notes or load the sample template first.' });
+      setNotice({ tone: 'warn', text: 'Paste meeting notes before parsing.' });
       return;
     }
     const extracted = extractMeetingStructure(src, { title, meetingDate });
@@ -204,12 +221,6 @@ export function MeetingActionsModule() {
       tone: 'ok',
       text: `Parsed locally: ${extracted.actions.length} action item(s), ${extracted.decisions.length} decision(s), and ${extracted.attendees.length} attendee(s).`,
     });
-  }
-
-  function handleLoadSample() {
-    setRawNotes(SAMPLE_MEETING_NOTES);
-    setTitle('Core WAN & Azure Hub-Spoke CAB Sync');
-    handleParseLocal(SAMPLE_MEETING_NOTES);
   }
 
   async function handleAiPolish() {
@@ -231,7 +242,7 @@ export function MeetingActionsModule() {
         setRedactionInfo('Redaction disabled by user for this AI request.');
       }
 
-      const res = await fetch('/api/ai', {
+      const res = await apiFetch('/api/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -339,7 +350,7 @@ export function MeetingActionsModule() {
     await createAction({
       meetingId: selectedMeeting?.id ?? null,
       title: quickTitle.trim(),
-      ownerName: quickOwner.trim() || 'Jyotirmoy',
+      ownerName: quickOwner.trim() || 'Unassigned',
       dueDate: quickDue || null,
       priority: quickPriority,
       status: 'open',
@@ -438,13 +449,6 @@ export function MeetingActionsModule() {
       onImportData={handleImportJson}
       getCsvRows={getCsvRows}
       onImportCsv={handleImportCsv}
-      actions={
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={handleLoadSample}>
-            Load CAB Sample
-          </Button>
-        </div>
-      }
     >
       <div className="space-y-4">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -567,7 +571,7 @@ export function MeetingActionsModule() {
                         {
                           id: `manual-${Date.now()}`,
                           title: '',
-                          ownerName: 'Jyotirmoy',
+                          ownerName: '',
                           dueDate: meetingDate,
                           priority: 'medium',
                           status: 'open',
@@ -581,7 +585,7 @@ export function MeetingActionsModule() {
 
                 {draftActions.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
-                    Click &quot;Parse Notes Locally&quot; or &quot;Load CAB Sample&quot; to extract owners, due dates, and priorities.
+                    Paste notes and click &quot;Parse Notes Locally&quot; or add a row above to extract owners, due dates, and priorities.
                   </p>
                 ) : (
                   <div className="space-y-2.5">
@@ -801,6 +805,18 @@ export function MeetingActionsModule() {
                 <option value="medium">Medium</option>
                 <option value="low">Low</option>
               </Select>
+              <Button
+                type="button"
+                size="sm"
+                variant={showArchivedActions ? 'default' : 'outline'}
+                onClick={() => {
+                  const next = !showArchivedActions;
+                  setShowArchivedActions(next);
+                  void reloadActions({ includeArchived: next });
+                }}
+              >
+                {showArchivedActions ? 'Viewing Archived' : 'Show Archived'}
+              </Button>
             </div>
 
             <Card className="divide-y divide-border">
@@ -808,11 +824,15 @@ export function MeetingActionsModule() {
                 <p className="p-4 text-sm text-muted-foreground">Loading action items...</p>
               ) : filteredActions.length === 0 ? (
                 <p className="p-6 text-center text-sm text-muted-foreground">
-                  No matching action items yet. Convert meeting notes or add one above.
+                  {actions.length === 0
+                    ? 'No data yet. Add an action item above or parse meeting notes to track follow-ups.'
+                    : 'No matching action items in this filter view.'}
                 </p>
               ) : (
                 filteredActions.map((act) => {
                   const dueEval = evaluateActionDueState(act.dueDate, act.status);
+                  const isEditing = editingActionId === act.id;
+                  const isArch = Boolean(act.archived || act.archivedAt);
                   return (
                     <div
                       key={act.id}
@@ -820,15 +840,25 @@ export function MeetingActionsModule() {
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`text-sm font-medium ${
-                              act.status === 'done' ? 'text-muted-foreground line-through' : 'text-foreground'
-                            }`}
-                          >
-                            {act.title}
-                          </span>
+                          {isEditing ? (
+                            <Input
+                              aria-label={`Edit action ${act.title}`}
+                              value={editActionTitle}
+                              onChange={(e) => setEditActionTitle(e.target.value)}
+                              className="h-8 text-xs w-64"
+                            />
+                          ) : (
+                            <span
+                              className={`text-sm font-medium ${
+                                act.status === 'done' ? 'text-muted-foreground line-through' : 'text-foreground'
+                              }`}
+                            >
+                              {act.title}
+                            </span>
+                          )}
                           <Badge tone={priorityTone(act.priority)}>{act.priority}</Badge>
                           <Badge tone={statusTone(act.status)}>{act.status.replace('_', ' ')}</Badge>
+                          {isArch && <Badge tone="neutral">Archived</Badge>}
                           {dueEval.state === 'overdue' && (
                             <Badge tone="danger">
                               <AlertTriangle className="mr-1 inline h-3 w-3" />
@@ -849,31 +879,81 @@ export function MeetingActionsModule() {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Select
-                          value={act.status}
-                          onChange={(e) => handleToggleActionStatus(act, e.target.value as ActionStatus)}
-                          className="h-8 w-32 text-xs"
-                        >
-                          <option value="open">Open</option>
-                          <option value="in_progress">In Progress</option>
-                          <option value="blocked">Blocked</option>
-                          <option value="done">Done</option>
-                        </Select>
-                        <Input
-                          type="date"
-                          value={act.dueDate ? act.dueDate.slice(0, 10) : ''}
-                          onChange={(e) => updateAction(act.id, { dueDate: e.target.value || null })}
-                          className="h-8 w-36 text-xs"
-                        />
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => deleteAction(act.id)}
-                          aria-label="Delete action item"
-                        >
-                          <Trash2 className="h-4 w-4 text-muted-foreground" />
-                        </Button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isEditing ? (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={async () => {
+                                if (!editActionTitle.trim()) return;
+                                await updateAction(act.id, { title: editActionTitle.trim() });
+                                setEditingActionId(null);
+                              }}
+                              aria-label={`Save action ${act.title}`}
+                            >
+                              <Check className="h-4 w-4 text-emerald-600" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setEditingActionId(null)}
+                              aria-label="Cancel action edit"
+                            >
+                              <X className="h-4 w-4 text-muted-foreground" />
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Select
+                              value={act.status}
+                              onChange={(e) => handleToggleActionStatus(act, e.target.value as ActionStatus)}
+                              className="h-8 w-32 text-xs"
+                            >
+                              <option value="open">Open</option>
+                              <option value="in_progress">In Progress</option>
+                              <option value="blocked">Blocked</option>
+                              <option value="done">Done</option>
+                            </Select>
+                            <Input
+                              type="date"
+                              value={act.dueDate ? act.dueDate.slice(0, 10) : ''}
+                              onChange={(e) => updateAction(act.id, { dueDate: e.target.value || null })}
+                              className="h-8 w-36 text-xs"
+                            />
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setEditingActionId(act.id);
+                                setEditActionTitle(act.title);
+                              }}
+                              aria-label={`Edit action ${act.title}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void archiveAction(act.id, !isArch)}
+                              aria-label={isArch ? `Restore action ${act.title}` : `Archive action ${act.title}`}
+                            >
+                              {isArch ? (
+                                <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
+                              ) : (
+                                <Archive className="h-3.5 w-3.5 text-muted-foreground" />
+                              )}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => deleteAction(act.id)}
+                              aria-label="Delete action item"
+                            >
+                              <Trash2 className="h-4 w-4 text-muted-foreground" />
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </div>
                   );

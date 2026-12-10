@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { checkRateLimit } from '../../../../api/_lib/security';
+import { isDatabaseUnavailableError } from '../../../../src/db/index';
 import {
   createOrUpsertModuleRecordServer,
   deleteModuleRecordServer,
@@ -17,10 +17,10 @@ import {
   UuidOrSlugIdSchema,
   VaultEncryptedRecordSchema,
 } from '../../../../src/db/validation';
-import { getNextClientIp } from '../../../../src/lib/api-guard';
+import { requireApiAccess } from '../../../../src/lib/api-guard';
 import {
-  verifyDatabaseSession,
-  verifySameOriginRequest,
+  isModuleSensitiveOnServer,
+  verifyAdminStepUp,
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
 
@@ -42,27 +42,19 @@ const RESERVED_FILTER_KEYS = new Set([
 ]);
 
 export async function GET(request: NextRequest, context: RouteContext) {
-  const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'module-read', 120, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      buildApiError('RATE_LIMITED', 'Rate limit exceeded. Please try again shortly.'),
-      {
-        status: 429,
-        headers: { 'Retry-After': String(rl.retryAfterSec), 'Cache-Control': 'no-store' },
-      },
-    );
-  }
-
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      buildApiError('UNAUTHORIZED', 'Valid active session required.'),
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
   const { module: moduleSlug, rest = [] } = await context.params;
+  const isExport = rest.length === 1 && rest[0] === 'export';
+
+  const guard = await requireApiAccess(request, {
+    level: isExport ? 3 : 1,
+    sensitiveSlug: moduleSlug,
+    requireCsrf: false,
+    routeKey: isExport ? 'module-export' : 'module-read',
+    maxPerMinute: isExport ? 30 : 120,
+  });
+  if (!guard.ok) return guard.response;
+
+  const { ip, session } = guard;
   const meta = resolveModuleTable(moduleSlug);
   if (!meta) {
     return NextResponse.json(
@@ -70,10 +62,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
       { status: 404, headers: { 'Cache-Control': 'no-store' } },
     );
   }
+  const isSensitive = await isModuleSensitiveOnServer(meta.slug);
 
   try {
-    // GET /api/<module>/export
-    if (rest.length === 1 && rest[0] === 'export') {
+    // GET /api/<module>/export (requires Level 3 + Level 2 if sensitive)
+    if (isExport) {
       const exported = await listModuleRecordsServer(moduleSlug, {
         page: 1,
         pageSize: 200,
@@ -81,9 +74,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
       });
       await writeDatabaseAuditLog({
         actor: session.role,
-        action: `${meta.slug}.export`,
+        action: isSensitive ? `level2.${meta.slug}.export` : `admin.${meta.slug}.export`,
         target: meta.tableName,
-        meta: { count: exported.items.length, sessionId: session.id },
+        meta: { count: exported.items.length, sessionId: session.sid },
         ip,
       });
       return NextResponse.json(
@@ -113,6 +106,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
           buildApiError('NOT_FOUND', 'Record not found.'),
           { status: 404, headers: { 'Cache-Control': 'no-store' } },
         );
+      }
+      if (isSensitive) {
+        await writeDatabaseAuditLog({
+          actor: 'user',
+          action: `level2.${meta.slug}.read`,
+          target: parsedId.data,
+          meta: { tableName: meta.tableName, sessionId: session.sid },
+          ip,
+        });
       }
       return NextResponse.json(
         { ok: true, data: record },
@@ -149,6 +151,16 @@ export async function GET(request: NextRequest, context: RouteContext) {
       filters: customFilters,
     });
 
+    if (isSensitive) {
+      await writeDatabaseAuditLog({
+        actor: 'user',
+        action: `level2.${meta.slug}.list`,
+        target: meta.tableName,
+        meta: { count: listResult.items.length, sessionId: session.sid },
+        ip,
+      });
+    }
+
     return NextResponse.json(
       {
         ok: true,
@@ -157,7 +169,13 @@ export async function GET(request: NextRequest, context: RouteContext) {
       },
       { headers: { 'Cache-Control': 'no-store' } },
     );
-  } catch {
+  } catch (err) {
+    if (isDatabaseUnavailableError(err)) {
+      return NextResponse.json(
+        buildApiError('DB_UNAVAILABLE', 'Database unavailable or DATABASE_URL missing.'),
+        { status: 503, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
     return NextResponse.json(
       buildApiError('INTERNAL_ERROR', 'Could not complete module query.'),
       { status: 500, headers: { 'Cache-Control': 'no-store' } },
@@ -166,34 +184,19 @@ export async function GET(request: NextRequest, context: RouteContext) {
 }
 
 export async function POST(request: NextRequest, context: RouteContext) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      buildApiError('FORBIDDEN_ORIGIN', 'Cross-origin mutation blocked.'),
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'module-write', 80, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      buildApiError('RATE_LIMITED', 'Rate limit exceeded. Please try again shortly.'),
-      {
-        status: 429,
-        headers: { 'Retry-After': String(rl.retryAfterSec), 'Cache-Control': 'no-store' },
-      },
-    );
-  }
-
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      buildApiError('UNAUTHORIZED', 'Valid active session required.'),
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
   const { module: moduleSlug, rest = [] } = await context.params;
+  const isImport = rest.length === 1 && rest[0] === 'import';
+
+  const guard = await requireApiAccess(request, {
+    level: isImport ? 3 : 1,
+    sensitiveSlug: moduleSlug,
+    requireCsrf: true,
+    routeKey: isImport ? 'module-import' : 'module-write',
+    maxPerMinute: isImport ? 20 : 80,
+  });
+  if (!guard.ok) return guard.response;
+
+  const { ip, session } = guard;
   const meta = resolveModuleTable(moduleSlug);
   if (!meta) {
     return NextResponse.json(
@@ -201,6 +204,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       { status: 404, headers: { 'Cache-Control': 'no-store' } },
     );
   }
+  const isSensitive = await isModuleSensitiveOnServer(meta.slug);
 
   let body: unknown;
   try {
@@ -213,8 +217,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 
   try {
-    // POST /api/<module>/import (preview or commit bulk import, never overwrites silently)
-    if (rest.length === 1 && rest[0] === 'import') {
+    // POST /api/<module>/import (Level 3 preview + Step-Up commit)
+    if (isImport) {
       const parsedImport = BulkImportPayloadSchema.safeParse(body);
       if (!parsedImport.success) {
         return NextResponse.json(
@@ -231,6 +235,32 @@ export async function POST(request: NextRequest, context: RouteContext) {
       }
 
       const { mode, strategy, records } = parsedImport.data;
+      if (mode === 'commit') {
+        const rawStepUp =
+          body && typeof body === 'object' && 'stepUpPassword' in body
+            ? String((body as { stepUpPassword?: unknown }).stepUpPassword ?? '')
+            : '';
+        const stepUp = await verifyAdminStepUp({
+          sessionId: session.sid,
+          password: rawStepUp,
+          rawIp: ip,
+          userAgent: request.headers.get('user-agent'),
+          action: `${meta.slug}.import_commit`,
+          target: meta.tableName,
+        });
+        if (!stepUp.ok) {
+          return NextResponse.json(
+            {
+              error: stepUp.error || 'Step-up re-authentication required for import restore.',
+              code: stepUp.code || 'STEP_UP_REQUIRED',
+              requiresStepUp: true,
+              isLocked: stepUp.isLocked,
+              attemptsLeft: stepUp.attemptsLeft,
+            },
+            { status: stepUp.status ?? 403, headers: { 'Cache-Control': 'no-store' } },
+          );
+        }
+      }
       const adds: Record<string, unknown>[] = [];
       const updates: Record<string, unknown>[] = [];
       const skips: Record<string, unknown>[] = [];
@@ -265,7 +295,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
             addedCount: adds.length,
             updatedCount: updates.length,
             skippedCount: skips.length,
-            sessionId: session.id,
+            sessionId: session.sid,
           },
           ip,
         });
@@ -327,9 +357,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const created = await createOrUpsertModuleRecordServer(moduleSlug, parsedMutation.data);
     await writeDatabaseAuditLog({
       actor: session.role,
-      action: `${meta.slug}.create`,
+      action: isSensitive ? `level2.${meta.slug}.create` : `${meta.slug}.create`,
       target: String(created.id),
-      meta: { tableName: meta.tableName, sessionId: session.id },
+      meta: { tableName: meta.tableName, sessionId: session.sid },
       ip,
     });
 
@@ -337,7 +367,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
       { ok: true, data: created },
       { status: 201, headers: { 'Cache-Control': 'no-store' } },
     );
-  } catch {
+  } catch (err) {
+    if (isDatabaseUnavailableError(err)) {
+      return NextResponse.json(
+        buildApiError('DB_UNAVAILABLE', 'Database unavailable or DATABASE_URL missing. Write refused.'),
+        { status: 503, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
     return NextResponse.json(
       buildApiError('INTERNAL_ERROR', 'Could not save module record.'),
       { status: 500, headers: { 'Cache-Control': 'no-store' } },
@@ -346,34 +382,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
 }
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      buildApiError('FORBIDDEN_ORIGIN', 'Cross-origin mutation blocked.'),
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'module-write', 80, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      buildApiError('RATE_LIMITED', 'Rate limit exceeded. Please try again shortly.'),
-      {
-        status: 429,
-        headers: { 'Retry-After': String(rl.retryAfterSec), 'Cache-Control': 'no-store' },
-      },
-    );
-  }
-
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      buildApiError('UNAUTHORIZED', 'Valid active session required.'),
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
   const { module: moduleSlug, rest = [] } = await context.params;
+  const guard = await requireApiAccess(request, {
+    level: 1,
+    sensitiveSlug: moduleSlug,
+    requireCsrf: true,
+    routeKey: 'module-write',
+    maxPerMinute: 80,
+  });
+  if (!guard.ok) return guard.response;
+
+  const { ip, session } = guard;
   const meta = resolveModuleTable(moduleSlug);
   if (!meta) {
     return NextResponse.json(
@@ -381,6 +400,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       { status: 404, headers: { 'Cache-Control': 'no-store' } },
     );
   }
+  const isSensitive = await isModuleSensitiveOnServer(meta.slug);
 
   const targetId = rest[0];
   const parsedId = UuidOrSlugIdSchema.safeParse(targetId);
@@ -420,12 +440,12 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 
     await writeDatabaseAuditLog({
       actor: session.role,
-      action: `${meta.slug}.update`,
+      action: isSensitive ? `level2.${meta.slug}.update` : `${meta.slug}.update`,
       target: String(updated.id),
       meta: {
         tableName: meta.tableName,
         fields: Object.keys(parsedPatch.data),
-        sessionId: session.id,
+        sessionId: session.sid,
       },
       ip,
     });
@@ -434,7 +454,13 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       { ok: true, data: updated },
       { headers: { 'Cache-Control': 'no-store' } },
     );
-  } catch {
+  } catch (err) {
+    if (isDatabaseUnavailableError(err)) {
+      return NextResponse.json(
+        buildApiError('DB_UNAVAILABLE', 'Database unavailable or DATABASE_URL missing. Update refused.'),
+        { status: 503, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
     return NextResponse.json(
       buildApiError('INTERNAL_ERROR', 'Could not update module record.'),
       { status: 500, headers: { 'Cache-Control': 'no-store' } },
@@ -447,34 +473,17 @@ export async function PUT(request: NextRequest, context: RouteContext) {
 }
 
 export async function DELETE(request: NextRequest, context: RouteContext) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      buildApiError('FORBIDDEN_ORIGIN', 'Cross-origin mutation blocked.'),
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'module-write', 80, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      buildApiError('RATE_LIMITED', 'Rate limit exceeded. Please try again shortly.'),
-      {
-        status: 429,
-        headers: { 'Retry-After': String(rl.retryAfterSec), 'Cache-Control': 'no-store' },
-      },
-    );
-  }
-
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      buildApiError('UNAUTHORIZED', 'Valid active session required.'),
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
   const { module: moduleSlug, rest = [] } = await context.params;
+  const guard = await requireApiAccess(request, {
+    level: 1,
+    sensitiveSlug: moduleSlug,
+    requireCsrf: true,
+    routeKey: 'module-write',
+    maxPerMinute: 80,
+  });
+  if (!guard.ok) return guard.response;
+
+  const { ip, session } = guard;
   const meta = resolveModuleTable(moduleSlug);
   if (!meta) {
     return NextResponse.json(
@@ -482,6 +491,7 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       { status: 404, headers: { 'Cache-Control': 'no-store' } },
     );
   }
+  const isSensitive = await isModuleSensitiveOnServer(meta.slug);
 
   const targetId = rest[0] || request.nextUrl.searchParams.get('id') || '';
   const parsedId = UuidOrSlugIdSchema.safeParse(targetId);
@@ -505,9 +515,9 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
 
     await writeDatabaseAuditLog({
       actor: session.role,
-      action: `${meta.slug}.delete`,
+      action: isSensitive ? `level2.${meta.slug}.delete` : `${meta.slug}.delete`,
       target: parsedId.data,
-      meta: { tableName: meta.tableName, hard, sessionId: session.id },
+      meta: { tableName: meta.tableName, hard, sessionId: session.sid },
       ip,
     });
 
@@ -515,7 +525,13 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       { ok: true, id: parsedId.data, hard },
       { headers: { 'Cache-Control': 'no-store' } },
     );
-  } catch {
+  } catch (err) {
+    if (isDatabaseUnavailableError(err)) {
+      return NextResponse.json(
+        buildApiError('DB_UNAVAILABLE', 'Database unavailable or DATABASE_URL missing. Delete refused.'),
+        { status: 503, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
     return NextResponse.json(
       buildApiError('INTERNAL_ERROR', 'Could not delete module record.'),
       { status: 500, headers: { 'Cache-Control': 'no-store' } },

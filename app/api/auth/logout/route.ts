@@ -1,10 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { getNextClientIp } from '../../../../src/lib/api-guard';
-import {
-  revokeDatabaseSession,
-  verifyRequestSession,
-  verifySameOriginRequest,
-} from '../../../../src/lib/auth-server';
+import { requireAuthenticatedApiPost } from '../../../../src/lib/api-guard';
+import { revokeDatabaseSession } from '../../../../src/lib/auth-server';
 import {
   buildClearSessionCookieHeader,
   isHttpsRequest,
@@ -14,17 +10,12 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: NextRequest) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      { error: 'Cross-origin request blocked.' },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
+  const guard = await requireAuthenticatedApiPost(request, 'auth-logout', 30);
+  if (!guard.ok) {
+    return guard.response;
   }
 
-  const session = await verifyRequestSession(request.headers);
-  if (session?.sid) {
-    await revokeDatabaseSession(session.sid, getNextClientIp(request));
-  }
+  await revokeDatabaseSession(guard.session.sid, guard.ip);
 
   const secure = isHttpsRequest(request.headers, request.url);
   const res = NextResponse.json(

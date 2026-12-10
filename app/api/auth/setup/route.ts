@@ -15,7 +15,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: NextRequest) {
-  if (!verifySameOriginRequest(request.headers)) {
+  if (!verifySameOriginRequest(request.headers, request.url)) {
     return NextResponse.json(
       { error: 'Cross-origin request blocked.' },
       { status: 403, headers: { 'Cache-Control': 'no-store' } },
@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { sid, maxAgeSeconds } = await createDatabaseSessionOnLogin({
+  const { sid, maxAgeSeconds, csrfToken } = await createDatabaseSessionOnLogin({
     role: 'admin',
     rawIp: ip,
     userAgent: request.headers.get('user-agent'),
@@ -80,7 +80,7 @@ export async function POST(request: NextRequest) {
   });
   const token = await signSessionToken('admin', { sid, maxAgeSeconds });
   const res = NextResponse.json(
-    { ok: true, role: 'admin', sessionId: sid },
+    { ok: true, role: 'admin', sessionId: sid, csrfToken },
     { status: 201, headers: { 'Cache-Control': 'no-store' } },
   );
   res.headers.set(

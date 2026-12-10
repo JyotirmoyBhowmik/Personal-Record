@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { apiFetch } from '../../lib/csrf-client';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
   Badge,
@@ -219,10 +220,9 @@ export const DrReadinessModule: React.FC = () => {
   const handleMintToken = async (svc: DrServiceRecord) => {
     setMintingId(svc.id);
     try {
-      const res = await fetch('/api/ingest-token', {
+      const res = await apiFetch('/api/ingest-token', {
         method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target: 'dr', recordId: svc.id }),
       });
       const data = (await res.json()) as {
@@ -249,10 +249,9 @@ export const DrReadinessModule: React.FC = () => {
   };
 
   const handleRevokeToken = async (svc: DrServiceRecord) => {
-    const res = await fetch('/api/ingest-token', {
+    const res = await apiFetch('/api/ingest-token', {
       method: 'DELETE',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target: 'dr', recordId: svc.id }),
     });
     if (res.ok) {
@@ -262,7 +261,7 @@ export const DrReadinessModule: React.FC = () => {
     }
   };
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://personal.jyotirmoyb.com';
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
 
   const csvRows = useMemo(
     () =>

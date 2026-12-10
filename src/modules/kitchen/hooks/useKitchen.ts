@@ -15,7 +15,6 @@ import {
   addKitchenCategory,
   addKitchenItemsToShopping,
   addMissingRecipeIngredientsToShopping,
-  addStarterPackItems,
   adjustKitchenQuantity,
   applyBulkRestockFromTrip,
   archiveKitchenItem,
@@ -32,7 +31,6 @@ import {
   restoreKitchenItem,
   restoreKitchenRecipe,
   restoreLpgEntry,
-  seedSampleKitchenRecipes,
   undoKitchenLog,
   updateKitchenItem,
   updateKitchenRecipe,
@@ -49,7 +47,9 @@ import type { RecipeCheckResult } from '../engine';
 
 export function useKitchen() {
   useEffect(() => {
-    void hydrateKitchenFromPostgres();
+    void hydrateKitchenFromPostgres().catch((err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to load Kitchen stock from database.');
+    });
   }, []);
 
   const items = useLiveQuery(() => db.kitchenItems.toArray(), [], []) ?? [];
@@ -173,18 +173,6 @@ export function useKitchen() {
     );
   }, []);
 
-  const handleAddStarterPack = useCallback(async (selectedNames?: string[]) => {
-    const res = await addStarterPackItems(selectedNames);
-    if (res.added === 0) {
-      toast.info('All selected starter items are already in your Kitchen.');
-    } else {
-      toast.success(
-        `Added ${res.added} starter ${res.added === 1 ? 'item' : 'items'}${res.skipped > 0 ? ` (${res.skipped} already present)` : ''}.`,
-      );
-    }
-    return res;
-  }, []);
-
   const handleApplyRestock = useCallback(
     async (tripId: string, selections: { itemId: string; quantity: number; price?: number }[]) => {
       const count = await applyBulkRestockFromTrip(tripId, selections);
@@ -240,12 +228,6 @@ export function useKitchen() {
     });
   }, []);
 
-  const handleSeedRecipes = useCallback(async () => {
-    const added = await seedSampleKitchenRecipes();
-    if (added > 0) toast.success(`Added ${added} sample Indian recipes.`);
-    else toast.info('Sample recipes are already added.');
-  }, []);
-
   const handleAddMissingRecipeItems = useCallback(async (check: RecipeCheckResult) => {
     const res = await addMissingRecipeIngredientsToShopping(check);
     if (res.added.length === 0 && res.skipped.length > 0) {
@@ -284,7 +266,6 @@ export function useKitchen() {
     handleArchiveItem,
     handleRestoreItem,
     handleAddToShopping,
-    handleAddStarterPack,
     handleApplyRestock,
     handleDismissRestock,
     handleCreateLpg,
@@ -292,7 +273,6 @@ export function useKitchen() {
     handleCreateRecipe,
     handleUpdateRecipe,
     handleArchiveRecipe,
-    handleSeedRecipes,
     handleAddMissingRecipeItems,
     handleAddCategory,
   };

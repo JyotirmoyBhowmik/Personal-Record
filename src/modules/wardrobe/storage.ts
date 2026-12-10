@@ -45,9 +45,10 @@ import {
 const CATEGORIES_KEY = 'wardrobeCategories';
 
 function newId(prefix: string): string {
-  return typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `${prefix}-${Date.now()}-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function normalizeTags(tags?: string[]): string[] {
@@ -178,8 +179,8 @@ export async function createWardrobeItem(
     updatedAt: now,
   };
 
+  await syncWardrobeItemToPostgres(item);
   await db.wardrobeItems.put(item);
-  void syncWardrobeItemToPostgres(item);
   await addWardrobeCategory(item.category);
   await trackWardrobeRecent(item.id, item.name, `${item.category} · ${item.colorName}`);
   return item;
@@ -228,8 +229,8 @@ export async function updateWardrobeItem(
   };
   delete (merged as unknown as Record<string, unknown>).removePhoto;
 
+  await syncWardrobeItemToPostgres(merged);
   await db.wardrobeItems.put(merged);
-  void syncWardrobeItemToPostgres(merged);
   if (patch.category) await addWardrobeCategory(patch.category);
   return merged;
 }
@@ -244,12 +245,12 @@ export async function restoreWardrobeItem(id: string): Promise<WardrobeItem> {
 
 export async function permanentlyDeleteWardrobeItem(id: string): Promise<void> {
   const existing = await db.wardrobeItems.get(id);
+  await deleteWardrobeItemFromPostgres(id);
   await db.transaction('rw', [db.wardrobeItems, db.wardrobePhotos, db.wardrobeWearLogs], async () => {
     if (existing?.photoId) await db.wardrobePhotos.delete(existing.photoId);
     await db.wardrobeItems.delete(id);
     await db.wardrobeWearLogs.where('itemId').equals(id).delete();
   });
-  void deleteWardrobeItemFromPostgres(id);
 }
 
 // ---------------------------------------------------------------------------
@@ -277,8 +278,8 @@ export async function bulkUpdateWardrobeStatus(
     };
   });
 
+  for (const row of nextRows) await syncWardrobeItemToPostgres(row);
   await db.wardrobeItems.bulkPut(nextRows);
-  for (const row of nextRows) void syncWardrobeItemToPostgres(row);
   return { updated: nextRows, previousStatuses };
 }
 
@@ -293,8 +294,8 @@ export async function restoreWardrobeStatuses(
     status: previousStatuses[item.id] ?? item.status,
     updatedAt: now,
   }));
+  for (const row of reverted) await syncWardrobeItemToPostgres(row);
   await db.wardrobeItems.bulkPut(reverted);
-  for (const row of reverted) void syncWardrobeItemToPostgres(row);
 }
 
 /**
@@ -367,12 +368,12 @@ export async function markItemWornToday(
     createdAt: now,
   };
 
+  await syncWardrobeItemToPostgres(updated);
+  await syncWearLogToPostgres(log);
   await db.transaction('rw', [db.wardrobeItems, db.wardrobeWearLogs], async () => {
     await db.wardrobeItems.put(updated);
     await db.wardrobeWearLogs.put(log);
   });
-  void syncWardrobeItemToPostgres(updated);
-  void syncWearLogToPostgres(log);
 
   await trackWardrobeRecent(updated.id, updated.name, `Worn ${updated.wearCount}×`);
   return { item: updated, log };
@@ -431,6 +432,9 @@ export async function markOutfitWornToday(
     });
   }
 
+  await syncOutfitToPostgres(updatedOutfit);
+  for (const it of updatedItems) await syncWardrobeItemToPostgres(it);
+  for (const wl of [log, ...itemLogs]) await syncWearLogToPostgres(wl);
   await db.transaction(
     'rw',
     [db.wardrobeOutfits, db.wardrobeItems, db.wardrobeWearLogs],
@@ -440,9 +444,6 @@ export async function markOutfitWornToday(
       await db.wardrobeWearLogs.bulkPut([log, ...itemLogs]);
     },
   );
-  void syncOutfitToPostgres(updatedOutfit);
-  for (const it of updatedItems) void syncWardrobeItemToPostgres(it);
-  for (const wl of [log, ...itemLogs]) void syncWearLogToPostgres(wl);
 
   await trackWardrobeRecent(updatedOutfit.id, updatedOutfit.name, `Outfit worn ${updatedOutfit.wearCount}×`);
   return { outfit: updatedOutfit, log, updatedItems };
@@ -455,48 +456,49 @@ export async function deleteWearLog(logId: string): Promise<void> {
   let syncedItem: WardrobeItem | undefined;
   let syncedOutfit: Outfit | undefined;
 
+  if (log.itemId) {
+    const item = await db.wardrobeItems.get(log.itemId);
+    if (item) {
+      const remaining = (await db.wardrobeWearLogs.where('itemId').equals(log.itemId).toArray()).filter((r) => r.id !== logId);
+      const latest = remaining
+        .map((r) => r.date)
+        .sort((a, b) => b.localeCompare(a))[0] ?? null;
+      syncedItem = {
+        ...item,
+        wearCount: Math.max(0, item.wearCount - 1),
+        lastWornAt: latest,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+  } else if (log.outfitId) {
+    const outfit = await db.wardrobeOutfits.get(log.outfitId);
+    if (outfit) {
+      const remaining = await db.wardrobeWearLogs
+        .where('outfitId')
+        .equals(log.outfitId)
+        .filter((r) => !r.itemId && r.id !== logId)
+        .toArray();
+      const latest = remaining
+        .map((r) => r.date)
+        .sort((a, b) => b.localeCompare(a))[0] ?? null;
+      syncedOutfit = {
+        ...outfit,
+        wearCount: Math.max(0, outfit.wearCount - 1),
+        lastWornAt: latest,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  await deleteWearLogFromPostgres(logId);
+  if (syncedItem) await syncWardrobeItemToPostgres(syncedItem);
+  if (syncedOutfit) await syncOutfitToPostgres(syncedOutfit);
+
   await db.transaction('rw', [db.wardrobeWearLogs, db.wardrobeItems, db.wardrobeOutfits], async () => {
     await db.wardrobeWearLogs.delete(logId);
-
-    if (log.itemId) {
-      const item = await db.wardrobeItems.get(log.itemId);
-      if (item) {
-        const remaining = await db.wardrobeWearLogs.where('itemId').equals(log.itemId).toArray();
-        const latest = remaining
-          .map((r) => r.date)
-          .sort((a, b) => b.localeCompare(a))[0] ?? null;
-        syncedItem = {
-          ...item,
-          wearCount: Math.max(0, item.wearCount - 1),
-          lastWornAt: latest,
-          updatedAt: new Date().toISOString(),
-        };
-        await db.wardrobeItems.put(syncedItem);
-      }
-    } else if (log.outfitId) {
-      const outfit = await db.wardrobeOutfits.get(log.outfitId);
-      if (outfit) {
-        const remaining = await db.wardrobeWearLogs
-          .where('outfitId')
-          .equals(log.outfitId)
-          .filter((r) => !r.itemId)
-          .toArray();
-        const latest = remaining
-          .map((r) => r.date)
-          .sort((a, b) => b.localeCompare(a))[0] ?? null;
-        syncedOutfit = {
-          ...outfit,
-          wearCount: Math.max(0, outfit.wearCount - 1),
-          lastWornAt: latest,
-          updatedAt: new Date().toISOString(),
-        };
-        await db.wardrobeOutfits.put(syncedOutfit);
-      }
-    }
+    if (syncedItem) await db.wardrobeItems.put(syncedItem);
+    if (syncedOutfit) await db.wardrobeOutfits.put(syncedOutfit);
   });
-  void deleteWearLogFromPostgres(logId);
-  if (syncedItem) void syncWardrobeItemToPostgres(syncedItem);
-  if (syncedOutfit) void syncOutfitToPostgres(syncedOutfit);
 }
 
 // ---------------------------------------------------------------------------
@@ -533,8 +535,8 @@ export async function createOutfit(
     updatedAt: now,
   };
 
+  await syncOutfitToPostgres(outfit);
   await db.wardrobeOutfits.put(outfit);
-  void syncOutfitToPostgres(outfit);
   await trackWardrobeRecent(outfit.id, outfit.name, `Outfit · ${outfit.items.length} pieces`);
   return outfit;
 }
@@ -570,8 +572,8 @@ export async function updateOutfit(
   };
   delete (merged as unknown as Record<string, unknown>).removePhoto;
 
+  await syncOutfitToPostgres(merged);
   await db.wardrobeOutfits.put(merged);
-  void syncOutfitToPostgres(merged);
   return merged;
 }
 
@@ -643,23 +645,25 @@ export async function createWardrobeWishlistItem(
     createdAt: now,
     updatedAt: now,
   };
+  await syncWardrobeWishlistToPostgres(wish);
   await db.wardrobeWishlist.put(wish);
-  void syncWardrobeWishlistToPostgres(wish);
   return wish;
 }
 
 export async function archiveWardrobeWishlistItem(id: string): Promise<void> {
-  const updatedAt = new Date().toISOString();
-  await db.wardrobeWishlist.update(id, { archived: true, updatedAt });
-  const updated = await db.wardrobeWishlist.get(id);
-  if (updated) void syncWardrobeWishlistToPostgres(updated);
+  const existing = await db.wardrobeWishlist.get(id);
+  if (!existing) return;
+  const updated: WardrobeWishlistItem = { ...existing, archived: true, updatedAt: new Date().toISOString() };
+  await syncWardrobeWishlistToPostgres(updated);
+  await db.wardrobeWishlist.put(updated);
 }
 
 export async function restoreWardrobeWishlistItem(id: string): Promise<void> {
-  const updatedAt = new Date().toISOString();
-  await db.wardrobeWishlist.update(id, { archived: false, updatedAt });
-  const updated = await db.wardrobeWishlist.get(id);
-  if (updated) void syncWardrobeWishlistToPostgres(updated);
+  const existing = await db.wardrobeWishlist.get(id);
+  if (!existing) return;
+  const updated: WardrobeWishlistItem = { ...existing, archived: false, updatedAt: new Date().toISOString() };
+  await syncWardrobeWishlistToPostgres(updated);
+  await db.wardrobeWishlist.put(updated);
 }
 
 export async function sendWardrobeWishToShopping(
@@ -684,12 +688,13 @@ export async function sendWardrobeWishToShopping(
   });
 
   const now = new Date().toISOString();
-  await db.wardrobeWishlist.update(wishId, {
+  const updated: WardrobeWishlistItem = {
+    ...wish,
     addedToShoppingAt: now,
     updatedAt: now,
-  });
-  const updated = await db.wardrobeWishlist.get(wishId);
-  if (updated) void syncWardrobeWishlistToPostgres(updated);
+  };
+  await syncWardrobeWishlistToPostgres(updated);
+  await db.wardrobeWishlist.put(updated);
 
   return res;
 }
@@ -769,6 +774,11 @@ export async function importWardrobeJson(rawJson: string): Promise<{
 }> {
   const parsed = parseWardrobeJsonBundle(rawJson);
 
+  for (const it of parsed.items) await syncWardrobeItemToPostgres(it);
+  for (const o of parsed.outfits) await syncOutfitToPostgres(o);
+  for (const wl of parsed.wearLogs) await syncWearLogToPostgres(wl);
+  for (const w of parsed.wishlist) await syncWardrobeWishlistToPostgres(w);
+
   await db.transaction(
     'rw',
     [db.wardrobeItems, db.wardrobeOutfits, db.wardrobeWearLogs, db.wardrobeWishlist],
@@ -779,11 +789,6 @@ export async function importWardrobeJson(rawJson: string): Promise<{
       if (parsed.wishlist.length) await db.wardrobeWishlist.bulkPut(parsed.wishlist);
     },
   );
-
-  for (const it of parsed.items) void syncWardrobeItemToPostgres(it);
-  for (const o of parsed.outfits) void syncOutfitToPostgres(o);
-  for (const wl of parsed.wearLogs) void syncWearLogToPostgres(wl);
-  for (const w of parsed.wishlist) void syncWardrobeWishlistToPostgres(w);
 
   if (parsed.categories?.length) {
     const existing = await getWardrobeCategories();
@@ -869,6 +874,11 @@ export async function importWardrobeZip(
     }
   }
 
+  for (const it of parsed.items) await syncWardrobeItemToPostgres(it);
+  for (const o of parsed.outfits) await syncOutfitToPostgres(o);
+  for (const wl of parsed.wearLogs) await syncWearLogToPostgres(wl);
+  for (const w of parsed.wishlist) await syncWardrobeWishlistToPostgres(w);
+
   await db.transaction(
     'rw',
     [
@@ -886,11 +896,6 @@ export async function importWardrobeZip(
       if (photosToStore.length) await db.wardrobePhotos.bulkPut(photosToStore);
     },
   );
-
-  for (const it of parsed.items) void syncWardrobeItemToPostgres(it);
-  for (const o of parsed.outfits) void syncOutfitToPostgres(o);
-  for (const wl of parsed.wearLogs) void syncWearLogToPostgres(wl);
-  for (const w of parsed.wishlist) void syncWardrobeWishlistToPostgres(w);
 
   if (parsed.categories?.length) {
     const existing = await getWardrobeCategories();
@@ -1097,8 +1102,8 @@ export async function importWardrobeCsv(rawCsv: string): Promise<{ items: number
   }
 
   if (imported.length > 0) {
+    for (const item of imported) await syncWardrobeItemToPostgres(item);
     await db.wardrobeItems.bulkPut(imported);
-    for (const item of imported) void syncWardrobeItemToPostgres(item);
   }
 
   return { items: imported.length };

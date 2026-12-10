@@ -1,4 +1,5 @@
 import { db, getSetting, setSetting } from '../lib/db';
+import { apiFetch } from '../lib/csrf-client';
 
 export type AuditCategory =
   | 'auth'
@@ -22,10 +23,12 @@ const AUDIT_LOG_KEY = 'admin:auditLogEntries';
 const MAX_AUDIT_ENTRIES = 250;
 
 function makeAuditId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `aud_${crypto.randomUUID()}`;
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
+    return `aud_${globalThis.crypto.randomUUID()}`;
   }
-  return `aud_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  return `aud_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 export async function listAuditEvents(limit = 100): Promise<AuditLogEntry[]> {
@@ -67,11 +70,10 @@ export async function recordAuditEvent(input: {
 
   // Best-effort sync to server Postgres audit log if running in browser
   if (typeof window !== 'undefined' && typeof fetch === 'function') {
-    void fetch('/api/records', {
+    void apiFetch('/api/records', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Requested-With': 'fetch',
       },
       body: JSON.stringify({
         op: 'audit',

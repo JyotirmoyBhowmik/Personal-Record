@@ -39,9 +39,10 @@ const CATEGORIES_KEY = 'shoppingCategories';
 const AISLE_ORDER_KEY = 'shoppingAisleOrder';
 
 function newId(prefix: string): string {
-  return typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `${prefix}-${Date.now()}-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function normalizeTags(tags?: string[]): string[] {
@@ -77,8 +78,8 @@ export async function ensureQuickList(): Promise<ShoppingList> {
         isQuickList: true,
         updatedAt: new Date().toISOString(),
       };
+      await syncShoppingListToPostgres(restored);
       await db.shoppingLists.put(restored);
-      void syncShoppingListToPostgres(restored);
       return restored;
     }
     return existing;
@@ -98,8 +99,8 @@ export async function ensureQuickList(): Promise<ShoppingList> {
     createdAt: now,
     updatedAt: now,
   };
+  await syncShoppingListToPostgres(quick);
   await db.shoppingLists.put(quick);
-  void syncShoppingListToPostgres(quick);
   return quick;
 }
 
@@ -158,8 +159,8 @@ export async function createShoppingList(draft: ShoppingListDraft): Promise<Shop
     createdAt: now,
     updatedAt: now,
   };
+  await syncShoppingListToPostgres(list);
   await db.shoppingLists.put(list);
-  void syncShoppingListToPostgres(list);
   await trackShoppingRecent(list.id, list.name, list.store || 'Shopping list');
   return list;
 }
@@ -183,8 +184,8 @@ export async function updateShoppingList(
     updatedAt: new Date().toISOString(),
   };
 
+  await syncShoppingListToPostgres(merged);
   await db.shoppingLists.put(merged);
-  void syncShoppingListToPostgres(merged);
   return merged;
 }
 
@@ -300,8 +301,8 @@ export async function createShoppingItem(draft: ShoppingItemDraft): Promise<Shop
     updatedAt: now,
   };
 
+  await syncShoppingItemToPostgres(item);
   await db.shoppingItems.put(item);
-  void syncShoppingItemToPostgres(item);
   await addShoppingCategory(item.category);
   await db.shoppingLists.update(item.listId, { updatedAt: now });
   await trackShoppingRecent(item.id, item.name, `${item.quantity} ${item.unit} · ${item.category}`);
@@ -355,8 +356,8 @@ export async function updateShoppingItem(
     });
   }
 
+  await syncShoppingItemToPostgres(merged);
   await db.shoppingItems.put(merged);
-  void syncShoppingItemToPostgres(merged);
   if (patch.category) await addShoppingCategory(patch.category);
   await db.shoppingLists.update(merged.listId, { updatedAt: now });
   return merged;
@@ -371,8 +372,8 @@ export async function restoreShoppingItem(id: string): Promise<ShoppingItem> {
 }
 
 export async function permanentlyDeleteShoppingItem(id: string): Promise<void> {
+  await deleteShoppingItemFromPostgres(id);
   await db.shoppingItems.delete(id);
-  void deleteShoppingItemFromPostgres(id);
 }
 
 export async function bulkCheckAllItems(listId: string, checked: boolean): Promise<number> {
@@ -390,8 +391,8 @@ export async function bulkCheckAllItems(listId: string, checked: boolean): Promi
     boughtAt: checked ? now : null,
     updatedAt: now,
   }));
+  for (const row of updated) await syncShoppingItemToPostgres(row);
   await db.shoppingItems.bulkPut(updated);
-  for (const row of updated) void syncShoppingItemToPostgres(row);
   return items.length;
 }
 
@@ -405,8 +406,8 @@ export async function bulkArchiveCheckedItems(listId: string): Promise<ShoppingI
   if (!checkedItems.length) return [];
 
   const updated = checkedItems.map((i) => ({ ...i, archived: true, updatedAt: now }));
+  for (const row of updated) await syncShoppingItemToPostgres(row);
   await db.shoppingItems.bulkPut(updated);
-  for (const row of updated) void syncShoppingItemToPostgres(row);
   return checkedItems;
 }
 
@@ -414,8 +415,8 @@ export async function bulkRestoreItems(itemIds: string[]): Promise<void> {
   const now = new Date().toISOString();
   const rows = (await db.shoppingItems.bulkGet(itemIds)).filter((x): x is ShoppingItem => Boolean(x));
   const restored = rows.map((i) => ({ ...i, archived: false, updatedAt: now }));
+  for (const row of restored) await syncShoppingItemToPostgres(row);
   await db.shoppingItems.bulkPut(restored);
-  for (const row of restored) void syncShoppingItemToPostgres(row);
 }
 
 export async function moveItemsToList(itemIds: string[], targetListId: string): Promise<number> {
@@ -423,8 +424,8 @@ export async function moveItemsToList(itemIds: string[], targetListId: string): 
   const rows = (await db.shoppingItems.bulkGet(itemIds)).filter((x): x is ShoppingItem => Boolean(x));
   if (!rows.length) return 0;
   const moved = rows.map((i) => ({ ...i, listId: targetListId, updatedAt: now }));
+  for (const row of moved) await syncShoppingItemToPostgres(row);
   await db.shoppingItems.bulkPut(moved);
-  for (const row of moved) void syncShoppingItemToPostgres(row);
   await db.shoppingLists.update(targetListId, { updatedAt: now });
   return rows.length;
 }
@@ -494,6 +495,11 @@ export async function completeShoppingList(
     updatedAt: now,
   };
 
+  await syncShoppingListToPostgres(finalList);
+  for (const row of finalItems) await syncShoppingItemToPostgres(row);
+  for (const cat of nextCatalogue) await syncCatalogueItemToPostgres(cat);
+  await syncShoppingTripToPostgres(trip);
+
   await db.transaction(
     'rw',
     [db.shoppingLists, db.shoppingItems, db.shoppingCatalogue, db.shoppingTrips],
@@ -505,11 +511,6 @@ export async function completeShoppingList(
     },
   );
 
-  void syncShoppingListToPostgres(finalList);
-  for (const row of finalItems) void syncShoppingItemToPostgres(row);
-  for (const cat of nextCatalogue) void syncCatalogueItemToPostgres(cat);
-  void syncShoppingTripToPostgres(trip);
-
   await trackShoppingRecent(trip.id, `Completed: ${list.name}`, `₹${Math.round(trip.actualTotal).toLocaleString('en-IN')}`);
 
   return { trip, updatedCatalogueCount: boughtItems.length };
@@ -520,8 +521,8 @@ export async function completeShoppingList(
 // ---------------------------------------------------------------------------
 
 export async function deleteCatalogueEntry(id: string): Promise<void> {
+  await deleteCatalogueItemFromPostgres(id);
   await db.shoppingCatalogue.delete(id);
-  void deleteCatalogueItemFromPostgres(id);
 }
 
 // ---------------------------------------------------------------------------
@@ -550,8 +551,8 @@ export async function createWishlistItem(draft: WishlistItemDraft): Promise<Wish
     createdAt: now,
     updatedAt: now,
   };
+  await syncWishlistItemToPostgres(item);
   await db.shoppingWishlist.put(item);
-  void syncWishlistItemToPostgres(item);
   await trackShoppingRecent(item.id, item.name, 'Shopping Wishlist');
   return item;
 }
@@ -582,8 +583,8 @@ export async function updateWishlistItem(
     archived: patch.archived ?? existing.archived,
     updatedAt: now,
   };
+  await syncWishlistItemToPostgres(merged);
   await db.shoppingWishlist.put(merged);
-  void syncWishlistItemToPostgres(merged);
   return merged;
 }
 
@@ -656,6 +657,13 @@ export async function importShoppingJson(rawJson: string): Promise<{
 }> {
   const parsed = parseShoppingJsonImport(rawJson);
 
+  await ensureQuickList();
+  for (const list of parsed.lists) await syncShoppingListToPostgres(list);
+  for (const item of parsed.items) await syncShoppingItemToPostgres(item);
+  for (const cat of parsed.catalogue) await syncCatalogueItemToPostgres(cat);
+  for (const trip of parsed.trips) await syncShoppingTripToPostgres(trip);
+  for (const wish of parsed.wishlist) await syncWishlistItemToPostgres(wish);
+
   await db.transaction(
     'rw',
     [db.shoppingLists, db.shoppingItems, db.shoppingCatalogue, db.shoppingTrips, db.shoppingWishlist],
@@ -675,13 +683,6 @@ export async function importShoppingJson(rawJson: string): Promise<{
   if (parsed.aisleOrder?.length) {
     await saveAisleOrder(parsed.aisleOrder);
   }
-
-  await ensureQuickList();
-  for (const list of parsed.lists) void syncShoppingListToPostgres(list);
-  for (const item of parsed.items) void syncShoppingItemToPostgres(item);
-  for (const cat of parsed.catalogue) void syncCatalogueItemToPostgres(cat);
-  for (const trip of parsed.trips) void syncShoppingTripToPostgres(trip);
-  for (const wish of parsed.wishlist) void syncWishlistItemToPostgres(wish);
 
   return {
     lists: parsed.lists.length,

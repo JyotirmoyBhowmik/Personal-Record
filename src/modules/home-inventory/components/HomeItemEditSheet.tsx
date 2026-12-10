@@ -326,7 +326,7 @@ export const HomeItemEditSheet: React.FC<HomeItemEditSheetProps> = ({
     setPortMap((prev) => [
       ...prev,
       {
-        id: `pm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `pm-${crypto.randomUUID()}`,
         port,
         targetItemId: peer?.id,
         targetLabel: label,

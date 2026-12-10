@@ -5,7 +5,7 @@ import {
   verifySessionToken,
   type SessionPayload,
 } from './auth-token';
-import { resolveLegacyRedirect } from '../core/redirects';
+import { resolveLegacyRedirect, resolvePostAuthRedirect } from '../core/redirects';
 
 export interface GateEnvCheckResult {
   ok: boolean;
@@ -69,11 +69,32 @@ export function isValidDatabaseUrl(raw: string | undefined, isVercel: boolean): 
 }
 
 /**
+ * Reads gate environment variables via explicit `process.env.<NAME>` property accesses so
+ * Next.js Turbopack/Webpack static env replacement and Node.js runtime both resolve them.
+ */
+export function getRuntimeGateEnv(): Record<string, string | undefined> {
+  return {
+    NODE_ENV: process.env.NODE_ENV,
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    LOCAL_DEV_NO_GATE: process.env.LOCAL_DEV_NO_GATE,
+    SESSION_SECRET: process.env.SESSION_SECRET,
+    SESSION_VERSION: process.env.SESSION_VERSION,
+    SITE_PASSWORD_HASH: process.env.SITE_PASSWORD_HASH,
+    ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH,
+    CONFIG_ENCRYPTION_KEY: process.env.CONFIG_ENCRYPTION_KEY,
+    DATABASE_URL: process.env.DATABASE_URL,
+    POSTGRES_URL: process.env.POSTGRES_URL,
+    CRON_SECRET: process.env.CRON_SECRET,
+  };
+}
+
+/**
  * Only `NODE_ENV === 'development'` with explicit `LOCAL_DEV_NO_GATE=1` may relax the gate,
  * and that flag is unconditionally ignored whenever `VERCEL` or `VERCEL_ENV` is set.
  */
 export function isLocalDevNoGateAllowed(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = getRuntimeGateEnv(),
 ): boolean {
   if (env.VERCEL || env.VERCEL_ENV) {
     return false;
@@ -88,7 +109,7 @@ export function isLocalDevNoGateAllowed(
  * Never logs or returns secret values — only variable names.
  */
 export function checkGateEnvironmentConfig(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = getRuntimeGateEnv(),
 ): GateEnvCheckResult {
   if (isLocalDevNoGateAllowed(env)) {
     return { ok: true, missingOrMalformed: [] };
@@ -208,6 +229,8 @@ export interface LockScreenRenderOptions {
   isSubnetLocked?: boolean;
   errorCode?: string | null;
   attemptsLeft?: number | null;
+  sitePasswordHint?: string | null;
+  siteName?: string | null;
 }
 
 /**
@@ -218,6 +241,8 @@ export interface LockScreenRenderOptions {
 export function renderStandaloneLockHtml(options: LockScreenRenderOptions = {}): string {
   const nextPath = sanitizeRedirectPath(options.nextPath || '/');
   const scope = options.scope === 'admin' ? 'admin' : 'site';
+  const siteName =
+    options.siteName?.trim() || process.env.SITE_NAME?.trim() || 'Personal Hub';
   const isLocked = Boolean(options.isSubnetLocked || options.errorCode === 'locked');
   const isInvalid = options.errorCode === 'invalid';
   const attemptsLeft =
@@ -236,7 +261,7 @@ export function renderStandaloneLockHtml(options: LockScreenRenderOptions = {}):
   const subtitle =
     scope === 'admin'
       ? 'Enter your administrator password to elevate this session for 15 minutes.'
-      : 'Enter your master password to unlock personal.jyotirmoyb.com.';
+      : `Enter your master password to unlock ${escapeAttr(siteName)}.`;
 
   let alertHtml = '';
   if (isLocked) {
@@ -261,7 +286,7 @@ export function renderStandaloneLockHtml(options: LockScreenRenderOptions = {}):
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="robots" content="noindex,nofollow" />
-  <title>${scope === 'admin' ? 'Admin Verification' : 'Unlock'} — personal.jyotirmoyb.com</title>
+  <title>${scope === 'admin' ? 'Admin Verification' : 'Unlock'} — ${escapeAttr(siteName)}</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -411,10 +436,19 @@ export function renderStandaloneLockHtml(options: LockScreenRenderOptions = {}):
 <body>
   <main class="lock-card">
     <div class="lock-header">
-      <div class="lock-icon" aria-hidden="true">JB</div>
+      <div class="lock-icon" aria-hidden="true">${escapeAttr(
+        siteName
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((w) => w[0])
+          .join('')
+          .slice(0, 2)
+          .toUpperCase() || 'PH',
+      )}</div>
       <div>
         <h1>${heading}</h1>
-        <div class="domain-tag">personal.jyotirmoyb.com</div>
+        <div class="domain-tag">${escapeAttr(siteName)}</div>
       </div>
     </div>
     <p class="subtitle">${subtitle}</p>
@@ -442,6 +476,11 @@ export function renderStandaloneLockHtml(options: LockScreenRenderOptions = {}):
         ${scope === 'admin' ? 'Verify Admin Session' : 'Unlock Workspace'}
       </button>
     </form>
+    ${
+      !isLocked && scope === 'site' && options.sitePasswordHint?.trim()
+        ? `<div class="footer-note" style="color:#94a3b8;margin-top:12px;">Password hint: ${escapeAttr(options.sitePasswordHint.trim())}</div>`
+        : ''
+    }
     <div class="footer-note">Protected by zero-trust session gate &amp; /24 · /64 subnet lockout</div>
   </main>
   <script>
@@ -467,6 +506,7 @@ export interface GateDecisionDependencies {
   isSessionActiveInDb?: (sessionId: string) => Promise<boolean>;
   isIpBlockedInDb?: (clientIp: string) => Promise<boolean>;
   isPublicBookingEnabledInDb?: () => Promise<boolean>;
+  getSitePasswordHint?: () => Promise<string>;
   getClientIp?: (headers: Headers) => string;
   logger?: { error: (...args: unknown[]) => void };
 }
@@ -514,7 +554,7 @@ export async function evaluateGateDecision(
   },
   deps: GateDecisionDependencies = {},
 ): Promise<GateDecisionAction> {
-  const env = deps.env ?? process.env;
+  const env = deps.env ?? getRuntimeGateEnv();
   const log = deps.logger ?? console;
   const pathname = request.pathname || '/';
   const search = request.search || '';
@@ -639,25 +679,13 @@ export async function evaluateGateDecision(
         }
       }
 
-      // Separate ADMIN_PASSWORD_HASH enforcement for /admin/* and /api/admin/*
-      const isAdminRoute =
-        pathname === '/admin' ||
-        pathname.startsWith('/admin/') ||
-        pathname.startsWith('/api/admin/');
-      if (isAdminRoute && validActiveSession.role !== 'admin') {
-        if (pathname.startsWith('/api/')) {
-          return {
-            action: 'forbidden_403',
-            status: 403,
-            isApi: true,
-            error: 'Admin privileges required.',
-          };
-        }
-        const safeNext = sanitizeRedirectPath(`${pathname}${search}`);
+      // Redirect authenticated /settings*, /admin/email-alerts, /admin/audit-log to canonical /admin/* paths
+      const postAuthRedirect = resolvePostAuthRedirect(pathname, search);
+      if (postAuthRedirect) {
         return {
           action: 'redirect_lock',
           status: 307,
-          location: `/lock?scope=admin&next=${encodeURIComponent(safeNext)}`,
+          location: postAuthRedirect,
         };
       }
 
@@ -676,6 +704,10 @@ export async function evaluateGateDecision(
       const errorCode = isBlocked ? 'locked' : params.get('error');
       const rawAttempts = params.get('attempts');
       const attemptsLeft = rawAttempts !== null && rawAttempts !== '' ? Number(rawAttempts) : null;
+      const sitePasswordHint =
+        !isBlocked && scope === 'site' && deps.getSitePasswordHint
+          ? await deps.getSitePasswordHint().catch(() => '')
+          : '';
 
       return {
         action: 'render_lock',
@@ -686,6 +718,7 @@ export async function evaluateGateDecision(
           isSubnetLocked: isBlocked,
           errorCode,
           attemptsLeft,
+          sitePasswordHint,
         }),
       };
     }

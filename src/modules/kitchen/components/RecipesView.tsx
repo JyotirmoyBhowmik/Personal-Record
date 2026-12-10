@@ -7,7 +7,6 @@ import {
   Edit3,
   Plus,
   ShoppingCart,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -28,7 +27,6 @@ interface RecipesViewProps {
   onCreateRecipe: (draft: KitchenRecipeDraft) => Promise<unknown>;
   onUpdateRecipe: (id: string, draft: KitchenRecipeDraft) => Promise<unknown>;
   onArchiveRecipe: (id: string, name: string) => Promise<void>;
-  onSeedSamples: () => Promise<void>;
   onAddMissingToShopping: (check: RecipeCheckResult) => Promise<void>;
 }
 
@@ -44,7 +42,6 @@ export const RecipesView: React.FC<RecipesViewProps> = ({
   onCreateRecipe,
   onUpdateRecipe,
   onArchiveRecipe,
-  onSeedSamples,
   onAddMissingToShopping,
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
@@ -139,10 +136,6 @@ export const RecipesView: React.FC<RecipesViewProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void onSeedSamples()}>
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            Load Sample Recipes
-          </Button>
           <Button size="sm" onClick={openCreate}>
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             Add Recipe
@@ -297,11 +290,8 @@ export const RecipesView: React.FC<RecipesViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button size="sm" onClick={() => void onSeedSamples()}>
-              Load Sample Recipes
-            </Button>
-            <Button variant="outline" size="sm" onClick={openCreate}>
-              Add Custom Recipe
+            <Button size="sm" onClick={openCreate}>
+              Add Recipe
             </Button>
           </div>
         </Card>

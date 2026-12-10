@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Download, Plus, Sparkles } from 'lucide-react';
+import { Download, Plus } from 'lucide-react';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import { Button, SegmentedTabs } from '../../components/ui/primitives';
 import { useKitchen } from './hooks/useKitchen';
@@ -12,7 +12,6 @@ import { InsightsView } from './components/InsightsView';
 import { QuickAddKitchenSheet } from './components/QuickAddKitchenSheet';
 import { ItemEditSheet } from './components/ItemEditSheet';
 import { RestockFromShoppingModal } from './components/RestockFromShoppingModal';
-import { StarterPackModal } from './components/StarterPackModal';
 import { ImportExportModal } from './components/ImportExportModal';
 import type { PendingRestockTrip } from './storage';
 import type { KitchenItem, KitchenStatus } from './types';
@@ -29,7 +28,6 @@ export const KitchenModule: React.FC = () => {
   const [tab, setTab] = useState<KitchenTab>('needed');
   const [neededFilter, setNeededFilter] = useState<KitchenStatus | 'all'>('all');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
-  const [starterPackOpen, setStarterPackOpen] = useState(false);
   const [importExportOpen, setImportExportOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<KitchenItem | null>(null);
   const [restockTrip, setRestockTrip] = useState<PendingRestockTrip | null>(null);
@@ -70,13 +68,9 @@ export const KitchenModule: React.FC = () => {
       moduleId="kitchen"
       actions={
         <>
-          <Button variant="outline" size="sm" onClick={() => setStarterPackOpen(true)}>
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Starter Pack</span>
-          </Button>
           <Button variant="outline" size="sm" onClick={() => setImportExportOpen(true)}>
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Export / Import</span>
+            <span>Export / Import</span>
           </Button>
           <Button size="sm" onClick={() => setQuickAddOpen(true)}>
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -136,7 +130,6 @@ export const KitchenModule: React.FC = () => {
             onUsedUp={(item, reason) => void kitchen.handleUsedUp(item, reason)}
             onEdit={(item) => setEditingItem(item)}
             onOpenQuickAdd={() => setQuickAddOpen(true)}
-            onOpenStarterPack={() => setStarterPackOpen(true)}
             onOpenRestock={(trip) => setRestockTrip(trip)}
             onDismissRestock={(tripId) => void kitchen.handleDismissRestock(tripId)}
             onOpenLpgTab={() => setTab('expiry')}
@@ -154,7 +147,6 @@ export const KitchenModule: React.FC = () => {
             onEdit={(item) => setEditingItem(item)}
             onRestore={(item) => void kitchen.handleRestoreItem(item)}
             onOpenQuickAdd={() => setQuickAddOpen(true)}
-            onOpenStarterPack={() => setStarterPackOpen(true)}
           />
         )}
 
@@ -178,7 +170,6 @@ export const KitchenModule: React.FC = () => {
             onCreateRecipe={kitchen.handleCreateRecipe}
             onUpdateRecipe={kitchen.handleUpdateRecipe}
             onArchiveRecipe={kitchen.handleArchiveRecipe}
-            onSeedSamples={kitchen.handleSeedRecipes}
             onAddMissingToShopping={kitchen.handleAddMissingRecipeItems}
           />
         )}
@@ -211,13 +202,6 @@ export const KitchenModule: React.FC = () => {
         tripData={restockTrip}
         onClose={() => setRestockTrip(null)}
         onConfirm={kitchen.handleApplyRestock}
-      />
-
-      <StarterPackModal
-        open={starterPackOpen}
-        existingItems={kitchen.activeItems}
-        onClose={() => setStarterPackOpen(false)}
-        onAddSelected={kitchen.handleAddStarterPack}
       />
 
       <ImportExportModal

@@ -12,8 +12,27 @@ import { deriveClientSubnet, normalizeInetIp } from './ip-subnet';
 import { executeSql, getNeonDatabaseUrl } from '../db/index';
 import { ensureDatabaseMigrated } from '../db/migrate';
 import { isLocalDevNoGateAllowed } from './gate-decision';
+import {
+  isSensitiveModuleSlug,
+  type ModuleOverrideEntry,
+} from './sensitive-modules';
 
 export { deriveClientSubnet, normalizeInetIp };
+
+export const SENSITIVE_UNLOCK_TTL_MS = 5 * 60 * 1000; // 5 minutes idle
+export const SENSITIVE_UNLOCK_SETTING_KEY = 'security.sensitive_unlock_hash';
+export const SITE_PASSWORD_HINT_SETTING_KEY = 'security.site_password_hint';
+
+export function generateCsrfToken(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+export function timingSafeEqualStrings(a: string, b: string): boolean {
+  const hmacKey = crypto.randomBytes(32);
+  const macA = crypto.createHmac('sha256', hmacKey).update(a, 'utf8').digest();
+  const macB = crypto.createHmac('sha256', hmacKey).update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(macA, macB);
+}
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
@@ -40,21 +59,32 @@ const globalForAuth = globalThis as typeof globalThis & {
   __PR_PREVIEW_SESSION_ID__?: string | null;
 };
 
-/**
- * Hashes a plaintext password using salted scrypt.
- * Format: `scrypt$N$r$p$<saltBase64>$<derivedKeyBase64>`
- */
-export async function hashPassword(password: string): Promise<string> {
-  if (typeof password !== 'string' || password.length < 8 || password.length > 256) {
-    throw new Error('Password must be between 8 and 256 characters.');
+async function hashSecretWithScrypt(secret: string, minLength: number, label: string): Promise<string> {
+  if (typeof secret !== 'string' || secret.length < minLength || secret.length > 256) {
+    throw new Error(`${label} must be between ${minLength} and 256 characters.`);
   }
   const salt = crypto.randomBytes(16);
-  const derived = await scryptDerive(password, salt, SCRYPT_KEYLEN, {
+  const derived = await scryptDerive(secret, salt, SCRYPT_KEYLEN, {
     N: SCRYPT_N,
     r: SCRYPT_R,
     p: SCRYPT_P,
   });
   return `${HASH_PREFIX}$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString('base64')}$${derived.toString('base64')}`;
+}
+
+/**
+ * Hashes a plaintext password using salted scrypt.
+ * Format: `scrypt$N$r$p$<saltBase64>$<derivedKeyBase64>`
+ */
+export async function hashPassword(password: string): Promise<string> {
+  return hashSecretWithScrypt(password, 8, 'Password');
+}
+
+/**
+ * Hashes a Level 2 sensitive module unlock code (4 to 256 characters) using salted scrypt.
+ */
+export async function hashUnlockCode(code: string): Promise<string> {
+  return hashSecretWithScrypt(code, 4, 'Unlock code');
 }
 
 /**
@@ -413,19 +443,43 @@ export async function recordDatabaseLoginFailure(
  * Registers a successful login via Postgres `register_login_success(p_ip)`,
  * creates a new row in `sessions`, and logs to `auth_attempts` + `audit_log`.
  */
+export async function authenticateSitePasswordOnly(
+  password: string,
+): Promise<{ ok: true; role: SessionRole } | { ok: false }> {
+  if (typeof password !== 'string' || !password) return { ok: false };
+  const envSite =
+    process.env.SITE_PASSWORD_HASH?.trim() || process.env.SITE_PASSWORD?.trim() || '';
+  const envAdmin =
+    process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim() || '';
+  if (envSite) {
+    return (await verifyEnvCredential(password, envSite)) ? { ok: true, role: 'user' } : { ok: false };
+  }
+  if (envAdmin) {
+    return { ok: false };
+  }
+  const claimed = await getClaimedBootstrapHash();
+  if (claimed && (await verifyPassword(password, claimed))) {
+    return { ok: true, role: 'admin' };
+  }
+  return { ok: false };
+}
+
 export async function createDatabaseSessionOnLogin(params: {
   role: SessionRole;
   rawIp: string;
   userAgent?: string | null;
   maxAgeSeconds?: number;
   scope?: string;
-}): Promise<{ sid: string; maxAgeSeconds: number }> {
+}): Promise<{ sid: string; maxAgeSeconds: number; csrfToken: string }> {
   await ensureDatabaseMigrated();
   const ip = normalizeInetIp(params.rawIp);
   const cfg = await getSecurityGateConfig();
   const maxAge =
     params.maxAgeSeconds ?? getConfiguredSessionMaxAgeSeconds(cfg.sessionLifetimeHours);
   const expiresAt = new Date(Date.now() + maxAge * 1000).toISOString();
+  const csrfToken = generateCsrfToken();
+  const elevatedUntilMs = params.role === 'admin' ? Date.now() + ADMIN_ELEVATION_TTL_MS : null;
+  const elevatedUntilIso = elevatedUntilMs ? new Date(elevatedUntilMs).toISOString() : null;
 
   await executeSql('select register_login_success($1::inet)', [ip]);
   await executeSql(
@@ -441,20 +495,19 @@ export async function createDatabaseSessionOnLogin(params: {
   );
 
   const sessionRes = await executeSql<{ id: string }>(
-    `insert into sessions (is_admin, ip, user_agent, expires_at)
-     values ($1, $2::inet, $3, $4::timestamptz)
+    `insert into sessions (is_admin, csrf_token, sensitive_unlocked_until, admin_elevated_until, ip, user_agent, expires_at)
+     values ($1, $2, null, $3::timestamptz, $4::inet, $5, $6::timestamptz)
      returning id`,
-    [params.role === 'admin', ip, params.userAgent ?? null, expiresAt],
+    [params.role === 'admin', csrfToken, elevatedUntilIso, ip, params.userAgent ?? null, expiresAt],
   );
   const sid = sessionRes.rows[0]?.id ?? crypto.randomUUID();
 
-  if (params.role === 'admin') {
-    const elevatedUntil = Date.now() + ADMIN_ELEVATION_TTL_MS;
+  if (elevatedUntilMs !== null) {
     await executeSql(
       `insert into app_settings (key, value, is_secret, updated_by, updated_at)
        values ($1, $2, false, 'admin', now())
        on conflict (key) do update set value = excluded.value, updated_at = now()`,
-      [`security.admin_elevation.${sid}`, String(elevatedUntil)],
+      [`security.admin_elevation.${sid}`, String(elevatedUntilMs)],
     );
   }
 
@@ -462,11 +515,11 @@ export async function createDatabaseSessionOnLogin(params: {
     actor: params.role,
     action: 'auth.login_success',
     target: sid,
-    meta: { role: params.role, lifetimeHours: Math.round(maxAge / 3600) },
+    meta: { role: params.role, level: params.role === 'admin' ? 3 : 1, lifetimeHours: Math.round(maxAge / 3600) },
     ip,
   });
 
-  return { sid, maxAgeSeconds: maxAge };
+  return { sid, maxAgeSeconds: maxAge, csrfToken };
 }
 
 export const ADMIN_ELEVATION_TTL_MS = 15 * 60 * 1000; // 15 minutes of activity
@@ -481,7 +534,8 @@ export async function verifyAdminPasswordCredential(password: string): Promise<b
   const envSite =
     process.env.SITE_PASSWORD_HASH?.trim() || process.env.SITE_PASSWORD?.trim() || '';
   if (envSite) {
-    return verifyEnvCredential(password, envSite);
+    // Fail closed: never allow site password to masquerade as admin credential when SITE_PASSWORD_HASH is set.
+    return false;
   }
   const claimed = await getClaimedBootstrapHash();
   if (claimed) {
@@ -501,6 +555,7 @@ export interface AdminElevationStatus {
 /**
  * Checks whether a session currently holds an active 15-minute admin elevation.
  * Slides the 15-minute window forward on activity when `touchActivity` is true.
+ * Never grants elevation from `sessions.is_admin` without an active expiry window.
  */
 export async function verifyAdminElevation(
   sessionId: string,
@@ -513,8 +568,12 @@ export async function verifyAdminElevation(
     process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim(),
   );
 
-  const sessionRes = await executeSql<{ id: string; is_admin: boolean }>(
-    `select id, is_admin
+  const sessionRes = await executeSql<{
+    id: string;
+    is_admin: boolean;
+    admin_elevated_until: string | null;
+  }>(
+    `select id, is_admin, admin_elevated_until
      from sessions
      where id = $1::uuid
        and revoked_at is null
@@ -538,12 +597,23 @@ export async function verifyAdminElevation(
     'select value from app_settings where key = $1 limit 1',
     [settingKey],
   );
-  const rawExpiry = elevRes.rows[0]?.value ? Number(elevRes.rows[0].value) : null;
+  const appSettingExpiry = elevRes.rows[0]?.value ? Number(elevRes.rows[0].value) : null;
+  const columnExpiry = sessionRow.admin_elevated_until
+    ? Date.parse(sessionRow.admin_elevated_until)
+    : null;
+  const rawExpiry =
+    appSettingExpiry !== null && Number.isFinite(appSettingExpiry)
+      ? appSettingExpiry
+      : columnExpiry !== null && Number.isFinite(columnExpiry)
+        ? columnExpiry
+        : null;
 
   if (rawExpiry !== null && Number.isFinite(rawExpiry)) {
     if (now > rawExpiry) {
-      // Elevation expired after 15 minutes of inactivity
-      await executeSql('update sessions set is_admin = false where id = $1::uuid', [sessionId]);
+      await executeSql(
+        'update sessions set is_admin = false, admin_elevated_until = null where id = $1::uuid',
+        [sessionId],
+      );
       await executeSql('delete from app_settings where key = $1', [settingKey]);
       return {
         elevated: false,
@@ -562,9 +632,10 @@ export async function verifyAdminElevation(
          on conflict (key) do update set value = excluded.value, updated_at = now()`,
         [settingKey, String(nextExpiry)],
       );
-      if (!sessionRow.is_admin) {
-        await executeSql('update sessions set is_admin = true where id = $1::uuid', [sessionId]);
-      }
+      await executeSql(
+        'update sessions set is_admin = true, admin_elevated_until = $2::timestamptz where id = $1::uuid',
+        [sessionId, new Date(nextExpiry).toISOString()],
+      );
     }
 
     return {
@@ -576,49 +647,11 @@ export async function verifyAdminElevation(
     };
   }
 
-  // If ADMIN_PASSWORD_HASH is explicitly configured, require explicit elevation row
-  if (adminPasswordConfigured) {
-    if (sessionRow.is_admin) {
-      const nextExpiry = now + ADMIN_ELEVATION_TTL_MS;
-      await executeSql(
-        `insert into app_settings (key, value, is_secret, updated_by, updated_at)
-         values ($1, $2, false, 'admin', now())
-         on conflict (key) do update set value = excluded.value, updated_at = now()`,
-        [settingKey, String(nextExpiry)],
-      );
-      return {
-        elevated: true,
-        expired: false,
-        expiresAt: new Date(nextExpiry).toISOString(),
-        remainingSeconds: Math.round(ADMIN_ELEVATION_TTL_MS / 1000),
-        adminPasswordConfigured,
-      };
-    }
-    return {
-      elevated: false,
-      expired: false,
-      expiresAt: null,
-      remainingSeconds: 0,
-      adminPasswordConfigured,
-    };
-  }
-
-  // Preview / single-password mode: initialize 15-minute window if session is admin
-  if (sessionRow.is_admin) {
-    const nextExpiry = now + ADMIN_ELEVATION_TTL_MS;
+  if (sessionRow.is_admin || sessionRow.admin_elevated_until) {
     await executeSql(
-      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
-       values ($1, $2, false, 'admin', now())
-       on conflict (key) do update set value = excluded.value, updated_at = now()`,
-      [settingKey, String(nextExpiry)],
+      'update sessions set is_admin = false, admin_elevated_until = null where id = $1::uuid',
+      [sessionId],
     );
-    return {
-      elevated: true,
-      expired: false,
-      expiresAt: new Date(nextExpiry).toISOString(),
-      remainingSeconds: Math.round(ADMIN_ELEVATION_TTL_MS / 1000),
-      adminPasswordConfigured,
-    };
   }
 
   return {
@@ -663,6 +696,13 @@ export async function elevateSessionToAdmin(params: {
   const valid = await verifyAdminPasswordCredential(params.password);
   if (!valid) {
     const failure = await recordDatabaseLoginFailure(ip, params.userAgent ?? null, 'admin');
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'auth.admin_elevate_failed',
+      target: params.sessionId,
+      meta: { isLocked: failure.isLocked, attemptsLeft: failure.attemptsLeft },
+      ip,
+    });
     return {
       ok: false,
       isLocked: failure.isLocked,
@@ -689,7 +729,10 @@ export async function elevateSessionToAdmin(params: {
      )`,
     [ip, params.userAgent ?? null],
   );
-  await executeSql('update sessions set is_admin = true where id = $1::uuid', [params.sessionId]);
+  await executeSql(
+    'update sessions set is_admin = true, admin_elevated_until = $2::timestamptz where id = $1::uuid',
+    [params.sessionId, new Date(elevatedUntil).toISOString()],
+  );
   await executeSql(
     `insert into app_settings (key, value, is_secret, updated_by, updated_at)
      values ($1, $2, false, 'admin', now())
@@ -717,7 +760,10 @@ export async function revokeAdminElevation(
   rawIp?: string | null,
 ): Promise<void> {
   await ensureDatabaseMigrated();
-  await executeSql('update sessions set is_admin = false where id = $1::uuid', [sessionId]);
+  await executeSql(
+    'update sessions set is_admin = false, admin_elevated_until = null where id = $1::uuid',
+    [sessionId],
+  );
   await executeSql('delete from app_settings where key = $1', [
     `security.admin_elevation.${sessionId}`,
   ]);
@@ -727,6 +773,503 @@ export async function revokeAdminElevation(
     target: sessionId,
     ip: rawIp ? normalizeInetIp(rawIp) : null,
   });
+}
+
+/**
+ * Step-up re-authentication for destructive/security/export admin operations.
+ * Even inside an active 15-minute elevation window, re-verifies ADMIN_PASSWORD_HASH.
+ * Wrong step-up attempts count toward the same subnet lockout.
+ */
+export async function verifyAdminStepUp(params: {
+  sessionId: string;
+  password: string;
+  rawIp: string;
+  userAgent?: string | null;
+  action: string;
+  target?: string | null;
+}): Promise<{
+  ok: boolean;
+  status?: 403 | 423;
+  code?: string;
+  isLocked?: boolean;
+  attemptsLeft?: number;
+  error?: string;
+}> {
+  await ensureDatabaseMigrated();
+  const ip = normalizeInetIp(params.rawIp);
+
+  const elevation = await verifyAdminElevation(params.sessionId, { touchActivity: true });
+  if (!elevation.elevated) {
+    return {
+      ok: false,
+      status: 403,
+      code: elevation.expired ? 'ADMIN_ELEVATION_EXPIRED' : 'ADMIN_ELEVATION_REQUIRED',
+      error: elevation.expired
+        ? 'Admin elevation expired after 15 minutes of inactivity.'
+        : 'Admin elevation required.',
+    };
+  }
+
+  if (await isDatabaseIpBlocked(ip)) {
+    return {
+      ok: false,
+      status: 423,
+      code: 'SUBNET_LOCKED',
+      isLocked: true,
+      attemptsLeft: 0,
+      error: 'This network subnet is temporarily locked due to repeated failed attempts.',
+    };
+  }
+
+  if (typeof params.password !== 'string' || !params.password) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'STEP_UP_REQUIRED',
+      error: 'Step-up re-authentication required: enter your admin password.',
+    };
+  }
+
+  const valid = await verifyAdminPasswordCredential(params.password);
+  if (!valid) {
+    const failure = await recordDatabaseLoginFailure(ip, params.userAgent ?? null, 'step-up');
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'admin.step_up_failed',
+      target: params.target ?? params.action,
+      meta: { action: params.action, isLocked: failure.isLocked, attemptsLeft: failure.attemptsLeft },
+      ip,
+    });
+    return {
+      ok: false,
+      status: failure.isLocked ? 423 : 403,
+      code: failure.isLocked ? 'SUBNET_LOCKED' : 'STEP_UP_INVALID',
+      isLocked: failure.isLocked,
+      attemptsLeft: failure.attemptsLeft,
+      error: failure.isLocked
+        ? 'Too many failed admin password attempts. Subnet is now locked.'
+        : 'Step-up re-authentication failed: incorrect admin password.',
+    };
+  }
+
+  await executeSql('select register_login_success($1::inet)', [ip]);
+  await executeSql(
+    `insert into auth_attempts (ip, subnet, success, scope, user_agent)
+     values (
+       $1::inet,
+       network(set_masklen($1::inet, case when family($1::inet) = 4 then 24 else 64 end)),
+       true,
+       'step-up',
+       $2
+     )`,
+    [ip, params.userAgent ?? null],
+  );
+  await writeDatabaseAuditLog({
+    actor: 'admin',
+    action: 'admin.step_up_verified',
+    target: params.target ?? params.action,
+    meta: { action: params.action },
+    ip,
+  });
+
+  return { ok: true };
+}
+
+export interface Level2UnlockStatus {
+  unlocked: boolean;
+  expired: boolean;
+  configured: boolean;
+  expiresAt: string | null;
+  remainingSeconds: number;
+}
+
+async function getSensitiveUnlockHash(): Promise<string | null> {
+  await ensureDatabaseMigrated();
+  const res = await executeSql<{ value: string | null }>(
+    'select value from app_settings where key = $1 limit 1',
+    [SENSITIVE_UNLOCK_SETTING_KEY],
+  );
+  const val = res.rows[0]?.value?.trim();
+  return val || null;
+}
+
+export async function isSensitiveUnlockCodeConfigured(): Promise<boolean> {
+  const stored = await getSensitiveUnlockHash();
+  return Boolean(stored);
+}
+
+/**
+ * Sets or replaces the Level 2 sensitive-module unlock code (scrypt hash stored in Postgres).
+ * Must be called only after Level 3 + step-up authentication.
+ */
+export async function setSensitiveUnlockCode(params: {
+  newCode: string;
+  ip?: string | null;
+  sessionId?: string | null;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  await ensureDatabaseMigrated();
+  const code = typeof params.newCode === 'string' ? params.newCode : '';
+  if (code.length < 4 || code.length > 256) {
+    return { ok: false, error: 'Sensitive unlock code must be between 4 and 256 characters.' };
+  }
+
+  const sameAsSite = (await authenticateSitePasswordOnly(code)).ok;
+  if (sameAsSite) {
+    return {
+      ok: false,
+      error: 'Sensitive unlock code must be separate from your Level 1 site password.',
+    };
+  }
+  const sameAsAdmin = await verifyAdminPasswordCredential(code);
+  if (sameAsAdmin) {
+    return {
+      ok: false,
+      error: 'Sensitive unlock code must be separate from your Level 3 admin password.',
+    };
+  }
+
+  const hash = await hashUnlockCode(code);
+  await executeSql(
+    `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+     values ($1, $2, true, 'admin', now())
+     on conflict (key) do update set value = excluded.value, is_secret = true, updated_at = now()`,
+    [SENSITIVE_UNLOCK_SETTING_KEY, hash],
+  );
+
+  // Force all existing sessions to re-verify using the new Level 2 unlock code
+  await executeSql('update sessions set sensitive_unlocked_until = null');
+  await executeSql(`delete from app_settings where key like 'security.level2_unlock.%'`);
+
+  await writeDatabaseAuditLog({
+    actor: 'admin',
+    action: 'level2.unlock_code_updated',
+    target: 'sensitive_unlock_code',
+    meta: { sessionId: params.sessionId ?? null },
+    ip: params.ip ? normalizeInetIp(params.ip) : null,
+  });
+
+  return { ok: true };
+}
+
+/**
+ * Verifies the Level 2 sensitive-module unlock code against the DB hash
+ * and unlocks sensitive modules for 5 minutes of inactivity.
+ */
+export async function verifyAndUnlockSensitiveModules(params: {
+  sessionId: string;
+  code: string;
+  rawIp: string;
+  userAgent?: string | null;
+  nowMs?: number;
+}): Promise<{
+  ok: boolean;
+  status?: number;
+  code?: string;
+  expiresAt?: string;
+  remainingSeconds?: number;
+  retryAfterSeconds?: number;
+  error?: string;
+}> {
+  await ensureDatabaseMigrated();
+  const ip = normalizeInetIp(params.rawIp);
+  const now = params.nowMs ?? Date.now();
+
+  const storedHash = await getSensitiveUnlockHash();
+  if (!storedHash) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'SENSITIVE_CODE_UNCONFIGURED',
+      error: 'Sensitive module unlock code is not set. Configure it in Admin -> Security.',
+    };
+  }
+
+  const throttleKey = `security.level2_throttle.${params.sessionId}`;
+  const throttleRes = await executeSql<{ value: string | null }>(
+    'select value from app_settings where key = $1 limit 1',
+    [throttleKey],
+  );
+  let throttle: { count: number; blockedUntil: number } = { count: 0, blockedUntil: 0 };
+  if (throttleRes.rows[0]?.value) {
+    try {
+      const parsed = JSON.parse(throttleRes.rows[0].value) as { count?: number; blockedUntil?: number };
+      throttle = {
+        count: Number(parsed.count ?? 0),
+        blockedUntil: Number(parsed.blockedUntil ?? 0),
+      };
+    } catch {
+      throttle = { count: 0, blockedUntil: 0 };
+    }
+  }
+
+  if (throttle.blockedUntil > now) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((throttle.blockedUntil - now) / 1000));
+    return {
+      ok: false,
+      status: 429,
+      code: 'LEVEL2_RATE_LIMITED',
+      retryAfterSeconds,
+      error: `Too many incorrect unlock codes. Try again in ${retryAfterSeconds}s.`,
+    };
+  }
+
+  const valid = await verifyPassword(params.code, storedHash);
+  if (!valid) {
+    const nextCount = throttle.count + 1;
+    const blockedUntil = nextCount >= 5 ? now + 120_000 : 0;
+    await executeSql(
+      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+       values ($1, $2, false, 'security', now())
+       on conflict (key) do update set value = excluded.value, updated_at = now()`,
+      [throttleKey, JSON.stringify({ count: nextCount, blockedUntil })],
+    );
+    await executeSql(
+      `insert into auth_attempts (ip, subnet, success, scope, user_agent)
+       values (
+         $1::inet,
+         network(set_masklen($1::inet, case when family($1::inet) = 4 then 24 else 64 end)),
+         false,
+         'sensitive',
+         $2
+       )`,
+      [ip, params.userAgent ?? null],
+    );
+    await writeDatabaseAuditLog({
+      actor: 'user',
+      action: 'level2.unlock_failed',
+      target: 'sensitive-modules',
+      meta: { sessionId: params.sessionId, attempts: nextCount },
+      ip,
+    });
+    return {
+      ok: false,
+      status: blockedUntil > 0 ? 429 : 401,
+      code: blockedUntil > 0 ? 'LEVEL2_RATE_LIMITED' : 'SENSITIVE_CODE_INVALID',
+      retryAfterSeconds: blockedUntil > 0 ? 120 : undefined,
+      error:
+        blockedUntil > 0
+          ? 'Too many incorrect unlock codes. Locked for 2 minutes.'
+          : 'Incorrect sensitive module unlock code.',
+    };
+  }
+
+  await executeSql('delete from app_settings where key = $1', [throttleKey]);
+  const unlockedUntil = now + SENSITIVE_UNLOCK_TTL_MS;
+  await executeSql(
+    'update sessions set sensitive_unlocked_until = $2::timestamptz where id = $1::uuid',
+    [params.sessionId, new Date(unlockedUntil).toISOString()],
+  );
+  await executeSql(
+    `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+     values ($1, $2, false, 'security', now())
+     on conflict (key) do update set value = excluded.value, updated_at = now()`,
+    [`security.level2_unlock.${params.sessionId}`, String(unlockedUntil)],
+  );
+  await executeSql(
+    `insert into auth_attempts (ip, subnet, success, scope, user_agent)
+     values (
+       $1::inet,
+       network(set_masklen($1::inet, case when family($1::inet) = 4 then 24 else 64 end)),
+       true,
+       'sensitive',
+       $2
+     )`,
+    [ip, params.userAgent ?? null],
+  );
+  await writeDatabaseAuditLog({
+    actor: 'user',
+    action: 'level2.unlocked',
+    target: 'sensitive-modules',
+    meta: { sessionId: params.sessionId, ttlMinutes: 5 },
+    ip,
+  });
+
+  return {
+    ok: true,
+    expiresAt: new Date(unlockedUntil).toISOString(),
+    remainingSeconds: Math.round(SENSITIVE_UNLOCK_TTL_MS / 1000),
+  };
+}
+
+/**
+ * Checks whether Level 2 sensitive modules are unlocked for the session (5-minute idle timeout).
+ * Slides the 5-minute window forward on activity when `touchActivity` is true.
+ */
+export async function verifyLevel2Access(
+  sessionId: string,
+  options?: { nowMs?: number; touchActivity?: boolean },
+): Promise<Level2UnlockStatus> {
+  await ensureDatabaseMigrated();
+  const now = options?.nowMs ?? Date.now();
+  const touchActivity = options?.touchActivity ?? true;
+  const configured = await isSensitiveUnlockCodeConfigured();
+
+  const sessionRes = await executeSql<{
+    id: string;
+    sensitive_unlocked_until: string | null;
+  }>(
+    `select id, sensitive_unlocked_until
+     from sessions
+     where id = $1::uuid
+       and revoked_at is null
+       and expires_at > now()
+     limit 1`,
+    [sessionId],
+  );
+  const sessionRow = sessionRes.rows[0];
+  if (!sessionRow || !configured) {
+    return {
+      unlocked: false,
+      expired: false,
+      configured,
+      expiresAt: null,
+      remainingSeconds: 0,
+    };
+  }
+
+  const settingKey = `security.level2_unlock.${sessionId}`;
+  const res = await executeSql<{ value: string | null }>(
+    'select value from app_settings where key = $1 limit 1',
+    [settingKey],
+  );
+  const appExpiry = res.rows[0]?.value ? Number(res.rows[0].value) : null;
+  const colExpiry = sessionRow.sensitive_unlocked_until
+    ? Date.parse(sessionRow.sensitive_unlocked_until)
+    : null;
+  const rawExpiry =
+    appExpiry !== null && Number.isFinite(appExpiry)
+      ? appExpiry
+      : colExpiry !== null && Number.isFinite(colExpiry)
+        ? colExpiry
+        : null;
+
+  if (rawExpiry === null || !Number.isFinite(rawExpiry)) {
+    return {
+      unlocked: false,
+      expired: false,
+      configured,
+      expiresAt: null,
+      remainingSeconds: 0,
+    };
+  }
+
+  if (now > rawExpiry) {
+    await executeSql('update sessions set sensitive_unlocked_until = null where id = $1::uuid', [
+      sessionId,
+    ]);
+    await executeSql('delete from app_settings where key = $1', [settingKey]);
+    await writeDatabaseAuditLog({
+      actor: 'system',
+      action: 'level2.idle_expired',
+      target: sessionId,
+    });
+    return {
+      unlocked: false,
+      expired: true,
+      configured,
+      expiresAt: null,
+      remainingSeconds: 0,
+    };
+  }
+
+  const nextExpiry = touchActivity ? now + SENSITIVE_UNLOCK_TTL_MS : rawExpiry;
+  if (touchActivity) {
+    await executeSql(
+      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+       values ($1, $2, false, 'security', now())
+       on conflict (key) do update set value = excluded.value, updated_at = now()`,
+      [settingKey, String(nextExpiry)],
+    );
+    await executeSql(
+      'update sessions set sensitive_unlocked_until = $2::timestamptz where id = $1::uuid',
+      [sessionId, new Date(nextExpiry).toISOString()],
+    );
+  }
+
+  return {
+    unlocked: true,
+    expired: false,
+    configured,
+    expiresAt: new Date(nextExpiry).toISOString(),
+    remainingSeconds: Math.max(0, Math.round((nextExpiry - now) / 1000)),
+  };
+}
+
+export async function lockSensitiveModules(
+  sessionId: string,
+  rawIp?: string | null,
+): Promise<void> {
+  await ensureDatabaseMigrated();
+  await executeSql('update sessions set sensitive_unlocked_until = null where id = $1::uuid', [
+    sessionId,
+  ]);
+  await executeSql('delete from app_settings where key = $1', [
+    `security.level2_unlock.${sessionId}`,
+  ]);
+  await writeDatabaseAuditLog({
+    actor: 'user',
+    action: 'level2.locked',
+    target: sessionId,
+    ip: rawIp ? normalizeInetIp(rawIp) : null,
+  });
+}
+
+export async function getSitePasswordHint(): Promise<string> {
+  await ensureDatabaseMigrated();
+  const res = await executeSql<{ value: string | null }>(
+    'select value from app_settings where key = $1 limit 1',
+    [SITE_PASSWORD_HINT_SETTING_KEY],
+  );
+  return res.rows[0]?.value?.trim() || '';
+}
+
+export async function setSitePasswordHint(params: {
+  hint: string;
+  ip?: string | null;
+}): Promise<{ ok: true; hint: string } | { ok: false; error: string }> {
+  await ensureDatabaseMigrated();
+  const cleanHint = typeof params.hint === 'string' ? params.hint.trim() : '';
+  if (cleanHint.length > 160) {
+    return { ok: false, error: 'Password hint must be at most 160 characters.' };
+  }
+  if (cleanHint && (await authenticateSitePasswordOnly(cleanHint)).ok) {
+    return { ok: false, error: 'Site password hint cannot be identical to the site password.' };
+  }
+  await executeSql(
+    `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+     values ($1, $2, false, 'admin', now())
+     on conflict (key) do update set value = excluded.value, updated_at = now()`,
+    [SITE_PASSWORD_HINT_SETTING_KEY, cleanHint],
+  );
+  await writeDatabaseAuditLog({
+    actor: 'admin',
+    action: 'security.site_hint_updated',
+    target: 'site_password_hint',
+    meta: { configured: Boolean(cleanHint) },
+    ip: params.ip ? normalizeInetIp(params.ip) : null,
+  });
+  return { ok: true, hint: cleanHint };
+}
+
+export async function getModuleOverridesServer(): Promise<Record<string, ModuleOverrideEntry>> {
+  await ensureDatabaseMigrated();
+  const res = await executeSql<{ value: string | null }>(
+    'select value from app_settings where key = $1 limit 1',
+    ['registry.module_overrides'],
+  );
+  const raw = res.rows[0]?.value;
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, ModuleOverrideEntry>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function isModuleSensitiveOnServer(slug: string): Promise<boolean> {
+  const overrides = await getModuleOverridesServer();
+  return isSensitiveModuleSlug(slug, overrides);
 }
 
 /**
@@ -741,11 +1284,13 @@ export async function revokeDatabaseSession(
     await ensureDatabaseMigrated();
     const ip = normalizeInetIp(rawIp);
     await executeSql(
-      'update sessions set revoked_at = now() where id = $1::uuid and revoked_at is null',
+      'update sessions set revoked_at = now(), sensitive_unlocked_until = null, admin_elevated_until = null where id = $1::uuid and revoked_at is null',
       [sid],
     );
-    await executeSql('delete from app_settings where key = $1', [
+    await executeSql('delete from app_settings where key = $1 or key = $2 or key = $3', [
       `security.admin_elevation.${sid}`,
+      `security.level2_unlock.${sid}`,
+      `security.level2_throttle.${sid}`,
     ]);
     await writeDatabaseAuditLog({
       actor: 'session',
@@ -789,29 +1334,56 @@ export async function writeDatabaseAuditLog(entry: {
 }
 
 /**
- * Verifies Origin / Host match (or explicit custom fetch header) on state-changing
- * cookie-authenticated API routes to prevent cross-site request forgery.
+ * Strictly verifies matching Origin header against request Host on state-changing requests
+ * to enforce same-origin checks (blocks missing, null, or cross-origin Origin headers).
  */
-export function verifySameOriginRequest(headers: Headers): boolean {
-  const origin = headers.get('origin');
-  const host = (headers.get('x-forwarded-host') || headers.get('host') || '')
+export function verifySameOriginRequest(headers: Headers, requestUrl?: string): boolean {
+  const origin = headers.get('origin')?.trim();
+  if (!origin || origin === 'null') {
+    return false;
+  }
+
+  let fallbackHost = '';
+  if (requestUrl) {
+    try {
+      fallbackHost = new URL(requestUrl).host;
+    } catch {
+      fallbackHost = '';
+    }
+  }
+
+  const host = (headers.get('x-forwarded-host') || headers.get('host') || fallbackHost || '')
     .split(',')[0]
     .trim()
     .toLowerCase();
-  if (origin) {
-    try {
-      const originHost = new URL(origin).host.toLowerCase();
-      if (host && originHost === host) return true;
-      return false;
-    } catch {
-      return false;
-    }
+
+  if (!host) {
+    return false;
   }
-  const xrw = headers.get('x-requested-with')?.toLowerCase();
-  if (xrw === 'fetch' || xrw === 'xmlhttprequest') return true;
-  const secFetchSite = headers.get('sec-fetch-site')?.toLowerCase();
-  if (secFetchSite === 'same-origin' || secFetchSite === 'none') return true;
-  return false;
+
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    return originHost === host;
+  } catch {
+    return false;
+  }
+}
+
+export function verifyCsrfTokenForSession(
+  headers: Headers,
+  expectedCsrfToken: string,
+  bodyCsrfToken?: string | null,
+): boolean {
+  if (!expectedCsrfToken || expectedCsrfToken.length < 16) {
+    return false;
+  }
+  const provided =
+    headers.get('x-csrf-token')?.trim() ||
+    (typeof bodyCsrfToken === 'string' ? bodyCsrfToken.trim() : '');
+  if (!provided) {
+    return false;
+  }
+  return timingSafeEqualStrings(provided, expectedCsrfToken);
 }
 
 export function extractCookieValue(cookieHeader: string | null, name: string): string | null {
@@ -842,6 +1414,7 @@ export interface VerifiedDbSession {
   id: string;
   role: SessionRole;
   isAdmin: boolean;
+  csrfToken: string;
 }
 
 export function isGateEnforcedInEnv(): boolean {
@@ -887,10 +1460,11 @@ export async function verifyDatabaseSession(
     const res = await executeSql<{
       id: string;
       is_admin: boolean;
+      csrf_token: string | null;
       expires_at: string;
       revoked_at: string | null;
     }>(
-      `select id, is_admin, expires_at, revoked_at
+      `select id, is_admin, csrf_token, expires_at, revoked_at
        from sessions
        where id = $1::uuid
          and revoked_at is null
@@ -902,10 +1476,19 @@ export async function verifyDatabaseSession(
     if (!row) {
       return null;
     }
+    let csrfToken = row.csrf_token?.trim() || '';
+    if (!csrfToken) {
+      csrfToken = generateCsrfToken();
+      await executeSql('update sessions set csrf_token = $2 where id = $1::uuid', [
+        row.id,
+        csrfToken,
+      ]);
+    }
     return {
       id: row.id,
       role: row.is_admin ? 'admin' : payload.role,
       isAdmin: Boolean(row.is_admin),
+      csrfToken,
     };
   }
 
@@ -916,8 +1499,8 @@ export async function verifyDatabaseSession(
 
   // Open preview mode: ensure and verify an active preview session row in `sessions`
   if (globalForAuth.__PR_PREVIEW_SESSION_ID__) {
-    const check = await executeSql<{ id: string; is_admin: boolean }>(
-      `select id, is_admin
+    const check = await executeSql<{ id: string; is_admin: boolean; csrf_token: string | null }>(
+      `select id, is_admin, csrf_token
        from sessions
        where id = $1::uuid
          and revoked_at is null
@@ -926,10 +1509,19 @@ export async function verifyDatabaseSession(
       [globalForAuth.__PR_PREVIEW_SESSION_ID__],
     );
     if (check.rows[0]) {
+      let csrfToken = check.rows[0].csrf_token?.trim() || '';
+      if (!csrfToken) {
+        csrfToken = generateCsrfToken();
+        await executeSql('update sessions set csrf_token = $2 where id = $1::uuid', [
+          check.rows[0].id,
+          csrfToken,
+        ]);
+      }
       return {
         id: check.rows[0].id,
         role: check.rows[0].is_admin ? 'admin' : 'user',
         isAdmin: Boolean(check.rows[0].is_admin),
+        csrfToken,
       };
     }
   }
@@ -938,11 +1530,12 @@ export async function verifyDatabaseSession(
   const expiresAt = new Date(
     Date.now() + getConfiguredSessionMaxAgeSeconds() * 1000,
   ).toISOString();
-  const created = await executeSql<{ id: string; is_admin: boolean }>(
-    `insert into sessions (is_admin, ip, user_agent, expires_at)
-     values (true, $1::inet, $2, $3::timestamptz)
-     returning id, is_admin`,
-    [ip, headers.get('user-agent') ?? 'preview-client', expiresAt],
+  const previewCsrf = generateCsrfToken();
+  const created = await executeSql<{ id: string; is_admin: boolean; csrf_token: string | null }>(
+    `insert into sessions (is_admin, csrf_token, ip, user_agent, expires_at)
+     values (true, $1, $2::inet, $3, $4::timestamptz)
+     returning id, is_admin, csrf_token`,
+    [previewCsrf, ip, headers.get('user-agent') ?? 'preview-client', expiresAt],
   );
   const row = created.rows[0];
   if (!row) return null;
@@ -951,6 +1544,7 @@ export async function verifyDatabaseSession(
     id: row.id,
     role: 'admin',
     isAdmin: Boolean(row.is_admin),
+    csrfToken: row.csrf_token || previewCsrf,
   };
 }
 

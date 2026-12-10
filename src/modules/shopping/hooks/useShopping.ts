@@ -45,9 +45,11 @@ export function useShopping() {
   const [categories, setCategories] = useState<string[]>([...DEFAULT_SHOPPING_CATEGORIES]);
   const [aisleOrder, setAisleOrder] = useState<string[]>([...DEFAULT_SHOPPING_CATEGORIES]);
 
-  // Ensure Quick list exists on first visit, hydrate from Postgres, and load category settings
+  // Hydrate lists/items strictly from Postgres and load category settings
   useEffect(() => {
-    void ensureQuickList().then(() => hydrateShoppingFromPostgres());
+    void hydrateShoppingFromPostgres().catch((err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to load Shopping lists from database.');
+    });
     void getShoppingCategories().then(setCategories);
     void getAisleOrder().then(setAisleOrder);
   }, []);

@@ -31,7 +31,6 @@ interface ChecklistsViewProps {
   onResetChecklist: (checklistId: string, name: string) => Promise<void>;
   onDuplicateChecklist: (checklistId: string, newName?: string) => Promise<CarryChecklist>;
   onArchiveChecklist: (checklistId: string, name: string) => Promise<void>;
-  onAddStarterChecklists: () => Promise<void>;
 }
 
 export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
@@ -43,7 +42,6 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   onResetChecklist,
   onDuplicateChecklist,
   onArchiveChecklist,
-  onAddStarterChecklists,
 }) => {
   const activeChecklists = useMemo(
     () => checklists.filter((c) => !c.archived),
@@ -95,11 +93,18 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
     }
   };
 
+  const nextChecklistItemId = (): string => {
+    if (typeof crypto !== 'undefined' && crypto.randomUUID) return `chk-${crypto.randomUUID()}`;
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    return `chk-${Date.now()}-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  };
+
   const handleAddFreeLine = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeChecklist || !freeTextLine.trim()) return;
     const item: CarryChecklistItem = {
-      id: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: nextChecklistItemId(),
       kind: 'text',
       label: freeTextLine.trim(),
       checked: false,
@@ -119,7 +124,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
       return;
     }
     const item: CarryChecklistItem = {
-      id: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: nextChecklistItemId(),
       kind: 'thing',
       thingId: thing.id,
       label: thing.name,
@@ -152,15 +157,6 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {activeChecklists.length === 0 && (
-            <button
-              type="button"
-              onClick={() => void onAddStarterChecklists()}
-              className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              Add starter bags
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setShowNewForm((v) => !v)}

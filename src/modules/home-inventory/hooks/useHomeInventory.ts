@@ -63,8 +63,10 @@ export function useHomeInventory() {
   const lockTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    void ensureDefaultHomeRooms()
-      .then(() => hydrateHomeInventoryFromPostgres())
+    void hydrateHomeInventoryFromPostgres()
+      .catch((err) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load Home Inventory from database.');
+      })
       .finally(() => setSeeded(true));
     void getHomeCategories().then(setCategories);
     void hasHomeSecureNotePassphrase().then(setHasSecurePassphrase);

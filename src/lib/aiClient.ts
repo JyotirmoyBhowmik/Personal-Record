@@ -1,3 +1,5 @@
+import { apiFetch } from './csrf-client';
+
 export interface AiTaskResponse {
   ok: boolean;
   provider: 'gemini' | 'fallback';
@@ -12,7 +14,7 @@ export async function callAiEndpoint(
   pdfBase64?: string,
 ): Promise<AiTaskResponse> {
   try {
-    const res = await fetch('/api/ai', {
+    const res = await apiFetch('/api/ai', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ task, input, options: options ?? {}, ...(pdfBase64 ? { pdfBase64 } : {}) }),

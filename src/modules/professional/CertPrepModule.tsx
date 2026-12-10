@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Award,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -16,6 +15,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { apiFetch } from '../../lib/csrf-client';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
   Badge,
@@ -35,8 +35,6 @@ import {
   parseAiStudyCards,
   redactStudyNotesForAi,
   scoreMockExam,
-  STARTER_CERT_FLASHCARDS,
-  STARTER_CERT_TRACKS,
   type CertCardStatus,
   type CertFlashcardRecord,
   type CertProvider,
@@ -104,7 +102,6 @@ export function CertPrepModule() {
   const [tab, setTab] = useState<ActiveTab>('study');
   const [selectedTrackId, setSelectedTrackId] = useState<string>('');
   const [notice, setNotice] = useState<{ tone: 'ok' | 'warn' | 'danger'; text: string } | null>(null);
-  const [seeding, setSeeding] = useState(false);
 
   const [showNewTrack, setShowNewTrack] = useState(false);
   const [newExamCode, setNewExamCode] = useState('');
@@ -194,73 +191,6 @@ export function CertPrepModule() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mockActive, mockSecondsLeft]);
 
-  async function handleSeedStarterBank(examCode?: string) {
-    setSeeding(true);
-    setNotice(null);
-    try {
-      const templates = examCode
-        ? STARTER_CERT_TRACKS.filter((t) => t.examCode === examCode)
-        : STARTER_CERT_TRACKS.slice(0, 3);
-
-      let createdTracks = 0;
-      let createdCards = 0;
-      let firstTrackId = '';
-
-      for (const tpl of templates) {
-        let track = tracks.find((t) => t.examCode.toUpperCase() === tpl.examCode.toUpperCase());
-        if (!track) {
-          track =
-            (await createTrack({
-              examCode: tpl.examCode,
-              examTitle: tpl.examTitle,
-              provider: tpl.provider,
-              readinessPct: 0,
-              status: 'studying',
-              domains: tpl.domains,
-              meta: { passThresholdPct: tpl.passThresholdPct, mockAttempts: [] },
-              tags: ['starter'],
-            })) || undefined;
-          if (track) createdTracks++;
-        }
-        if (track && !firstTrackId) firstTrackId = track.id;
-
-        const seedCards = STARTER_CERT_FLASHCARDS.filter((c) => c.examCode === tpl.examCode);
-        for (const sc of seedCards) {
-          const exists = flashcards.some(
-            (existing) => existing.question.trim().toLowerCase() === sc.question.trim().toLowerCase(),
-          );
-          if (!exists && track) {
-            await createCard({
-              trackId: track.id,
-              domainName: sc.domainName,
-              question: sc.question,
-              answer: sc.answer,
-              choices: sc.choices,
-              correctIndex: sc.correctIndex,
-              leitnerBox: 1,
-              easeFactor: 2.5,
-              intervalDays: 1,
-              nextReviewDate: getTodayIso(),
-              reviewCount: 0,
-              status: 'active',
-              meta: { trackCode: tpl.examCode, source: 'starter' },
-              tags: [tpl.examCode.toLowerCase()],
-            });
-            createdCards++;
-          }
-        }
-      }
-
-      if (firstTrackId) setSelectedTrackId(firstTrackId);
-      setNotice({
-        tone: 'ok',
-        text: `Loaded ${createdTracks} track(s) and ${createdCards} starter flashcard(s) into Postgres.`,
-      });
-    } finally {
-      setSeeding(false);
-    }
-  }
-
   async function handleCreateTrack(e: React.FormEvent) {
     e.preventDefault();
     if (!newExamCode.trim() || !newExamTitle.trim()) return;
@@ -321,8 +251,10 @@ export function CertPrepModule() {
       return;
     }
     const pool = [...eligible];
+    const randBuf = new Uint32Array(pool.length);
+    crypto.getRandomValues(randBuf);
     for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = randBuf[i] % (i + 1);
       [pool[i], pool[j]] = [pool[j], pool[i]];
     }
     const chosen = pool.slice(0, Math.min(20, pool.length));
@@ -453,7 +385,7 @@ export function CertPrepModule() {
         const safeText = redactNotes
           ? redactStudyNotesForAi(sourceNotes || `Generate questions from uploaded PDF ${pdfName}`).redacted
           : sourceNotes;
-        const res = await fetch('/api/ai', {
+        const res = await apiFetch('/api/ai', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -600,9 +532,6 @@ export function CertPrepModule() {
       onImportCsv={handleImportCsv}
       actions={
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => handleSeedStarterBank()} disabled={seeding}>
-            <Award className="mr-1.5 h-4 w-4" /> {seeding ? 'Loading...' : 'Load Starter Decks'}
-          </Button>
           <Button size="sm" onClick={() => setShowNewTrack((v) => !v)}>
             <Plus className="mr-1.5 h-4 w-4" /> New Track
           </Button>
@@ -719,17 +648,14 @@ export function CertPrepModule() {
 
         {!loading && tracks.length === 0 && (
           <Card className="flex flex-col items-center gap-3 p-8 text-center">
-            <Award className="h-10 w-10 text-primary" />
-            <h3 className="text-base font-semibold">Start Your Certification Track</h3>
+            <BookOpen className="h-10 w-10 text-primary" />
+            <h3 className="text-base font-semibold">No data yet</h3>
             <p className="max-w-md text-sm text-muted-foreground">
-              Load starter decks for CCNP ENCOR, Microsoft AZ-305, and CISSP, or create a custom exam track to begin spaced repetition and timed mock exams.
+              Create a certification exam track to begin spaced-repetition flashcards and timed mock exams backed by Postgres.
             </p>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => handleSeedStarterBank()} disabled={seeding}>
-                Load CCNP + AZ-305 + CISSP Starters
-              </Button>
-              <Button variant="outline" onClick={() => setShowNewTrack(true)}>
-                Create Custom Track
+              <Button onClick={() => setShowNewTrack(true)}>
+                <Plus className="mr-1.5 h-4 w-4" /> Create Certification Track
               </Button>
             </div>
           </Card>

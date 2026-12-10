@@ -53,6 +53,12 @@ export const CHANGE_STATUSES: Array<{ value: ChangeStatus; label: string }> = [
 
 export type ChangeTemplateKey = 'firewall-rule-add' | 'vlan-change' | 'router-switch-upgrade';
 
+function nextRfcNumber(): string {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return `CHG-${10000 + (buf[0] % 90000)}`;
+}
+
 export function createChangeFromTemplate(
   template: ChangeTemplateKey,
   idPrefix: string,
@@ -62,14 +68,14 @@ export function createChangeFromTemplate(
 
   if (template === 'firewall-rule-add') {
     return {
-      rfcNumber: `CHG-${Math.floor(10000 + Math.random() * 89999)}`,
+      rfcNumber: nextRfcNumber(),
       title: 'Firewall Rule Addition — App-to-DB Least Privilege Policy',
       systems: 'DC-BLR-FW01 / DC-BLR-FW02 (PAN-OS HA Pair)',
       environment: 'production',
       windowStart: `${datePart}T02:00`,
       windowEnd: `${datePart}T03:00`,
       riskLevel: 'medium',
-      owner: 'Jyotirmoy Bhowmik',
+      owner: 'Change Owner',
       approver: 'SecOps Lead',
       status: 'draft',
       rollbackTrigger: 'Any unexpected drop on existing production flows or policy commit validation error.',
@@ -122,14 +128,14 @@ export function createChangeFromTemplate(
 
   if (template === 'vlan-change') {
     return {
-      rfcNumber: `CHG-${Math.floor(10000 + Math.random() * 89999)}`,
+      rfcNumber: nextRfcNumber(),
       title: 'VLAN Provisioning & Trunk Allowed-List Update',
       systems: 'DIST-SW-01, DIST-SW-02, ACCESS-SW-04',
       environment: 'datacenter',
       windowStart: `${datePart}T01:30`,
       windowEnd: `${datePart}T03:00`,
       riskLevel: 'medium',
-      owner: 'Jyotirmoy Bhowmik',
+      owner: 'Change Owner',
       approver: 'Network Lead',
       status: 'draft',
       rollbackTrigger: 'STP topology change storm, loss of SVI reachability, or trunk flapping > 30 seconds.',
@@ -175,14 +181,14 @@ export function createChangeFromTemplate(
 
   // router-switch-upgrade
   return {
-    rfcNumber: `CHG-${Math.floor(10000 + Math.random() * 89999)}`,
+    rfcNumber: nextRfcNumber(),
     title: 'Core Router / Switch Firmware Upgrade & HA Failover',
     systems: 'CORE-RTR-01 / CORE-RTR-02 (BGP + OSPF Dual-Homed)',
     environment: 'core_wan',
     windowStart: `${datePart}T01:00`,
     windowEnd: `${datePart}T04:00`,
     riskLevel: 'high',
-    owner: 'Jyotirmoy Bhowmik',
+    owner: 'Change Owner',
     approver: 'Infrastructure CAB',
     status: 'draft',
     rollbackTrigger: 'Packet loss > 2% for 5 minutes or BGP peer fails to reach Established within 10 minutes.',
@@ -251,7 +257,7 @@ function escapeIcsText(val: string): string {
 }
 
 export function buildChangeIcsCalendar(plan: NetworkChangeRecord): string {
-  const uid = `${plan.rfcNumber || plan.id}@personal.jyotirmoyb.com`;
+  const uid = `${plan.rfcNumber || plan.id}@personal-record.local`;
   const dtStamp = formatIcsUtc(new Date().toISOString());
   const dtStart = formatIcsUtc(plan.windowStart);
   const dtEnd = formatIcsUtc(plan.windowEnd);

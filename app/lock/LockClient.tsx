@@ -8,6 +8,8 @@ export interface LockClientProps {
   nextPath: string;
   isSubnetLocked?: boolean;
   scope?: 'site' | 'admin';
+  siteName?: string;
+  dbUnavailable?: boolean;
 }
 
 export function LockClient({
@@ -15,6 +17,8 @@ export function LockClient({
   nextPath,
   isSubnetLocked = false,
   scope = 'site',
+  siteName = 'Personal Hub',
+  dbUnavailable = false,
 }: LockClientProps) {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -139,8 +143,13 @@ export function LockClient({
               id="lock-screen-heading"
               className="text-lg font-bold tracking-tight text-foreground"
             >
-              personal.jyotirmoyb.com
+              {siteName}
             </h1>
+            {dbUnavailable && (
+              <p className="mt-1 text-xs font-semibold text-destructive" role="alert">
+                Database unavailable or DATABASE_URL missing. Authentication &amp; writes are disabled.
+              </p>
+            )}
             <p className="text-xs font-medium text-muted-foreground">
               {lockedState
                 ? 'Network Subnet Locked'

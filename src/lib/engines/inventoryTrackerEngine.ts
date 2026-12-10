@@ -1,4 +1,10 @@
 import Decimal from 'decimal.js';
+import { apiFetch } from '../csrf-client';
+import {
+  deleteRecordFromPostgresApi,
+  fetchCollectionFromPostgresApi,
+  syncRecordToPostgresApi,
+} from '../postgres-sync-helper';
 
 export type StockMovementType = 'stock_in' | 'stock_out' | 'adjustment' | 'return' | 'damage';
 
@@ -17,6 +23,7 @@ export interface StockItem {
   unitCostInr?: number;
   unitPriceInr: number;
   unitsSold: number;
+  archived?: boolean;
 }
 
 export interface StockMovementRecord {
@@ -114,7 +121,10 @@ export function applyStockMovement(
   };
 
   const movement: StockMovementRecord = {
-    id: `mv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    id:
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? `mv-${crypto.randomUUID()}`
+        : `mv-${Date.now().toString(36)}-${Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('')}`,
     skuId: item.pgId || item.id,
     skuCode: item.sku,
     itemName: item.name,
@@ -269,10 +279,12 @@ export function mapStockItemToPgPayload(item: StockItem): Record<string, unknown
     retailPrice: Number(item.unitPriceInr || 0).toFixed(2),
     stockStatus: status,
     locationBin: item.locationBin || null,
+    archivedAt: item.archived ? new Date().toISOString() : null,
     meta: {
       legacyId: item.id,
       barcode: item.barcode || '',
       unitsSold: item.unitsSold || 0,
+      archived: Boolean(item.archived),
     },
   };
   const candidateId = item.pgId || (UUID_RE.test(item.id) ? item.id : undefined);
@@ -301,65 +313,32 @@ export function mapPgRowToStockItem(row: Record<string, unknown>): StockItem {
     unitCostInr: Number(row.unitCost ?? 0),
     unitPriceInr: Number(row.retailPrice ?? 0),
     unitsSold: Number(meta.unitsSold ?? 0),
+    archived: Boolean(row.archivedAt ?? meta.archived ?? false),
   };
 }
 
-export async function hydrateStockItemsFromPg(): Promise<StockItem[] | null> {
-  if (typeof window === 'undefined') return null;
-  try {
-    const res = await fetch('/api/inventory-tracker', { credentials: 'include' });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { rows?: Array<Record<string, unknown>> };
-    if (!Array.isArray(body.rows) || body.rows.length === 0) return [];
-    return body.rows.map(mapPgRowToStockItem);
-  } catch {
-    return null;
-  }
+export async function hydrateStockItemsFromPg(): Promise<StockItem[]> {
+  if (typeof window === 'undefined') return [];
+  const rows = await fetchCollectionFromPostgresApi('inventory-tracker');
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  return rows.map(mapPgRowToStockItem);
 }
 
-export async function syncStockItemToPg(item: StockItem): Promise<StockItem | null> {
-  if (typeof window === 'undefined') return null;
-  try {
-    const payload = mapStockItemToPgPayload(item);
-    const hasUuid = Boolean(payload.id);
-    const res = await fetch('/api/inventory-tracker', {
-      method: hasUuid ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok && hasUuid && res.status === 404) {
-      const retry = await fetch('/api/inventory-tracker', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-      if (!retry.ok) return null;
-      const retryBody = (await retry.json()) as { row?: Record<string, unknown> };
-      return retryBody.row ? mapPgRowToStockItem(retryBody.row) : null;
-    }
-    if (!res.ok) return null;
-    const body = (await res.json()) as { row?: Record<string, unknown> };
-    return body.row ? mapPgRowToStockItem(body.row) : null;
-  } catch {
-    return null;
+export async function syncStockItemToPg(item: StockItem): Promise<StockItem> {
+  if (typeof window === 'undefined') {
+    throw new Error('Inventory items can only sync in a browser session.');
   }
+  const payload = mapStockItemToPgPayload(item);
+  const saved = await syncRecordToPostgresApi('inventory-tracker', payload);
+  return saved ? mapPgRowToStockItem(saved) : item;
 }
 
 export async function deleteStockItemFromPg(item: Pick<StockItem, 'id' | 'pgId'>): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   const targetId = item.pgId || (UUID_RE.test(item.id) ? item.id : '');
-  if (!targetId) return false;
-  try {
-    const res = await fetch(`/api/inventory-tracker?id=${encodeURIComponent(targetId)}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  if (!targetId) return true;
+  await deleteRecordFromPostgresApi('inventory-tracker', targetId, true);
+  return true;
 }
 
 export async function recordMovementInPg(
@@ -367,22 +346,21 @@ export async function recordMovementInPg(
   movement: StockMovementRecord,
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !UUID_RE.test(skuPgId)) return false;
-  try {
-    const res = await fetch('/api/inventory-movements', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        skuId: skuPgId,
-        movementType: movement.movementType,
-        quantityDelta: movement.quantityDelta.toFixed(2),
-        unitCost: Number(movement.unitCostInr || 0).toFixed(2),
-        referenceNote: `${movement.skuCode}: ${movement.referenceNote}`,
-        occurredAt: movement.occurredAt,
-      }),
-    });
-    return res.ok;
-  } catch {
-    return false;
+  const res = await apiFetch('/api/inventory-movements', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      skuId: skuPgId,
+      movementType: movement.movementType,
+      quantityDelta: movement.quantityDelta.toFixed(2),
+      unitCost: Number(movement.unitCostInr || 0).toFixed(2),
+      referenceNote: `${movement.skuCode}: ${movement.referenceNote}`,
+      occurredAt: movement.occurredAt,
+    }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to record inventory movement (${res.status}).`);
   }
+  return true;
 }

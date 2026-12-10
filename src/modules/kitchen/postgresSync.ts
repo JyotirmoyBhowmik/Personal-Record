@@ -1,4 +1,11 @@
 import { db } from '../../lib/db';
+import {
+  canSyncWithServer,
+  deleteRecordFromPostgresApi,
+  fetchCollectionFromPostgresApi,
+  replaceDexieCache,
+  syncRecordToPostgresApi,
+} from '../../lib/postgres-sync-helper';
 import { computeKitchenStatus } from './engine';
 import type {
   EquipmentCondition,
@@ -11,10 +18,6 @@ import type {
   LpgCylinderEntry,
   RecipeIngredient,
 } from './types';
-
-function canSyncWithServer(): boolean {
-  return typeof window !== 'undefined' && typeof fetch === 'function';
-}
 
 function toIsoDate(val: unknown): string | undefined {
   if (!val) return undefined;
@@ -302,99 +305,37 @@ export function mapPgRowToKitchenRecipe(row: Record<string, unknown>): KitchenRe
   };
 }
 
-async function upsertPgRecord(slug: string, payload: Record<string, unknown>): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    const id = encodeURIComponent(String(payload.id ?? ''));
-    const patchRes = await fetch(`/api/${slug}/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-    if (patchRes.ok) return;
-    if (patchRes.status === 404) {
-      await fetch(`/api/${slug}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-    }
-  } catch {
-    // Offline-safe non-blocking sync
-  }
-}
-
-async function deletePgRecord(slug: string, id: string): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    await fetch(`/api/${slug}/${encodeURIComponent(id)}?hard=true`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-  } catch {
-    // Offline-safe
-  }
-}
-
 export async function syncKitchenItemToPostgres(item: KitchenItem): Promise<void> {
-  await upsertPgRecord('kitchen', mapKitchenItemToPgPayload(item));
+  await syncRecordToPostgresApi('kitchen', mapKitchenItemToPgPayload(item));
 }
 
 export async function syncKitchenLogToPostgres(log: KitchenLog): Promise<void> {
-  await upsertPgRecord('kitchen-logs', mapKitchenLogToPgPayload(log));
+  await syncRecordToPostgresApi('kitchen-logs', mapKitchenLogToPgPayload(log));
 }
 
 export async function deleteKitchenLogFromPostgres(logId: string): Promise<void> {
-  await deletePgRecord('kitchen-logs', logId);
+  await deleteRecordFromPostgresApi('kitchen-logs', logId, true);
 }
 
 export async function syncLpgEntryToPostgres(entry: LpgCylinderEntry): Promise<void> {
-  await upsertPgRecord('kitchen-lpg', mapLpgEntryToPgPayload(entry));
+  await syncRecordToPostgresApi('kitchen-lpg', mapLpgEntryToPgPayload(entry));
 }
 
 export async function syncKitchenRecipeToPostgres(recipe: KitchenRecipe): Promise<void> {
-  await upsertPgRecord('kitchen-recipes', mapKitchenRecipeToPgPayload(recipe));
-}
-
-async function fetchPgCollection(slug: string): Promise<Record<string, unknown>[] | null> {
-  if (!canSyncWithServer()) return null;
-  try {
-    const res = await fetch(`/api/${slug}?limit=500&includeArchived=true`, {
-      credentials: 'include',
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { items?: Record<string, unknown>[] };
-    return Array.isArray(json.items) ? json.items : [];
-  } catch {
-    return null;
-  }
+  await syncRecordToPostgresApi('kitchen-recipes', mapKitchenRecipeToPgPayload(recipe));
 }
 
 export async function hydrateKitchenFromPostgres(): Promise<void> {
   if (!canSyncWithServer()) return;
   const [pgItems, pgLogs, pgLpg, pgRecipes] = await Promise.all([
-    fetchPgCollection('kitchen'),
-    fetchPgCollection('kitchen-logs'),
-    fetchPgCollection('kitchen-lpg'),
-    fetchPgCollection('kitchen-recipes'),
+    fetchCollectionFromPostgresApi('kitchen'),
+    fetchCollectionFromPostgresApi('kitchen-logs'),
+    fetchCollectionFromPostgresApi('kitchen-lpg'),
+    fetchCollectionFromPostgresApi('kitchen-recipes'),
   ]);
 
-  if (pgItems && pgItems.length > 0) {
-    const mapped = pgItems.map(mapPgRowToKitchenItem);
-    await db.kitchenItems.bulkPut(mapped);
-  }
-  if (pgLogs && pgLogs.length > 0) {
-    const mapped = pgLogs.map(mapPgRowToKitchenLog);
-    await db.kitchenLogs.bulkPut(mapped);
-  }
-  if (pgLpg && pgLpg.length > 0) {
-    const mapped = pgLpg.map(mapPgRowToLpgEntry);
-    await db.kitchenLpgEntries.bulkPut(mapped);
-  }
-  if (pgRecipes && pgRecipes.length > 0) {
-    const mapped = pgRecipes.map(mapPgRowToKitchenRecipe);
-    await db.kitchenRecipes.bulkPut(mapped);
-  }
+  if (pgItems) await replaceDexieCache(db.kitchenItems, pgItems.map(mapPgRowToKitchenItem));
+  if (pgLogs) await replaceDexieCache(db.kitchenLogs, pgLogs.map(mapPgRowToKitchenLog));
+  if (pgLpg) await replaceDexieCache(db.kitchenLpgEntries, pgLpg.map(mapPgRowToLpgEntry));
+  if (pgRecipes) await replaceDexieCache(db.kitchenRecipes, pgRecipes.map(mapPgRowToKitchenRecipe));
 }

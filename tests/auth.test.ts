@@ -136,7 +136,7 @@ describe('Server-Side Password Gate & Session Security', () => {
     expect(await authenticateGatePassword('EnvAdmin#Pass2026')).toEqual({ ok: true, role: 'admin' });
   });
 
-  it('validates same-origin CSRF headers and emits secure cookie attributes', () => {
+  it('validates strict Origin match and per-session CSRF headers and emits secure cookie attributes', () => {
     const sameOrigin = new Headers({
       host: 'personal.jyotirmoyb.com',
       origin: 'https://personal.jyotirmoyb.com',
@@ -149,11 +149,17 @@ describe('Server-Side Password Gate & Session Security', () => {
     });
     expect(verifySameOriginRequest(crossOrigin)).toBe(false);
 
-    const withFetchHeader = new Headers({
+    const nullOrigin = new Headers({
+      host: 'personal.jyotirmoyb.com',
+      origin: 'null',
+    });
+    expect(verifySameOriginRequest(nullOrigin)).toBe(false);
+
+    const withoutOrigin = new Headers({
       host: 'personal.jyotirmoyb.com',
       'x-requested-with': 'fetch',
     });
-    expect(verifySameOriginRequest(withFetchHeader)).toBe(true);
+    expect(verifySameOriginRequest(withoutOrigin)).toBe(false);
 
     const httpsCookie = buildSessionSetCookieHeader('tok.sig', { secure: true });
     expect(httpsCookie).toContain('__Host-session=tok.sig');

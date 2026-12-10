@@ -195,8 +195,9 @@ export async function loadTransportConfiguration() {
   const smtpUsername = getVal('alerts.smtp.username');
   const smtpPassword = getVal('alerts.smtp.password');
   const resendApiKey = getVal('alerts.resend.api_key');
-  const fromName = getVal('alerts.from_name') || 'Personal-Record Hub';
-  const emailFrom = getVal('alerts.email_from') || smtpUsername || 'alerts@personal.jyotirmoyb.com';
+  const fromName = getVal('alerts.from_name') || getVal('app.site_name') || 'Personal Hub';
+  const siteDomain = getVal('app.site_domain') || 'localhost';
+  const emailFrom = getVal('alerts.email_from') || smtpUsername || `alerts@${siteDomain}`;
   const replyTo = getVal('alerts.reply_to');
   const recipients = getVal('alerts.email_to')
     .split(',')

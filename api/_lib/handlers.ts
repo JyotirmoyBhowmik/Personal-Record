@@ -136,7 +136,7 @@ function buildPrompt(
       };
     case 'meeting_actions':
       return {
-        system: `Convert these meeting notes for "${options.title || 'Architecture Sync'}" into a crisp follow-up email with Subject line, Key Decisions, and Action Items (Task, Owner, Due Date), signed "Jyotirmoy".`,
+        system: `Convert these meeting notes for "${options.title || 'Architecture Sync'}" into a crisp follow-up email with Subject line, Key Decisions, and Action Items (Task, Owner, Due Date), signed concisely.`,
         contents: input,
         responseMimeType: undefined as string | undefined,
       };
@@ -555,7 +555,7 @@ function safePinnedHeadRequest(
       method: 'HEAD',
       headers: {
         Host: targetUrl.host,
-        'User-Agent': 'personal.jyotirmoyb.com-link-inspector/1.0',
+        'User-Agent': 'personal-hub-link-inspector/1.0',
         Accept: 'text/html,*/*;q=0.1',
       },
       timeout: timeoutMs,

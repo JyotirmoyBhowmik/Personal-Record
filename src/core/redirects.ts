@@ -51,6 +51,23 @@ export const LEGACY_ROUTE_REDIRECTS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Post-authentication redirects from old settings/admin subpaths to the moved /admin/* structure.
+ * Evaluated only AFTER Level 1 authentication succeeds so unauthenticated requests never see 301 targets.
+ */
+export const POST_AUTH_REDIRECTS: Readonly<Record<string, string>> = {
+  '/settings': '/admin/settings',
+  '/settings/backup': '/admin/backup',
+  '/admin/email-alerts': '/admin/email',
+  '/admin/audit-log': '/admin/audit',
+};
+
+function appendSearchParams(target: string, search: string): string {
+  if (!search) return target;
+  const prefix = search.startsWith('?') ? search : `?${search}`;
+  return `${target}${prefix}`;
+}
+
+/**
  * Resolves a legacy pathname (with optional trailing slash and query string) to its
  * canonical 301 target URL, preserving query parameters.
  */
@@ -58,9 +75,14 @@ export function resolveLegacyRedirect(pathname: string, search = ''): string | n
   const normalized = pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
   const target = LEGACY_ROUTE_REDIRECTS[normalized];
   if (!target) return null;
-  if (!search) return target;
-  const prefix = search.startsWith('?') ? search : `?${search}`;
-  return `${target}${prefix}`;
+  return appendSearchParams(target, search);
+}
+
+export function resolvePostAuthRedirect(pathname: string, search = ''): string | null {
+  const normalized = pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+  const target = POST_AUTH_REDIRECTS[normalized];
+  if (!target) return null;
+  return appendSearchParams(target, search);
 }
 
 /**

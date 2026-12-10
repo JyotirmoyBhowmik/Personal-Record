@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { db } from '../../../lib/db';
 import {
   addNoteCategory,
   archiveNoteEntry,
@@ -10,23 +8,20 @@ import {
   deleteNoteEntry,
   getNoteCategories,
   hasVaultPassphrase,
+  importRawJsonEntries,
   permanentlyDeleteNoteEntry,
   restoreNoteEntry,
   setupVaultPassphrase,
   updateNoteEntry,
   verifyVaultPassphrase,
 } from '../storage';
-import { hydrateNotesVaultFromPostgres } from '../postgresSync';
-import {
-  createSampleEntries,
-  type NoteEntry,
-  type NoteEntryDraft,
-} from '../types';
+import { fetchNotesVaultFromPostgres } from '../postgresSync';
+import type { NoteEntry, NoteEntryDraft } from '../types';
 
 export const VAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes idle auto-lock
 
 export function useNotesVault() {
-  const allEntries = useLiveQuery(() => db.notesEntries.toArray(), [], [] as NoteEntry[]);
+  const [allEntries, setAllEntries] = useState<NoteEntry[]>([]);
   const [hasPassphrase, setHasPassphrase] = useState(false);
   const [passphrase, setPassphrase] = useState<string | null>(null);
   const [decryptedMap, setDecryptedMap] = useState<Record<string, NoteEntry>>({});
@@ -36,11 +31,27 @@ export function useNotesVault() {
   const lastActivityRef = useRef<number>(Date.now());
   const clipboardTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    void hydrateNotesVaultFromPostgres();
-    void hasVaultPassphrase().then(setHasPassphrase);
-    void getNoteCategories().then(setCategories);
+  const reloadNotes = useCallback(async () => {
+    try {
+      const [remote, hasPass, cats] = await Promise.all([
+        fetchNotesVaultFromPostgres(),
+        hasVaultPassphrase(),
+        getNoteCategories(),
+      ]);
+      setAllEntries(remote);
+      setHasPassphrase(hasPass);
+      setCategories(cats);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load Notes Vault from Postgres.');
+    }
   }, []);
+
+  useEffect(() => {
+    void reloadNotes();
+    const onUnlocked = () => void reloadNotes();
+    window.addEventListener('pr:level2-unlocked', onUnlocked);
+    return () => window.removeEventListener('pr:level2-unlocked', onUnlocked);
+  }, [reloadNotes]);
 
   const lockVault = useCallback((reason?: string) => {
     setPassphrase(null);
@@ -132,75 +143,93 @@ export function useNotesVault() {
   const createEntry = useCallback(
     async (draft: NoteEntryDraft) => {
       const created = await createNoteEntry(draft, passphrase ?? undefined);
-      setCategories(await getNoteCategories());
+      await reloadNotes();
       return created;
     },
-    [passphrase],
+    [passphrase, reloadNotes],
   );
 
   const updateEntry = useCallback(
     async (id: string, patch: Partial<NoteEntryDraft>) => {
       const updated = await updateNoteEntry(id, patch, passphrase ?? undefined);
-      setCategories(await getNoteCategories());
+      await reloadNotes();
       return updated;
     },
-    [passphrase],
+    [passphrase, reloadNotes],
   );
 
-  const archiveWithUndo = useCallback(async (entry: NoteEntry) => {
-    await archiveNoteEntry(entry.id);
-    toast('Note archived', {
-      description: entry.title,
-      action: {
-        label: 'Undo',
-        onClick: () => {
-          void restoreNoteEntry(entry.id).then(() => toast.success('Note restored'));
+  const archiveWithUndo = useCallback(
+    async (entry: NoteEntry) => {
+      await archiveNoteEntry(entry.id);
+      await reloadNotes();
+      toast('Note archived', {
+        description: entry.title,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            void restoreNoteEntry(entry.id).then(async () => {
+              await reloadNotes();
+              toast.success('Note restored');
+            });
+          },
         },
-      },
-    });
-  }, []);
+      });
+    },
+    [reloadNotes],
+  );
 
-  const deleteWithUndo = useCallback(async (entry: NoteEntry) => {
-    await deleteNoteEntry(entry.id);
-    toast('Moved to Trash', {
-      description: entry.title,
-      action: {
-        label: 'Undo',
-        onClick: () => {
-          void restoreNoteEntry(entry.id).then(() => toast.success('Restored from Trash'));
+  const deleteWithUndo = useCallback(
+    async (entry: NoteEntry) => {
+      await deleteNoteEntry(entry.id);
+      await reloadNotes();
+      toast('Moved to Trash', {
+        description: entry.title,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            void restoreNoteEntry(entry.id).then(async () => {
+              await reloadNotes();
+              toast.success('Restored from Trash');
+            });
+          },
         },
-      },
-    });
-  }, []);
+      });
+    },
+    [reloadNotes],
+  );
 
-  const restoreEntry = useCallback(async (id: string) => {
-    await restoreNoteEntry(id);
-    toast.success('Note restored');
-  }, []);
+  const restoreEntry = useCallback(
+    async (id: string) => {
+      await restoreNoteEntry(id);
+      await reloadNotes();
+      toast.success('Note restored');
+    },
+    [reloadNotes],
+  );
 
-  const purgeEntry = useCallback(async (id: string) => {
-    await permanentlyDeleteNoteEntry(id);
-    toast.success('Permanently deleted');
-  }, []);
+  const purgeEntry = useCallback(
+    async (id: string) => {
+      await permanentlyDeleteNoteEntry(id);
+      await reloadNotes();
+      toast.success('Permanently deleted');
+    },
+    [reloadNotes],
+  );
+
+  const importJson = useCallback(
+    async (rawJson: string): Promise<number> => {
+      const count = await importRawJsonEntries(rawJson);
+      await reloadNotes();
+      return count;
+    },
+    [reloadNotes],
+  );
 
   const addCategory = useCallback(async (name: string) => {
     const next = await addNoteCategory(name);
     setCategories(next);
   }, []);
 
-  const loadSampleEntries = useCallback(async () => {
-    const samples = createSampleEntries();
-    for (const s of samples) {
-      await createNoteEntry(s);
-    }
-    setCategories(await getNoteCategories());
-    toast.success(`Added ${samples.length} example notes.`);
-  }, []);
-
-  /**
-   * Copies text to clipboard; for sensitive values, schedules a best-effort
-   * clipboard clear after 30 seconds where the browser permits.
-   */
   const copyToClipboard = useCallback(async (text: string, opts?: { sensitive?: boolean; label?: string }) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -210,9 +239,7 @@ export function useNotesVault() {
         }
         toast.success(`${opts.label ?? 'Value'} copied — clipboard will auto-clear in 30s.`);
         clipboardTimerRef.current = window.setTimeout(() => {
-          void navigator.clipboard.writeText('').catch(() => {
-            // Browser may deny clipboard writes if tab is unfocused; fail silently
-          });
+          void navigator.clipboard.writeText('').catch(() => {});
         }, 30_000);
       } else {
         toast.success(`${opts?.label ?? 'Copied'} to clipboard.`);
@@ -230,7 +257,6 @@ export function useNotesVault() {
     };
   }, []);
 
-  // Resolved list combining plain entries with in-memory decrypted entries
   const hydratedEntries = useMemo(
     () => allEntries.map((e) => (e.sensitive && decryptedMap[e.id] ? decryptedMap[e.id] : e)),
     [allEntries, decryptedMap],
@@ -255,6 +281,7 @@ export function useNotesVault() {
     idleRemainingSec,
     categories,
     allTags,
+    reloadNotes,
     setupPassphrase,
     unlockVault,
     lockVault,
@@ -264,8 +291,8 @@ export function useNotesVault() {
     deleteWithUndo,
     restoreEntry,
     purgeEntry,
+    importJson,
     addCategory,
-    loadSampleEntries,
     copyToClipboard,
   };
 }

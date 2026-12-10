@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Copy, ExternalLink, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { CheckCircle2, Copy, ExternalLink, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
@@ -41,60 +41,13 @@ const FX_DEFAULTS: Record<ExpenseCurrency, number> = {
   AED: 23.0,
 };
 
-const SAMPLE_MULTI_STATE: SplitterMultiState = {
-  activeGroupId: 'grp-coorg',
-  groups: [
-    {
-      id: 'grp-coorg',
-      name: 'Coorg Weekend Trip',
-      members: ['Jyotirmoy', 'Ananya', 'Rohan'],
-      upiByMember: {
-        Jyotirmoy: 'jyotirmoy@okhdfcbank',
-        Ananya: 'ananya@okicici',
-        Rohan: 'rohan@oksbi',
-      },
-      expenses: [
-        {
-          id: 'e1',
-          description: 'Homestay Villa (2 nights)',
-          paidBy: 'Jyotirmoy',
-          amount: 18_000,
-          currency: 'INR',
-          fxToInr: 1,
-          splitMode: 'equal',
-          participants: ['Jyotirmoy', 'Ananya', 'Rohan'],
-          date: '2026-12-05',
-        },
-        {
-          id: 'e2',
-          description: 'Fuel & FASTag Tolls',
-          paidBy: 'Rohan',
-          amount: 4_800,
-          currency: 'INR',
-          fxToInr: 1,
-          splitMode: 'equal',
-          participants: ['Jyotirmoy', 'Ananya', 'Rohan'],
-          date: '2026-12-06',
-        },
-        {
-          id: 'e3',
-          description: 'Coffee Estate Lunch',
-          paidBy: 'Ananya',
-          amount: 3_600,
-          currency: 'INR',
-          fxToInr: 1,
-          splitMode: 'shares',
-          participants: ['Jyotirmoy', 'Ananya', 'Rohan'],
-          allocations: { Jyotirmoy: 2, Ananya: 1, Rohan: 1 },
-          date: '2026-12-06',
-        },
-      ],
-    },
-  ],
+const EMPTY_SPLITTER_STATE: SplitterMultiState = {
+  activeGroupId: '',
+  groups: [],
 };
 
 function normalizeState(raw: unknown): SplitterMultiState {
-  if (!raw || typeof raw !== 'object') return SAMPLE_MULTI_STATE;
+  if (!raw || typeof raw !== 'object') return EMPTY_SPLITTER_STATE;
   const obj = raw as Record<string, unknown>;
   if (Array.isArray(obj.groups) && obj.groups.length > 0) {
     const groups = obj.groups as ExpenseGroupRecord[];
@@ -127,17 +80,17 @@ function normalizeState(raw: unknown): SplitterMultiState {
     };
     return { activeGroupId: grp.id, groups: [grp] };
   }
-  return SAMPLE_MULTI_STATE;
+  return EMPTY_SPLITTER_STATE;
 }
 
 export const ExpenseSplitterModule: React.FC = () => {
   const { data: rawData, setData, replace } = useModuleState<SplitterMultiState>(
     'expense-splitter',
-    SAMPLE_MULTI_STATE,
+    EMPTY_SPLITTER_STATE,
   );
   const state = useMemo(() => normalizeState(rawData), [rawData]);
   const activeGroup = useMemo(
-    () => state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0],
+    () => state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0] ?? null,
     [state],
   );
 
@@ -155,6 +108,7 @@ export const ExpenseSplitterModule: React.FC = () => {
   const [allocations, setAllocations] = useState<Record<string, number>>({});
 
   const updateActiveGroup = (updater: (g: ExpenseGroupRecord) => ExpenseGroupRecord) => {
+    if (!activeGroup) return;
     setData({
       ...state,
       groups: state.groups.map((g) => (g.id === activeGroup.id ? updater(g) : g)),
@@ -163,12 +117,14 @@ export const ExpenseSplitterModule: React.FC = () => {
 
   const { balances, transfers, totalSpendInr, shareableSummary } = useMemo(
     () =>
-      computeGroupSettlementsDecimal(
-        activeGroup.members,
-        activeGroup.expenses,
-        activeGroup.upiByMember,
-        activeGroup.name,
-      ),
+      activeGroup
+        ? computeGroupSettlementsDecimal(
+            activeGroup.members,
+            activeGroup.expenses,
+            activeGroup.upiByMember,
+            activeGroup.name,
+          )
+        : { balances: {}, transfers: [], totalSpendInr: 0, shareableSummary: '' },
     [activeGroup],
   );
 
@@ -191,6 +147,7 @@ export const ExpenseSplitterModule: React.FC = () => {
 
   const handleAddMember = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!activeGroup) return;
     const trimmed = newMember.trim();
     if (!trimmed || activeGroup.members.includes(trimmed)) return;
     updateActiveGroup((g) => ({
@@ -208,6 +165,7 @@ export const ExpenseSplitterModule: React.FC = () => {
 
   const handleAddExpense = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!activeGroup) return;
     const activeParticipants = selectedMembers.filter((m) => activeGroup.members.includes(m));
     const payer = activeGroup.members.includes(paidBy) ? paidBy : activeGroup.members[0];
     if (!desc.trim() || amount <= 0 || !payer || activeParticipants.length === 0) return;
@@ -289,8 +247,8 @@ export const ExpenseSplitterModule: React.FC = () => {
         if (inc && typeof inc === 'object') void replace(normalizeState(inc));
       }}
       getCsvRows={() =>
-        activeGroup.expenses.map((e) => ({
-          Group: activeGroup.name,
+        (activeGroup?.expenses ?? []).map((e) => ({
+          Group: activeGroup?.name ?? '',
           Date: e.date,
           Description: e.description,
           PaidBy: e.paidBy,
@@ -303,6 +261,7 @@ export const ExpenseSplitterModule: React.FC = () => {
         }))
       }
       onImportCsv={(rows) => {
+        if (!activeGroup) return;
         const imported: SplitExpenseItem[] = rows
           .filter((r) => r.Description || r.description)
           .map((r) => ({
@@ -346,8 +305,8 @@ export const ExpenseSplitterModule: React.FC = () => {
                 setPaidBy(g.members[0] || '');
                 setSelectedMembers(g.members);
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                g.id === activeGroup.id
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                g.id === activeGroup?.id
                   ? 'bg-primary text-primary-foreground'
                   : 'bg-muted text-muted-foreground hover:text-foreground'
               }`}
@@ -369,6 +328,14 @@ export const ExpenseSplitterModule: React.FC = () => {
           </Button>
         </form>
       </Card>
+
+      {!activeGroup ? (
+        <EmptyState
+          title="No data yet"
+          description="Create an expense group above (e.g. Weekend Trip or Household Split) to add members and track shared expenses."
+        />
+      ) : (
+        <>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Members & Log Expense */}
@@ -640,13 +607,7 @@ export const ExpenseSplitterModule: React.FC = () => {
       {activeGroup.expenses.length === 0 ? (
         <EmptyState
           title={`No expenses in ${activeGroup.name}`}
-          description="Log your first shared expense above or load the sample Coorg trip group."
-          action={
-            <Button onClick={() => void replace(SAMPLE_MULTI_STATE)}>
-              <Sparkles className="h-4 w-4" />
-              Load Sample Group
-            </Button>
-          }
+          description="Log your first shared expense using the form above to compute group balances and UPI settlement transfers."
         />
       ) : (
         <Card className="overflow-hidden">
@@ -701,6 +662,8 @@ export const ExpenseSplitterModule: React.FC = () => {
             </table>
           </div>
         </Card>
+      )}
+      </>
       )}
     </ModuleShell>
   );

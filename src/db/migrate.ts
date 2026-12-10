@@ -36,17 +36,22 @@ export async function runDatabaseMigrations(options?: {
   const applySeed = options?.applySeed ?? true;
   const forceReapply = options?.forceReapply ?? true;
 
-  await executeMultiStatementSql(`
+  await executeMultiStatementSql(
+    `
     create extension if not exists pgcrypto;
     create table if not exists schema_migrations (
       filename text primary key,
       checksum text not null,
       applied_at timestamptz not null default now()
     );
-  `);
+  `,
+    { preferPooled: false },
+  );
 
   const existingRes = await executeSql<{ filename: string; checksum: string }>(
     'select filename, checksum from schema_migrations order by filename asc',
+    [],
+    { preferPooled: false },
   );
   const existingMap = new Map(existingRes.rows.map((r) => [r.filename, r.checksum]));
 
@@ -68,7 +73,7 @@ export async function runDatabaseMigrations(options?: {
       continue;
     }
 
-    await executeMultiStatementSql(sqlContent);
+    await executeMultiStatementSql(sqlContent, { preferPooled: false });
     await executeSql(
       `insert into schema_migrations (filename, checksum, applied_at)
        values ($1, $2, now())
@@ -76,6 +81,7 @@ export async function runDatabaseMigrations(options?: {
          checksum = excluded.checksum,
          applied_at = now()`,
       [filename, checksum],
+      { preferPooled: false },
     );
 
     if (alreadyExists) {
@@ -90,7 +96,7 @@ export async function runDatabaseMigrations(options?: {
     try {
       const seedSql = await fs.readFile(/*turbopackIgnore: true*/ seedFile, 'utf8');
       if (seedSql.trim()) {
-        await executeMultiStatementSql(seedSql);
+        await executeMultiStatementSql(seedSql, { preferPooled: false });
         seeded = true;
       }
     } catch {

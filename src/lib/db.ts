@@ -109,7 +109,7 @@ class HubDatabase extends Dexie {
   homeAttachments!: Table<HomeAttachment, string>;
 
   constructor() {
-    super('PersonalJyotirmoyHubDB');
+    super('PersonalRecordCacheDB');
     this.version(1).stores({
       moduleStates: 'moduleId, updatedAt',
       settings: 'key',
@@ -298,7 +298,7 @@ export async function exportAllData(passphrase?: string): Promise<string> {
   const payload: FullBackupPayload = {
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
-    origin: 'personal.jyotirmoyb.com',
+    origin: typeof window !== 'undefined' ? window.location.hostname || 'localhost' : 'localhost',
     moduleStates: await db.moduleStates.toArray(),
     settings: await db.settings.toArray(),
     favorites: await db.favorites.toArray(),

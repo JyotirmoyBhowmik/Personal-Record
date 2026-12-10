@@ -40,10 +40,13 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
   let validAdminHash = '';
 
   beforeAll(async () => {
+    process.env.DATABASE_URL = 'postgresql://pglite@pglite.local:5432/personal_record';
+    process.env.CONFIG_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+    process.env.SESSION_SECRET = 'golive_session_secret_32_characters_minimum';
     await ensureDatabaseMigrated();
     validSiteHash = await hashPassword('GoLiveSitePass!2026');
     validAdminHash = await hashPassword('GoLiveAdminPass!2026');
-  });
+  }, 20_000);
 
   beforeEach(async () => {
     process.env.SITE_PASSWORD_HASH = validSiteHash;
@@ -292,6 +295,7 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: 'https://personal.jyotirmoyb.com',
           'x-requested-with': 'fetch',
           'x-vercel-forwarded-for': ip,
         },
@@ -315,9 +319,12 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
     expect(unlockReport.released).toBe(true);
     expect(unlockReport.rowCount).toBeGreaterThanOrEqual(1);
 
-    // 3. Correct login succeeds and sets session cookie
+    // 3. Correct login succeeds and sets session cookie + per-session CSRF token
     const loginRes = await loginPost(makeLoginReq(testIp, 'GoLiveSitePass!2026'));
     expect(loginRes.status).toBe(200);
+    const loginJson = (await loginRes.json()) as { csrfToken?: string };
+    expect(typeof loginJson.csrfToken).toBe('string');
+    const csrfToken = loginJson.csrfToken || '';
     const setCookieHeader = loginRes.headers.get('set-cookie') || '';
     expect(setCookieHeader).toContain(`${SESSION_COOKIE_NAME}=`);
     const tokenMatch = setCookieHeader.match(new RegExp(`${SESSION_COOKIE_NAME}=([^;]+)`));
@@ -339,7 +346,7 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
     const healthJson = await authHealth.json();
     expect(healthJson.status).toBe('ok');
     expect(healthJson.dbConnected).toBe(true);
-    expect(healthJson.schemaVersion).toBe('0020_professional_business_ext.sql');
+    expect(healthJson.schemaVersion).toBe('0022_module_states_and_site_config.sql');
 
     // 5. Create and read back a record in Postgres repository
     const createdItem = await createOrUpsertModuleRecordServer('kitchen', {
@@ -359,6 +366,8 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
         method: 'POST',
         headers: {
           cookie: `${SESSION_COOKIE_NAME}=${sessionToken}`,
+          origin: 'https://personal.jyotirmoyb.com',
+          'x-csrf-token': csrfToken,
           'x-requested-with': 'fetch',
         },
       }),

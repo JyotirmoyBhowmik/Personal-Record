@@ -1,4 +1,9 @@
-import { db } from '../../lib/db';
+import {
+  canSyncWithServer,
+  deleteRecordFromPostgresApi,
+  fetchCollectionFromPostgresApi,
+  syncRecordToPostgresApi,
+} from '../../lib/postgres-sync-helper';
 import type {
   ListEntryData,
   NoteColorLabel,
@@ -14,10 +19,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export type VaultNotePgType = 'note' | 'number' | 'checklist' | 'contact' | 'credentials';
 export type VaultNotePgStatus = 'active' | 'locked' | 'trashed';
-
-function canSyncWithServer(): boolean {
-  return typeof window !== 'undefined' && typeof fetch === 'function';
-}
 
 function toIsoTimestamp(val: unknown): string {
   if (val instanceof Date && !Number.isNaN(val.getTime())) return val.toISOString();
@@ -256,59 +257,27 @@ export function mapPgRowToNoteEntry(row: Record<string, unknown>): NoteEntry {
   return base;
 }
 
-export async function syncNoteEntryToPostgres(entry: NoteEntry): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    const payload = mapNoteEntryToPgPayload(entry);
-    const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
-    if (id) {
-      const patchRes = await fetch(`/api/notes-vault/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-      if (patchRes.ok) return;
-      if (patchRes.status !== 404) return;
-    }
-    await fetch('/api/notes-vault', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    // Offline-safe non-blocking sync
-  }
+export async function syncNoteEntryToPostgres(entry: NoteEntry): Promise<NoteEntry> {
+  if (!canSyncWithServer()) return entry;
+  const payload = mapNoteEntryToPgPayload(entry);
+  const saved = await syncRecordToPostgresApi('notes-vault', payload);
+  return saved ? mapPgRowToNoteEntry(saved) : entry;
 }
 
 export async function deleteNoteEntryFromPostgres(id: string): Promise<void> {
   if (!canSyncWithServer() || !UUID_RE.test(id)) return;
-  try {
-    await fetch(`/api/notes-vault/${encodeURIComponent(id)}?hard=true`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-  } catch {
-    // Offline-safe
-  }
+  await deleteRecordFromPostgresApi('notes-vault', id, true);
 }
 
-export async function hydrateNotesVaultFromPostgres(): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    const res = await fetch('/api/notes-vault?limit=500&includeArchived=true', {
-      credentials: 'include',
-    });
-    if (!res.ok) return;
-    const json = (await res.json()) as { items?: Record<string, unknown>[] };
-    if (Array.isArray(json.items) && json.items.length > 0) {
-      const mapped = json.items.map(mapPgRowToNoteEntry);
-      if (mapped.length > 0) {
-        await db.notesEntries.bulkPut(mapped);
-      }
-    }
-  } catch {
-    // Offline-safe
-  }
+export async function fetchNotesVaultFromPostgres(): Promise<NoteEntry[]> {
+  const rows = await fetchCollectionFromPostgresApi(
+    'notes-vault',
+    'pageSize=200&includeArchived=true',
+  );
+  if (!rows) return [];
+  return rows.map(mapPgRowToNoteEntry);
+}
+
+export async function hydrateNotesVaultFromPostgres(): Promise<NoteEntry[]> {
+  return fetchNotesVaultFromPostgres();
 }

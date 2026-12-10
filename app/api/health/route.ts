@@ -1,59 +1,103 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { checkRateLimit } from '../../../api/_lib/security';
-import { executeSql, isNeonConfigured } from '../../../src/db/index';
+import { executeSql, isDatabaseUnavailableError, isNeonConfigured } from '../../../src/db/index';
 import { ensureDatabaseMigrated } from '../../../src/db/migrate';
-import { getNextClientIp } from '../../../src/lib/api-guard';
-import { verifyDatabaseSession } from '../../../src/lib/auth-server';
+import { requireApiAccess } from '../../../src/lib/api-guard';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
-  const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'health-check', 30, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      { error: 'Rate limit exceeded.' },
-      { status: 429, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 1,
+    requireCsrf: false,
+    routeKey: 'health-check',
+    maxPerMinute: 60,
+  });
+  if (!guard.ok) return guard.response;
 
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Authentication required.' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
+  const { session } = guard;
   const startedAt = Date.now();
-  let dbConnected = false;
-  let schemaVersion = '0020_professional_business_ext.sql';
+
   try {
     await ensureDatabaseMigrated();
-    const res = await executeSql<{ filename: string }>(
-      `select filename from schema_migrations order by filename desc limit 1`,
-    );
-    dbConnected = true;
-    if (res.rows[0]?.filename) {
-      schemaVersion = res.rows[0].filename;
-    }
-  } catch {
-    dbConnected = false;
-  }
-  const dbLatencyMs = Math.max(1, Date.now() - startedAt);
 
-  return NextResponse.json(
-    {
-      status: dbConnected ? 'ok' : 'degraded',
-      sessionId: session.id,
-      role: session.role,
-      dbConnected,
-      dbDriver: isNeonConfigured() ? 'neon-postgres' : 'pglite-postgres',
-      dbLatencyMs,
-      schemaVersion,
-      timestamp: new Date().toISOString(),
-    },
-    { headers: { 'Cache-Control': 'no-store' } },
-  );
+    const [migrationRes, outboxRes, cronRes] = await Promise.all([
+      executeSql<{ filename: string; applied_at: string }>(
+        `select filename, applied_at from schema_migrations order by filename desc limit 1`,
+      ),
+      executeSql<{ status: string; cnt: number }>(
+        `select status, count(*)::int as cnt from notifications_outbox group by status`,
+      ),
+      executeSql<{ value: string | null }>(
+        `select value from app_settings where key = 'cron.last_daily_run' limit 1`,
+      ),
+    ]);
+
+    const schemaVersion = migrationRes.rows[0]?.filename ?? 'unknown';
+    const counts = new Map(outboxRes.rows.map((r) => [r.status, Number(r.cnt)]));
+    const pending = counts.get('pending') ?? 0;
+    const sending = counts.get('sending') ?? 0;
+    const failed = counts.get('failed') ?? 0;
+    const sent = counts.get('sent') ?? 0;
+
+    let lastCronRun: {
+      ranAt: string | null;
+      alertsFound?: number;
+      outboxQueued?: number;
+      sent?: number;
+      failed?: number;
+    } = { ranAt: null };
+    try {
+      const rawCron = cronRes.rows[0]?.value;
+      if (rawCron) lastCronRun = JSON.parse(rawCron);
+    } catch {
+      lastCronRun = { ranAt: null };
+    }
+
+    const dbLatencyMs = Math.max(1, Date.now() - startedAt);
+
+    return NextResponse.json(
+      {
+        status: 'ok',
+        sessionId: session.sid,
+        role: session.role,
+        dbConnected: true,
+        dbDriver: isNeonConfigured() ? 'neon-postgres' : 'pglite-test',
+        dbLatencyMs,
+        schemaVersion,
+        lastCronRun,
+        outboxBacklog: {
+          pending,
+          sending,
+          failed,
+          sent,
+          totalPending: pending + sending,
+        },
+        timestamp: new Date().toISOString(),
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  } catch (err) {
+    const unavailable = isDatabaseUnavailableError(err);
+    const dbLatencyMs = Math.max(1, Date.now() - startedAt);
+    return NextResponse.json(
+      {
+        status: 'error',
+        error: unavailable
+          ? 'Database unavailable or DATABASE_URL missing.'
+          : 'Database health check failed.',
+        code: unavailable ? 'DB_UNAVAILABLE' : 'HEALTH_CHECK_FAILED',
+        sessionId: session.sid,
+        role: session.role,
+        dbConnected: false,
+        dbDriver: isNeonConfigured() ? 'neon-postgres' : 'unconfigured',
+        dbLatencyMs,
+        schemaVersion: null,
+        lastCronRun: { ranAt: null },
+        outboxBacklog: { pending: 0, sending: 0, failed: 0, sent: 0, totalPending: 0 },
+        timestamp: new Date().toISOString(),
+      },
+      { status: 503, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
 }

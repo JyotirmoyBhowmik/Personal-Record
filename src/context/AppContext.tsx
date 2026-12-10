@@ -1,16 +1,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getSetting, setSetting, toggleFavoriteModule } from '../lib/db';
-import { hashPin, verifyPin } from '../lib/crypto';
+import {
+  apiFetch,
+  clearClientCsrfToken,
+  clearClientDbError,
+  getClientDbError,
+  reportClientDbError,
+  setClientCsrfToken,
+} from '../lib/csrf-client';
 import { MODULE_REGISTRY_BY_ID } from '../core/moduleRegistry';
 
 export type ThemeMode = 'light' | 'dark';
-
-export interface PinConfig {
-  enabled: boolean;
-  hash: string;
-  salt: string;
-}
 
 export interface NotificationPrefs {
   email: string;
@@ -31,6 +32,23 @@ export interface HomePreferences {
   visibleSections: HomeSectionVisibility;
 }
 
+export interface ServerLevel2Status {
+  loaded: boolean;
+  unlocked: boolean;
+  expired: boolean;
+  configured: boolean;
+  expiresAt: string | null;
+  remainingSeconds: number;
+}
+
+export interface ServerLevel3Status {
+  elevated: boolean;
+  expired: boolean;
+  expiresAt: string | null;
+  remainingSeconds: number;
+  adminPasswordConfigured: boolean;
+}
+
 export const DEFAULT_HOME_PREFS: HomePreferences = {
   defaultLandingRoute: '/',
   visibleSections: {
@@ -42,16 +60,37 @@ export const DEFAULT_HOME_PREFS: HomePreferences = {
   },
 };
 
+const DEFAULT_LEVEL2_STATUS: ServerLevel2Status = {
+  loaded: false,
+  unlocked: false,
+  expired: false,
+  configured: false,
+  expiresAt: null,
+  remainingSeconds: 0,
+};
+
+const DEFAULT_LEVEL3_STATUS: ServerLevel3Status = {
+  elevated: false,
+  expired: false,
+  expiresAt: null,
+  remainingSeconds: 0,
+  adminPasswordConfigured: true,
+};
+
 interface AppContextValue {
   theme: ThemeMode;
   toggleTheme: () => void;
   setThemeMode: (mode: ThemeMode) => void;
-  pinConfig: PinConfig | null;
-  pinUnlocked: boolean;
-  setPin: (newPin: string) => Promise<void>;
-  disablePin: () => Promise<void>;
-  unlockWithPin: (candidatePin: string) => Promise<boolean>;
-  lockSession: () => void;
+  siteName: string;
+  siteDomain: string;
+  dbError: string | null;
+  clearDbError: () => void;
+  csrfToken: string | null;
+  level2Status: ServerLevel2Status;
+  level3Status: ServerLevel3Status;
+  refreshAuthSession: () => Promise<void>;
+  unlockSensitiveModules: (code: string) => Promise<{ ok: boolean; error?: string; status?: number }>;
+  lockSensitiveModules: () => Promise<void>;
   notificationPrefs: NotificationPrefs;
   saveNotificationPrefs: (prefs: NotificationPrefs) => Promise<void>;
   homePrefs: HomePreferences;
@@ -91,8 +130,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  const [pinConfig, setPinConfig] = useState<PinConfig | null>(null);
-  const [pinUnlocked, setPinUnlocked] = useState(false);
+  const [csrfToken, setCsrfToken] = useState<string | null>(null);
+  const [siteName, setSiteName] = useState<string>('Personal Hub');
+  const [siteDomain, setSiteDomain] = useState<string>('');
+  const [dbError, setDbError] = useState<string | null>(() => getClientDbError());
+  const [level2Status, setLevel2Status] = useState<ServerLevel2Status>(DEFAULT_LEVEL2_STATUS);
+  const [level3Status, setLevel3Status] = useState<ServerLevel3Status>(DEFAULT_LEVEL3_STATUS);
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(DEFAULT_NOTIF);
   const [homePrefs, setHomePrefs] = useState<HomePreferences>(DEFAULT_HOME_PREFS);
   const [homePrefsLoaded, setHomePrefsLoaded] = useState(false);
@@ -115,6 +158,106 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const favorites = useLiveQuery(() => db.favorites.toArray(), [], []);
 
+  const refreshAuthSession = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/session', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'fetch' },
+      });
+      if (res.status === 503) {
+        const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+        const msg =
+          errBody.error ||
+          'Database unreachable or DATABASE_URL missing. Writes are disabled.';
+        reportClientDbError(msg);
+        setDbError(msg);
+        setLevel2Status({ ...DEFAULT_LEVEL2_STATUS, loaded: true });
+        return;
+      }
+      if (!res.ok) {
+        clearClientCsrfToken();
+        setCsrfToken(null);
+        setLevel2Status({ ...DEFAULT_LEVEL2_STATUS, loaded: true });
+        setLevel3Status(DEFAULT_LEVEL3_STATUS);
+        return;
+      }
+      const data = (await res.json()) as {
+        csrfToken?: string | null;
+        siteName?: string;
+        siteDomain?: string;
+        dbConnected?: boolean;
+        level2?: Partial<ServerLevel2Status> | null;
+        level3?: Partial<ServerLevel3Status> | null;
+      };
+      if (data.dbConnected === false) {
+        const msg = 'Database unreachable or DATABASE_URL missing. Writes are disabled.';
+        reportClientDbError(msg);
+        setDbError(msg);
+      } else {
+        clearClientDbError();
+        setDbError(null);
+      }
+      if (typeof data.siteName === 'string' && data.siteName.trim()) {
+        setSiteName(data.siteName.trim());
+      }
+      if (typeof data.siteDomain === 'string') {
+        setSiteDomain(data.siteDomain.trim());
+      }
+      const tok = typeof data.csrfToken === 'string' && data.csrfToken ? data.csrfToken : null;
+      setClientCsrfToken(tok);
+      setCsrfToken(tok);
+      if (tok) {
+        // Hydrate UI favorites from Postgres module_states
+        void fetch('/api/module-state/ui-favorites', {
+          method: 'GET',
+          credentials: 'include',
+          headers: { 'X-Requested-With': 'fetch' },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then(async (favJson: { hasState?: boolean; data?: { pinnedOrder?: string[] } } | null) => {
+            if (favJson?.hasState && Array.isArray(favJson.data?.pinnedOrder)) {
+              const ids = favJson.data.pinnedOrder.map(String);
+              setPinnedOrder(ids);
+              await setSetting('pinnedOrder', ids);
+              await db.favorites.clear();
+              if (ids.length > 0) {
+                await db.favorites.bulkPut(
+                  ids.map((id) => ({ moduleId: id, addedAt: new Date().toISOString() })),
+                );
+              }
+            }
+          })
+          .catch(() => {});
+      }
+      if (data.level2) {
+        setLevel2Status({
+          loaded: true,
+          unlocked: Boolean(data.level2.unlocked),
+          expired: Boolean(data.level2.expired),
+          configured: Boolean(data.level2.configured),
+          expiresAt: data.level2.expiresAt ?? null,
+          remainingSeconds: Number(data.level2.remainingSeconds ?? 0),
+        });
+      } else {
+        setLevel2Status({ ...DEFAULT_LEVEL2_STATUS, loaded: true });
+      }
+      if (data.level3) {
+        setLevel3Status({
+          elevated: Boolean(data.level3.elevated),
+          expired: Boolean(data.level3.expired),
+          expiresAt: data.level3.expiresAt ?? null,
+          remainingSeconds: Number(data.level3.remainingSeconds ?? 0),
+          adminPasswordConfigured: data.level3.adminPasswordConfigured !== false,
+        });
+      }
+    } catch {
+      reportClientDbError('Cannot reach backend server or database. Writes are disabled.');
+      setDbError('Cannot reach backend server or database. Writes are disabled.');
+      setLevel2Status((prev) => ({ ...prev, loaded: true }));
+    }
+  }, []);
+
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -131,13 +274,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [theme]);
 
   useEffect(() => {
-    void getSetting<PinConfig | null>('pinConfig', null)
-      .then((cfg) => {
-        if (cfg && cfg.enabled) {
-          setPinConfig(cfg);
-        }
-      })
-      .catch(() => {});
+    // Purge legacy client-side PIN storage from browser IndexedDB
+    void db.settings.delete('pinConfig').catch(() => {});
+    void refreshAuthSession();
+
+    const onLevel2Required = () => {
+      setLevel2Status((prev) => ({
+        ...prev,
+        loaded: true,
+        unlocked: false,
+        expired: true,
+        expiresAt: null,
+        remainingSeconds: 0,
+      }));
+      void refreshAuthSession();
+    };
+    const onLevel3Required = () => {
+      setLevel3Status((prev) => ({
+        ...prev,
+        elevated: false,
+        expired: true,
+        expiresAt: null,
+        remainingSeconds: 0,
+      }));
+    };
+
+    const onDbError = (ev: Event) => {
+      const custom = ev as CustomEvent<{ message?: string }>;
+      setDbError(
+        custom.detail?.message ||
+          'Database unreachable or DATABASE_URL missing. Writes are disabled.',
+      );
+    };
+    const onDbRecovered = () => {
+      setDbError(null);
+    };
+
+    window.addEventListener('pr:level2-required', onLevel2Required);
+    window.addEventListener('pr:level3-required', onLevel3Required);
+    window.addEventListener('pr:db-error', onDbError);
+    window.addEventListener('pr:db-recovered', onDbRecovered);
+    return () => {
+      window.removeEventListener('pr:level2-required', onLevel2Required);
+      window.removeEventListener('pr:level3-required', onLevel3Required);
+      window.removeEventListener('pr:db-error', onDbError);
+      window.removeEventListener('pr:db-recovered', onDbRecovered);
+    };
+  }, [refreshAuthSession]);
+
+  // Enforce 5-minute idle re-prompt timer on client side synced with server expiry
+  useEffect(() => {
+    if (!level2Status.unlocked || !level2Status.expiresAt) return;
+    const expiryMs = Date.parse(level2Status.expiresAt);
+    if (!Number.isFinite(expiryMs)) return;
+    const delay = Math.max(250, expiryMs - Date.now() + 250);
+    const timer = window.setTimeout(() => {
+      void refreshAuthSession();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [level2Status.unlocked, level2Status.expiresAt, refreshAuthSession]);
+
+  useEffect(() => {
     void getSetting<NotificationPrefs>('notificationPrefs', DEFAULT_NOTIF)
       .then((p) => {
         setNotificationPrefs({ ...DEFAULT_NOTIF, ...p });
@@ -189,35 +386,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTheme(mode);
   }, []);
 
-  const setPin = useCallback(async (newPin: string) => {
-    if (!/^\d{4,8}$/.test(newPin)) {
-      throw new Error('PIN must be 4 to 8 digits.');
-    }
-    const { hash, salt } = await hashPin(newPin);
-    const cfg: PinConfig = { enabled: true, hash, salt };
-    await setSetting('pinConfig', cfg);
-    setPinConfig(cfg);
-    setPinUnlocked(true);
-  }, []);
-
-  const disablePin = useCallback(async () => {
-    await setSetting('pinConfig', null);
-    setPinConfig(null);
-    setPinUnlocked(false);
-  }, []);
-
-  const unlockWithPin = useCallback(
-    async (candidatePin: string) => {
-      if (!pinConfig || !pinConfig.enabled) return true;
-      const ok = await verifyPin(candidatePin, pinConfig.hash, pinConfig.salt);
-      if (ok) setPinUnlocked(true);
-      return ok;
+  const unlockSensitiveModules = useCallback(
+    async (code: string): Promise<{ ok: boolean; error?: string; status?: number }> => {
+      try {
+        const res = await apiFetch('/api/auth/sensitive', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          expiresAt?: string;
+          remainingSeconds?: number;
+        };
+        if (res.ok && data.ok) {
+          setLevel2Status({
+            loaded: true,
+            unlocked: true,
+            expired: false,
+            configured: true,
+            expiresAt: data.expiresAt ?? null,
+            remainingSeconds: Number(data.remainingSeconds ?? 300),
+          });
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('pr:level2-unlocked'));
+          }
+          return { ok: true };
+        }
+        return {
+          ok: false,
+          status: res.status,
+          error: data.error || 'Incorrect sensitive module unlock code.',
+        };
+      } catch {
+        return { ok: false, error: 'Could not reach server to verify unlock code.' };
+      }
     },
-    [pinConfig],
+    [],
   );
 
-  const lockSession = useCallback(() => {
-    setPinUnlocked(false);
+  const lockSensitiveModules = useCallback(async () => {
+    try {
+      await apiFetch('/api/auth/sensitive', { method: 'DELETE' });
+    } catch {
+      // ignore network error; still lock UI immediately
+    }
+    setLevel2Status((prev) => ({
+      ...prev,
+      loaded: true,
+      unlocked: false,
+      expired: false,
+      expiresAt: null,
+      remainingSeconds: 0,
+    }));
   }, []);
 
   const saveNotificationPrefs = useCallback(async (prefs: NotificationPrefs) => {
@@ -246,15 +468,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const togglePinModule = useCallback(
     async (moduleId: string) => {
       const nowPinned = await toggleFavoriteModule(moduleId);
+      let updatedOrder: string[] = [];
       setPinnedOrder((prev) => {
         const next = nowPinned
           ? prev.includes(moduleId)
             ? prev
             : [...prev, moduleId]
           : prev.filter((id) => id !== moduleId);
+        updatedOrder = next;
         void setSetting('pinnedOrder', next);
         return next;
       });
+      void apiFetch('/api/module-state/ui-favorites', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { pinnedOrder: updatedOrder } }),
+      }).catch(() => {});
       return nowPinned;
     },
     [],
@@ -269,6 +498,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       current.splice(toIndex, 0, moved);
       setPinnedOrder(current);
       await setSetting('pinnedOrder', current);
+      await apiFetch('/api/module-state/ui-favorites', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { pinnedOrder: current } }),
+      });
     },
     [pinnedIds],
   );
@@ -288,12 +522,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         theme,
         toggleTheme,
         setThemeMode,
-        pinConfig,
-        pinUnlocked,
-        setPin,
-        disablePin,
-        unlockWithPin,
-        lockSession,
+        siteName,
+        siteDomain,
+        dbError,
+        clearDbError: () => {
+          clearClientDbError();
+          setDbError(null);
+        },
+        csrfToken,
+        level2Status,
+        level3Status,
+        refreshAuthSession,
+        unlockSensitiveModules,
+        lockSensitiveModules,
         notificationPrefs,
         saveNotificationPrefs,
         homePrefs,

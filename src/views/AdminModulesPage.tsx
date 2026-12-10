@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import JSZip from 'jszip';
 import {
   Activity,
   ArrowDown,
@@ -52,10 +51,11 @@ import {
   recordAuditEvent,
   type AuditLogEntry,
 } from '../core/audit';
-import { syncLocalDatabaseToPostgres } from '../core/repository';
-import { exportVersionedBackup } from '../core/backup';
 import { SettingsPage } from './SettingsPage';
 import { Button, Card, Input } from '../components/ui/primitives';
+import { useApp } from '../context/AppContext';
+import { apiFetch } from '../lib/csrf-client';
+import { DEFAULT_SENSITIVE_MODULE_IDS } from '../lib/sensitive-modules';
 import { cn, downloadTextFile } from '../lib/utils';
 import {
   DEFAULT_ALERT_RULES,
@@ -67,19 +67,23 @@ import {
 
 type AdminTabId =
   | 'admin-dashboard'
-  | 'admin-alerts'
+  | 'admin-settings'
+  | 'admin-backup'
   | 'admin-security'
+  | 'admin-alerts'
   | 'admin-modules'
   | 'admin-data'
   | 'admin-audit'
   | 'admin-reference-data';
 
 function resolveAdminTab(pathname: string): AdminTabId {
-  if (pathname === '/admin/email-alerts') return 'admin-alerts';
+  if (pathname === '/admin/settings') return 'admin-settings';
+  if (pathname === '/admin/backup') return 'admin-backup';
   if (pathname === '/admin/security') return 'admin-security';
+  if (pathname === '/admin/email' || pathname === '/admin/email-alerts') return 'admin-alerts';
   if (pathname === '/admin/modules') return 'admin-modules';
-  if (pathname === '/admin/data' || pathname === '/admin/settings') return 'admin-data';
-  if (pathname === '/admin/audit-log') return 'admin-audit';
+  if (pathname === '/admin/data') return 'admin-data';
+  if (pathname === '/admin/audit' || pathname === '/admin/audit-log') return 'admin-audit';
   if (pathname === '/admin/reference-data') return 'admin-reference-data';
   return 'admin-dashboard';
 }
@@ -115,24 +119,66 @@ const SourceBadge: React.FC<{ source?: SettingSource }> = ({ source = 'default' 
 
 export const AdminModulesPage: React.FC = () => {
   const location = useLocation();
+  const { refreshAuthSession } = useApp();
   const activeTab = useMemo(() => resolveAdminTab(location.pathname), [location.pathname]);
 
-  // 15-Minute Admin Elevation state
+  // 15-Minute Admin Elevation state (defaults un-elevated until server confirms Level 3)
   const [elevation, setElevation] = useState<{
+    loaded: boolean;
     elevated: boolean;
     expired: boolean;
     expiresAt: string | null;
     remainingSeconds: number;
     adminPasswordConfigured: boolean;
   }>({
-    elevated: true,
+    loaded: false,
+    elevated: false,
     expired: false,
     expiresAt: null,
-    remainingSeconds: 900,
-    adminPasswordConfigured: false,
+    remainingSeconds: 0,
+    adminPasswordConfigured: true,
   });
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [elevating, setElevating] = useState(false);
+
+  // Settings & Step-Up state
+  const [sitePasswordHint, setSitePasswordHint] = useState('');
+  const [hintStepUpPassword, setHintStepUpPassword] = useState('');
+  const [savingHint, setSavingHint] = useState(false);
+  const [sensitiveUnlockConfigured, setSensitiveUnlockConfigured] = useState(false);
+  const [newUnlockCode, setNewUnlockCode] = useState('');
+  const [confirmUnlockCode, setConfirmUnlockCode] = useState('');
+  const [unlockStepUpPassword, setUnlockStepUpPassword] = useState('');
+  const [savingUnlockCode, setSavingUnlockCode] = useState(false);
+  const [subnetStepUpPassword, setSubnetStepUpPassword] = useState('');
+  const [siteNameInput, setSiteNameInput] = useState('');
+  const [siteDomainInput, setSiteDomainInput] = useState('');
+  const [geminiApiKeyInput, setGeminiApiKeyInput] = useState('');
+  const [virusTotalKeyInput, setVirusTotalKeyInput] = useState('');
+  const [aiDailyLimitInput, setAiDailyLimitInput] = useState('40');
+  const [savingConfigSettings, setSavingConfigSettings] = useState(false);
+
+  // Server Backup & Step-Up Restore state
+  const [backupExportPassphrase, setBackupExportPassphrase] = useState('');
+  const [backupExportStepUp, setBackupExportStepUp] = useState('');
+  const [backupImportRaw, setBackupImportRaw] = useState<string>('');
+  const [backupImportPassphrase, setBackupImportPassphrase] = useState('');
+  const [backupRestoreStepUp, setBackupRestoreStepUp] = useState('');
+  const [backupRestoreStrategy, setBackupRestoreStrategy] = useState<'skip_existing' | 'update_existing'>('skip_existing');
+  const [backupPreviewReport, setBackupPreviewReport] = useState<{
+    totals: { adds: number; updates: number; skips: number; totalProcessed: number };
+    byModule: Array<{ moduleSlug: string; tableName: string; adds: number; updates: number; skips: number }>;
+    encrypted: boolean;
+  } | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const backupFileRef = useRef<HTMLInputElement>(null);
+
+  // Purge / Delete All Data step-up state
+  const [purgeStepUpPassword, setPurgeStepUpPassword] = useState('');
+  const [deleteAllConfirmText, setDeleteAllConfirmText] = useState('');
+  const [deleteAllStepUpPassword, setDeleteAllStepUpPassword] = useState('');
+  const [deletingAllData, setDeletingAllData] = useState(false);
+  const [auditLevelFilter, setAuditLevelFilter] = useState<'all' | 'level2' | 'level3'>('all');
 
   // Overview API state
   const [dashboard, setDashboard] = useState<{
@@ -200,8 +246,8 @@ export const AdminModulesPage: React.FC = () => {
   const [smtpUsername, setSmtpUsername] = useState('');
   const [smtpPasswordInput, setSmtpPasswordInput] = useState('');
   const [resendApiKeyInput, setResendApiKeyInput] = useState('');
-  const [fromName, setFromName] = useState('Personal-Record Hub');
-  const [emailFrom, setEmailFrom] = useState('alerts@personal.jyotirmoyb.com');
+  const [fromName, setFromName] = useState('Personal Hub');
+  const [emailFrom, setEmailFrom] = useState('');
   const [replyTo, setReplyTo] = useState('');
   const [emailTo, setEmailTo] = useState('');
   const [emailChannelEnabled, setEmailChannelEnabled] = useState(true);
@@ -333,8 +379,8 @@ export const AdminModulesPage: React.FC = () => {
     const sec = map['alerts.smtp.security']?.value;
     setSmtpSecurity(sec === 'tls' || sec === 'none' ? sec : 'starttls');
     setSmtpUsername(map['alerts.smtp.username']?.value || '');
-    setFromName(map['alerts.from_name']?.value || 'Personal-Record Hub');
-    setEmailFrom(map['alerts.email_from']?.value || 'alerts@personal.jyotirmoyb.com');
+    setFromName(map['alerts.from_name']?.value || 'Personal Hub');
+    setEmailFrom(map['alerts.email_from']?.value || '');
     setReplyTo(map['alerts.reply_to']?.value || '');
     setEmailTo(map['alerts.email_to']?.value || '');
     setEmailChannelEnabled(map['alerts.channels.email_enabled']?.value !== 'false');
@@ -349,40 +395,103 @@ export const AdminModulesPage: React.FC = () => {
   };
 
   const refreshAdminData = async () => {
-    const [disabled, localOverrides, diag, localAudit] = await Promise.all([
-      getDisabledModuleIds(),
-      getModuleOverridesMap(),
-      getStorageDiagnostics(),
-      listAuditEvents(150),
-    ]);
-    setDisabledIds(disabled);
-    setModuleOverrides(localOverrides);
-    setStorageDiag(diag);
-    setLocalAuditEntries(localAudit);
-
     try {
+      const elevRes = await apiFetch('/api/admin/elevate');
+      if (!elevRes.ok) {
+        setElevation((prev) => ({ ...prev, loaded: true, elevated: false }));
+        return;
+      }
+      const elevData = (await elevRes.json()) as {
+        elevated?: boolean;
+        expired?: boolean;
+        expiresAt?: string | null;
+        remainingSeconds?: number;
+        adminPasswordConfigured?: boolean;
+      };
+      setElevation({
+        loaded: true,
+        elevated: Boolean(elevData.elevated),
+        expired: Boolean(elevData.expired),
+        expiresAt: elevData.expiresAt ?? null,
+        remainingSeconds: Number(elevData.remainingSeconds ?? 0),
+        adminPasswordConfigured: elevData.adminPasswordConfigured !== false,
+      });
+      if (!elevData.elevated) {
+        return;
+      }
+
+      const [disabled, localOverrides, diag, localAudit] = await Promise.all([
+        getDisabledModuleIds(),
+        getModuleOverridesMap(),
+        getStorageDiagnostics(),
+        listAuditEvents(150),
+      ]);
+      setDisabledIds(disabled);
+      setModuleOverrides(localOverrides);
+      setStorageDiag(diag);
+      setLocalAuditEntries(localAudit);
+
       const qs = new URLSearchParams();
       if (auditActorFilter.trim()) qs.set('actor', auditActorFilter.trim());
       if (auditActionFilter.trim()) qs.set('action', auditActionFilter.trim());
       if (auditDateFrom.trim()) qs.set('from', auditDateFrom.trim());
       if (auditDateTo.trim()) qs.set('to', auditDateTo.trim());
 
-      const [ovRes, secRes] = await Promise.all([
-        fetch(`/api/admin/overview?${qs.toString()}`, {
-          headers: { 'X-Requested-With': 'fetch' },
-        }),
-        fetch('/api/admin/security', {
-          headers: { 'X-Requested-With': 'fetch' },
-        }),
+      const [ovRes, secRes, healthRes] = await Promise.all([
+        apiFetch(`/api/admin/overview?${qs.toString()}`),
+        apiFetch('/api/admin/security'),
+        apiFetch('/api/health'),
       ]);
+
+      if (healthRes.ok) {
+        const hData = (await healthRes.json()) as {
+          dbConnected?: boolean;
+          dbDriver?: string;
+          dbLatencyMs?: number;
+          schemaVersion?: string;
+          lastCronRun?: typeof dashboard.lastCronRun;
+          outboxBacklog?: {
+            pending?: number;
+            sending?: number;
+            failed?: number;
+            sent?: number;
+            totalPending?: number;
+          };
+        };
+        setDashboard((prev) => ({
+          ...prev,
+          dbConnected: Boolean(hData.dbConnected),
+          dbDriver: hData.dbDriver || prev.dbDriver,
+          dbLatencyMs: Number(hData.dbLatencyMs ?? prev.dbLatencyMs),
+          schemaVersion: hData.schemaVersion || prev.schemaVersion,
+          lastCronRun: hData.lastCronRun || prev.lastCronRun,
+          pendingOutboxCount: Number(hData.outboxBacklog?.totalPending ?? prev.pendingOutboxCount),
+          failedOutboxCount: Number(hData.outboxBacklog?.failed ?? prev.failedOutboxCount),
+          sentOutboxCount: Number(hData.outboxBacklog?.sent ?? prev.sentOutboxCount),
+        }));
+      }
+
+      if (ovRes.status === 403 || secRes.status === 403) {
+        setElevation((prev) => ({ ...prev, loaded: true, elevated: false, expired: true }));
+        return;
+      }
 
       if (ovRes.ok) {
         const ovData = await ovRes.json();
-        if (ovData.elevation) setElevation(ovData.elevation);
+        if (ovData.elevation) {
+          setElevation((prev) => ({ ...prev, loaded: true, ...ovData.elevation }));
+        }
         if (ovData.dashboard) setDashboard(ovData.dashboard);
+        if (typeof ovData.sitePasswordHint === 'string') setSitePasswordHint(ovData.sitePasswordHint);
+        if (typeof ovData.sensitiveUnlockConfigured === 'boolean') {
+          setSensitiveUnlockConfigured(ovData.sensitiveUnlockConfigured);
+        }
         if (ovData.settings) {
           setSettingsMap(ovData.settings);
           hydrateEmailSettingsFromMap(ovData.settings, ovData.alertRules);
+          setSiteNameInput(ovData.settings['app.site_name']?.value || 'Personal Hub');
+          setSiteDomainInput(ovData.settings['app.site_domain']?.value || '');
+          setAiDailyLimitInput(ovData.settings['ai.daily_limit']?.value || '40');
         }
         if (ovData.referenceData) setReferenceData(ovData.referenceData);
         if (ovData.envOnlyKeys) setEnvOnlyKeys(ovData.envOnlyKeys);
@@ -399,6 +508,10 @@ export const AdminModulesPage: React.FC = () => {
       if (secRes.ok) {
         const sData = await secRes.json();
         setSecData(sData);
+        if (typeof sData.sitePasswordHint === 'string') setSitePasswordHint(sData.sitePasswordHint);
+        if (typeof sData.sensitiveUnlockConfigured === 'boolean') {
+          setSensitiveUnlockConfigured(sData.sensitiveUnlockConfigured);
+        }
         if (sData.config) {
           setPolicyAttempts(sData.config.maxLoginAttempts);
           setPolicyWindowMin(sData.config.failureWindowMinutes);
@@ -407,12 +520,17 @@ export const AdminModulesPage: React.FC = () => {
         }
       }
     } catch {
-      // Offline fallback
+      setElevation((prev) => ({ ...prev, loaded: true }));
     }
   };
 
   useEffect(() => {
     void refreshAdminData();
+    const onLevel3Required = () => {
+      setElevation((prev) => ({ ...prev, loaded: true, elevated: false, expired: true }));
+    };
+    window.addEventListener('pr:level3-required', onLevel3Required);
+    return () => window.removeEventListener('pr:level3-required', onLevel3Required);
   }, [location.pathname]);
 
   const handleElevateAdmin = async (e: React.FormEvent) => {
@@ -420,12 +538,9 @@ export const AdminModulesPage: React.FC = () => {
     if (!adminPasswordInput.trim()) return;
     setElevating(true);
     try {
-      const res = await fetch('/api/admin/elevate', {
+      const res = await apiFetch('/api/admin/elevate', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: adminPasswordInput }),
       });
       const data = (await res.json()) as {
@@ -437,6 +552,7 @@ export const AdminModulesPage: React.FC = () => {
       if (res.ok && data.ok) {
         setAdminPasswordInput('');
         toast.success('Admin session elevated for 15 minutes of activity.');
+        await refreshAuthSession();
         await refreshAdminData();
       } else {
         toast.error(data.error || 'Incorrect admin password.');
@@ -449,24 +565,19 @@ export const AdminModulesPage: React.FC = () => {
   };
 
   const handleDropElevation = async () => {
-    await fetch('/api/admin/elevate', {
-      method: 'DELETE',
-      headers: { 'X-Requested-With': 'fetch' },
-    });
+    await apiFetch('/api/admin/elevate', { method: 'DELETE' });
+    setElevation((prev) => ({ ...prev, elevated: false, expired: false, expiresAt: null, remainingSeconds: 0 }));
     toast.info('Admin elevation dropped.');
-    await refreshAdminData();
+    await refreshAuthSession();
   };
 
   const handleSaveEmailAlerts = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingAlerts(true);
     try {
-      const res = await fetch('/api/admin/overview', {
+      const res = await apiFetch('/api/admin/overview', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'save-email-alerts',
           payload: {
@@ -518,12 +629,9 @@ export const AdminModulesPage: React.FC = () => {
     setSendingTestEmail(true);
     setTestEmailFeedback(null);
     try {
-      const res = await fetch('/api/admin/overview', {
+      const res = await apiFetch('/api/admin/overview', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'send-test-email',
           recipient: testEmailRecipient.trim() || undefined,
@@ -591,12 +699,9 @@ export const AdminModulesPage: React.FC = () => {
     setModuleOverrides(nextOverrides);
     await setModuleOverridesMap(nextOverrides);
     try {
-      await fetch('/api/admin/overview', {
+      await apiFetch('/api/admin/overview', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'save-module-overrides',
           overrides: nextOverrides,
@@ -630,65 +735,260 @@ export const AdminModulesPage: React.FC = () => {
     toast.success(`Updated ${title}`);
   };
 
-  const handleExportVersionedZip = async () => {
+  const handleExportEncryptedBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (backupExportPassphrase.trim().length < 8) {
+      toast.error('Enter an encryption passphrase of at least 8 characters.');
+      return;
+    }
+    if (!backupExportStepUp.trim()) {
+      toast.error('Step-up admin password is required to export full backup.');
+      return;
+    }
     setExportingZip(true);
     try {
-      const backupJson = await exportVersionedBackup();
-      const zip = new JSZip();
-      const dateStamp = new Date().toISOString().slice(0, 10);
-
-      zip.file(
-        'manifest.json',
-        JSON.stringify(
-          {
-            app: 'Personal-Record',
-            version: dashboard.appVersion,
-            schemaVersion: dashboard.schemaVersion,
-            exportedAt: new Date().toISOString(),
-            tableStats,
-          },
-          null,
-          2,
-        ),
-      );
-      zip.file('personal-record-backup.json', backupJson);
-      zip.file('reference-data.json', JSON.stringify(referenceData, null, 2));
-      zip.file('audit-log.json', JSON.stringify(dbAuditLogs, null, 2));
-
-      const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `personal-record-backup-${dateStamp}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      await fetch('/api/admin/overview', {
+      const res = await apiFetch('/api/admin/backup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
-        body: JSON.stringify({ action: 'record-backup-timestamp' }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'export',
+          passphrase: backupExportPassphrase.trim(),
+          stepUpPassword: backupExportStepUp,
+        }),
       });
-
-      toast.success('Exported versioned JSON ZIP archive.');
+      const data = (await res.json()) as {
+        ok?: boolean;
+        backup?: unknown;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.backup) {
+        toast.error(data.error || 'Failed to generate encrypted backup.');
+        return;
+      }
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      downloadTextFile(
+        `personal-record-encrypted-backup-${dateStamp}.json`,
+        JSON.stringify(data.backup, null, 2),
+      );
+      setBackupExportPassphrase('');
+      setBackupExportStepUp('');
+      toast.success('AES-256-GCM PBKDF2 encrypted full backup downloaded.');
       await refreshAdminData();
     } catch {
-      toast.error('Failed to build ZIP export.');
+      toast.error('Failed to build encrypted backup.');
     } finally {
       setExportingZip(false);
     }
   };
 
+  const handlePreviewServerBackup = async () => {
+    if (!backupImportRaw.trim()) {
+      toast.error('Select a backup file first.');
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const res = await apiFetch('/api/admin/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'preview',
+          backup: backupImportRaw,
+          passphrase: backupImportPassphrase.trim(),
+          strategy: backupRestoreStrategy,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        encrypted?: boolean;
+        totals?: { adds: number; updates: number; skips: number; totalProcessed: number };
+        byModule?: Array<{ moduleSlug: string; tableName: string; adds: number; updates: number; skips: number }>;
+        error?: string;
+      };
+      if (res.ok && data.ok && data.totals && data.byModule) {
+        setBackupPreviewReport({
+          totals: data.totals,
+          byModule: data.byModule,
+          encrypted: Boolean(data.encrypted),
+        });
+        toast.info('Backup decrypted and previewed cleanly.');
+      } else {
+        setBackupPreviewReport(null);
+        toast.error(data.error || 'Could not preview backup file.');
+      }
+    } catch {
+      toast.error('Network error previewing backup.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreServerBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!backupImportRaw.trim()) return;
+    if (!backupRestoreStepUp.trim()) {
+      toast.error('Step-up admin password is required to restore backup.');
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const res = await apiFetch('/api/admin/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'restore',
+          backup: backupImportRaw,
+          passphrase: backupImportPassphrase.trim(),
+          strategy: backupRestoreStrategy,
+          stepUpPassword: backupRestoreStepUp,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        totals?: { adds: number; updates: number; skips: number };
+        error?: string;
+      };
+      if (res.ok && data.ok) {
+        toast.success(
+          `Restored: ${data.totals?.adds ?? 0} added, ${data.totals?.updates ?? 0} updated, ${data.totals?.skips ?? 0} skipped.`,
+        );
+        setBackupPreviewReport(null);
+        setBackupImportRaw('');
+        setBackupImportPassphrase('');
+        setBackupRestoreStepUp('');
+        await refreshAdminData();
+      } else {
+        toast.error(data.error || 'Restore failed.');
+      }
+    } catch {
+      toast.error('Network error restoring backup.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleSaveServerSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfigSettings(true);
+    try {
+      const entries: Array<{ key: string; value: string; isSecret?: boolean; clearIfEmpty?: boolean }> = [
+        { key: 'app.site_name', value: siteNameInput.trim() || 'Personal Hub', isSecret: false },
+        { key: 'app.site_domain', value: siteDomainInput.trim(), isSecret: false },
+        { key: 'ai.daily_limit', value: aiDailyLimitInput.trim() || '40', isSecret: false },
+      ];
+      if (geminiApiKeyInput.trim()) {
+        entries.push({ key: 'ai.gemini_api_key', value: geminiApiKeyInput.trim(), isSecret: true });
+      }
+      if (virusTotalKeyInput.trim()) {
+        entries.push({ key: 'security.virustotal_api_key', value: virusTotalKeyInput.trim(), isSecret: true });
+      }
+      const res = await apiFetch('/api/admin/overview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'save-settings', entries }),
+      });
+      await refreshAuthSession();
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (res.ok && data.ok) {
+        setGeminiApiKeyInput('');
+        setVirusTotalKeyInput('');
+        toast.success('Settings saved & encrypted in Postgres.');
+        await refreshAdminData();
+      } else {
+        toast.error(data.error || 'Failed to save settings.');
+      }
+    } catch {
+      toast.error('Failed to save settings.');
+    } finally {
+      setSavingConfigSettings(false);
+    }
+  };
+
+  const handleSaveSensitiveUnlockCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newUnlockCode.length < 4) {
+      toast.error('Unlock code must be at least 4 characters.');
+      return;
+    }
+    if (newUnlockCode !== confirmUnlockCode) {
+      toast.error('Unlock codes do not match.');
+      return;
+    }
+    if (!unlockStepUpPassword) {
+      toast.error('Enter your admin step-up password.');
+      return;
+    }
+    setSavingUnlockCode(true);
+    try {
+      const res = await apiFetch('/api/admin/security', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'set-sensitive-unlock-code',
+          newCode: newUnlockCode,
+          stepUpPassword: unlockStepUpPassword,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (res.ok && data.ok) {
+        setNewUnlockCode('');
+        setConfirmUnlockCode('');
+        setUnlockStepUpPassword('');
+        toast.success('Level 2 unlock code hashed and saved in Postgres.');
+        await refreshAuthSession();
+        await refreshAdminData();
+      } else {
+        toast.error(data.error || 'Failed to update Level 2 unlock code.');
+      }
+    } finally {
+      setSavingUnlockCode(false);
+    }
+  };
+
+  const handleSaveSiteHint = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hintStepUpPassword) {
+      toast.error('Step-up admin password required.');
+      return;
+    }
+    setSavingHint(true);
+    try {
+      const res = await apiFetch('/api/admin/security', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'set-site-password-hint',
+          hint: sitePasswordHint,
+          stepUpPassword: hintStepUpPassword,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; hint?: string; error?: string };
+      if (res.ok && data.ok) {
+        setHintStepUpPassword('');
+        toast.success('Site password hint updated.');
+        await refreshAdminData();
+      } else {
+        toast.error(data.error || 'Failed to update site password hint.');
+      }
+    } finally {
+      setSavingHint(false);
+    }
+  };
+
   const handlePurgeTrash = async () => {
+    if (!purgeStepUpPassword) {
+      toast.error('Enter admin step-up password to purge trash.');
+      return;
+    }
     setPurgingTrash(true);
     try {
-      const res = await fetch('/api/admin/overview', {
+      const res = await apiFetch('/api/admin/overview', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'purge-trash',
           olderThanDays: purgeDays,
+          stepUpPassword: purgeStepUpPassword,
         }),
       });
       const data = (await res.json()) as {
@@ -698,6 +998,7 @@ export const AdminModulesPage: React.FC = () => {
         error?: string;
       };
       if (res.ok && data.ok) {
+        setPurgeStepUpPassword('');
         toast.success(
           `Purged ${data.totalPurged ?? 0} soft-deleted record(s) older than ${data.olderThanDays} days.`,
         );
@@ -712,12 +1013,47 @@ export const AdminModulesPage: React.FC = () => {
     }
   };
 
+  const handleDeleteAllData = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (deleteAllConfirmText.trim() !== 'DELETE ALL DATA') {
+      toast.error('Type "DELETE ALL DATA" to confirm.');
+      return;
+    }
+    if (!deleteAllStepUpPassword) {
+      toast.error('Step-up admin password required to delete all data.');
+      return;
+    }
+    setDeletingAllData(true);
+    try {
+      const res = await apiFetch('/api/admin/overview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'delete-all-data',
+          confirmText: deleteAllConfirmText.trim(),
+          stepUpPassword: deleteAllStepUpPassword,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; totalDeleted?: number; error?: string };
+      if (res.ok && data.ok) {
+        setDeleteAllConfirmText('');
+        setDeleteAllStepUpPassword('');
+        toast.success(`Deleted ${data.totalDeleted ?? 0} Postgres record(s).`);
+        await refreshAdminData();
+      } else {
+        toast.error(data.error || 'Failed to delete all data.');
+      }
+    } finally {
+      setDeletingAllData(false);
+    }
+  };
+
   const handleSaveReferenceData = async () => {
     setSavingRefData(true);
     try {
-      const res = await fetch('/api/admin/overview', {
+      const res = await apiFetch('/api/admin/overview', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'save-reference-data',
           section: activeRefSection,
@@ -805,7 +1141,7 @@ export const AdminModulesPage: React.FC = () => {
               <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 <span>
-                  Admin Elevated ({Math.max(1, Math.ceil(elevation.remainingSeconds / 60))}m window)
+                  Level 3 Elevated ({Math.max(1, Math.ceil(elevation.remainingSeconds / 60))}m activity window)
                 </span>
                 <button
                   type="button"
@@ -818,88 +1154,92 @@ export const AdminModulesPage: React.FC = () => {
             ) : (
               <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
                 <Lock className="h-3.5 w-3.5" />
-                <span>15m Admin Elevation Required</span>
+                <span>Level 3 Elevation Required</span>
               </div>
             )}
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void refreshAdminData()}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Refresh</span>
-            </Button>
+            {elevation.elevated && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refreshAdminData()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Refresh</span>
+              </Button>
+            )}
           </div>
         </div>
 
-        {/* 15-Minute Admin Elevation Prompt Banner when not elevated */}
-        {!elevation.elevated && (
-          <Card className="p-4 border-amber-500/40 bg-amber-500/5">
-            <form
-              onSubmit={(e) => void handleElevateAdmin(e)}
-              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
-              <div className="space-y-0.5">
-                <div className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                  <KeyRound className="h-4 w-4 text-amber-500" />
-                  <span>
-                    {elevation.expired
-                      ? 'Admin elevation expired after 15 minutes of inactivity'
-                      : 'Enter Admin Password (ADMIN_PASSWORD_HASH) to unlock write actions for 15 minutes'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-muted-foreground">
-                  Recorded on <code>sessions.is_admin</code>. Failed attempts count toward the same <code>/24</code> IPv4 &amp; <code>/64</code> IPv6 subnet lockout.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <Input
-                  type="password"
-                  required
-                  value={adminPasswordInput}
-                  onChange={(e) => setAdminPasswordInput(e.target.value)}
-                  placeholder="Admin password..."
-                  className="w-56"
-                />
-                <Button type="submit" size="sm" disabled={elevating}>
-                  <Unlock className="h-3.5 w-3.5" />
-                  <span>{elevating ? 'Verifying...' : 'Elevate (15m)'}</span>
-                </Button>
-              </div>
+        {/* Strict Server-Enforced Level 3 Gate: hide all tabs/config until elevated */}
+        {!elevation.loaded ? (
+          <Card className="p-6 text-sm text-muted-foreground">
+            Verifying Level 3 Admin elevation with server...
+          </Card>
+        ) : !elevation.elevated ? (
+          <Card className="p-6 max-w-xl border-amber-500/40 bg-amber-500/5 space-y-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-foreground flex items-center gap-2">
+                <KeyRound className="h-5 w-5 text-amber-500" />
+                <span>
+                  {elevation.expired
+                    ? 'Admin Elevation Expired (15m Inactivity)'
+                    : 'Level 3 Admin Elevation Required'}
+                </span>
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Settings, backups, security configuration, reference tables, and audit logs require server-verified elevation against <code>ADMIN_PASSWORD_HASH</code> for 15 minutes of activity. Wrong attempts count toward your <code>/24</code> · <code>/64</code> subnet lockout.
+              </p>
+            </div>
+            <form onSubmit={(e) => void handleElevateAdmin(e)} className="flex flex-col sm:flex-row gap-2">
+              <Input
+                type="password"
+                required
+                autoFocus
+                value={adminPasswordInput}
+                onChange={(e) => setAdminPasswordInput(e.target.value)}
+                placeholder="Enter admin password..."
+                className="flex-1"
+              />
+              <Button type="submit" size="sm" disabled={elevating}>
+                <Unlock className="h-3.5 w-3.5" />
+                <span>{elevating ? 'Verifying...' : 'Elevate Admin (15m)'}</span>
+              </Button>
             </form>
           </Card>
+        ) : (
+          <div
+            role="tablist"
+            aria-label="Admin sections"
+            className="flex flex-wrap items-center gap-1.5 pt-2"
+          >
+            {ADMIN_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = item.id === activeTab;
+              return (
+                <Link
+                  key={item.id}
+                  to={item.route}
+                  role="tab"
+                  aria-selected={active}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
+                    active
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{item.title}</span>
+                </Link>
+              );
+            })}
+          </div>
         )}
-
-        {/* 7 Admin Section Tabs */}
-        <div
-          role="tablist"
-          aria-label="Admin sections"
-          className="flex flex-wrap items-center gap-1.5 pt-2"
-        >
-          {ADMIN_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = item.id === activeTab;
-            return (
-              <Link
-                key={item.id}
-                to={item.route}
-                role="tab"
-                aria-selected={active}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
-                  active
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-                )}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{item.title}</span>
-              </Link>
-            );
-          })}
-        </div>
       </div>
+
+      {!elevation.elevated ? null : (
+        <>
 
       {/* ===================================================================
           PAGE 1: DASHBOARD (/admin)
@@ -938,9 +1278,9 @@ export const AdminModulesPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={async () => {
-                    const res = await fetch('/api/admin/overview', {
+                    const res = await apiFetch('/api/admin/overview', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                      headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ action: 'run-daily-digest-now' }),
                     });
                     if (res.ok) {
@@ -1054,7 +1394,7 @@ export const AdminModulesPage: React.FC = () => {
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-foreground">Recent Audit Log</h2>
                 <Link
-                  to="/admin/audit-log"
+                  to="/admin/audit"
                   className="text-xs font-medium text-primary hover:underline"
                 >
                   Full Audit Log →
@@ -1092,7 +1432,289 @@ export const AdminModulesPage: React.FC = () => {
       )}
 
       {/* ===================================================================
-          PAGE 2: EMAIL AND ALERTS (/admin/email-alerts)
+          PAGE 2: SETTINGS (/admin/settings)
+         =================================================================== */}
+      {activeTab === 'admin-settings' && (
+        <div className="space-y-6">
+          <Card className="p-5 space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-foreground">
+                Runtime Configuration &amp; Encrypted Secrets (DB &gt; Env &gt; Default)
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Database values override Vercel environment variables and built-in defaults. Secrets are encrypted at rest with the server AES-256-GCM key, stored write-only, and shown masked.
+              </p>
+            </div>
+            <form onSubmit={(e) => void handleSaveServerSettings(e)} className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-foreground">Workspace Name (Sidebar Label)</label>
+                  <SourceBadge source={settingsMap['app.site_name']?.source} />
+                </div>
+                <Input
+                  value={siteNameInput}
+                  onChange={(e) => setSiteNameInput(e.target.value)}
+                  placeholder="Personal Hub"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-foreground">Workspace Domain (Optional)</label>
+                  <SourceBadge source={settingsMap['app.site_domain']?.source} />
+                </div>
+                <Input
+                  value={siteDomainInput}
+                  onChange={(e) => setSiteDomainInput(e.target.value)}
+                  placeholder="hub.example.com"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-foreground">AI Daily Call Limit</label>
+                  <SourceBadge source={settingsMap['ai.daily_limit']?.source} />
+                </div>
+                <Input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  value={aiDailyLimitInput}
+                  onChange={(e) => setAiDailyLimitInput(e.target.value)}
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-foreground">Gemini API Key (secret)</label>
+                  <SourceBadge source={settingsMap['ai.gemini_api_key']?.source} />
+                </div>
+                <Input
+                  type="password"
+                  value={geminiApiKeyInput}
+                  onChange={(e) => setGeminiApiKeyInput(e.target.value)}
+                  placeholder={settingsMap['ai.gemini_api_key']?.masked || 'Enter new key (write-only)'}
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-foreground">VirusTotal API Key (secret)</label>
+                  <SourceBadge source={settingsMap['security.virustotal_api_key']?.source} />
+                </div>
+                <Input
+                  type="password"
+                  value={virusTotalKeyInput}
+                  onChange={(e) => setVirusTotalKeyInput(e.target.value)}
+                  placeholder={settingsMap['security.virustotal_api_key']?.masked || 'Enter new key (write-only)'}
+                />
+              </div>
+              <div className="md:col-span-3 flex items-center justify-between">
+                <span className="text-xs text-muted-foreground">
+                  Email provider ID &amp; SMTP/Resend secrets are configured in{' '}
+                  <Link to="/admin/email" className="text-primary font-medium hover:underline">
+                    Admin → Email &amp; Alerts
+                  </Link>
+                  .
+                </span>
+                <Button type="submit" size="sm" disabled={savingConfigSettings}>
+                  {savingConfigSettings ? 'Encrypting & Saving...' : 'Save Server Settings'}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          <Card className="p-5 space-y-4 border-amber-500/30">
+            <div>
+              <h2 className="text-base font-bold text-foreground">
+                Site Password Hint (Step-Up Required)
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Shown as a gentle reminder on the Level 1 lock screen. Changing it requires re-entering your admin password even while elevated.
+              </p>
+            </div>
+            <form onSubmit={(e) => void handleSaveSiteHint(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="block text-xs font-medium text-foreground mb-1">Site Password Hint</label>
+                <Input
+                  value={sitePasswordHint}
+                  onChange={(e) => setSitePasswordHint(e.target.value)}
+                  placeholder="Optional reminder (max 160 chars)"
+                  maxLength={160}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-foreground mb-1">Step-Up Admin Password</label>
+                <Input
+                  type="password"
+                  required
+                  value={hintStepUpPassword}
+                  onChange={(e) => setHintStepUpPassword(e.target.value)}
+                  placeholder="Re-enter admin password"
+                />
+              </div>
+              <Button type="submit" size="sm" disabled={savingHint}>
+                {savingHint ? 'Updating...' : 'Update Site Hint'}
+              </Button>
+            </form>
+          </Card>
+
+          <Card className="p-5 space-y-3">
+            <h2 className="text-sm font-bold text-foreground">
+              Environment-Only Values (Managed Exclusively in Vercel)
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              These secrets never leave the server environment and are never editable or revealed here.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+              {envOnlyKeys.map((item) => (
+                <div key={item.key} className="rounded border border-border p-3 flex items-center justify-between gap-2 bg-muted/20">
+                  <div>
+                    <div className="font-mono font-semibold text-foreground">{item.key}</div>
+                    <div className="text-[11px] text-muted-foreground">{item.note}</div>
+                  </div>
+                  <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                    Managed in Vercel
+                  </span>
+                </div>
+              ))}
+            </div>
+          </Card>
+
+          <SettingsPage />
+        </div>
+      )}
+
+      {/* ===================================================================
+          PAGE 3: BACKUP & RESTORE (/admin/backup)
+         =================================================================== */}
+      {activeTab === 'admin-backup' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card className="p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Passphrase-Encrypted Full Backup (AES-256-GCM, PBKDF2)
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Exports all Postgres domain records encrypted with your export-time passphrase. Plain JSON exports of sensitive modules are permanently blocked. Requires step-up admin verification.
+                </p>
+              </div>
+              <form onSubmit={(e) => void handleExportEncryptedBackup(e)} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-foreground mb-1">
+                    Backup Encryption Passphrase (min 8 chars)
+                  </label>
+                  <Input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={backupExportPassphrase}
+                    onChange={(e) => setBackupExportPassphrase(e.target.value)}
+                    placeholder="Enter strong export passphrase"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-foreground mb-1">
+                    Step-Up Admin Password
+                  </label>
+                  <Input
+                    type="password"
+                    required
+                    value={backupExportStepUp}
+                    onChange={(e) => setBackupExportStepUp(e.target.value)}
+                    placeholder="Re-enter admin password"
+                  />
+                </div>
+                <Button type="submit" size="sm" disabled={exportingZip}>
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{exportingZip ? 'Encrypting Export...' : 'Export Encrypted Backup'}</span>
+                </Button>
+              </form>
+            </Card>
+
+            <Card className="p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Preview &amp; Step-Up Import Restore
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Decrypts and previews record counts non-destructively before applying changes. Confirming restore requires your admin password (step-up).
+                </p>
+              </div>
+              <div className="space-y-3">
+                <input
+                  ref={backupFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const text = await f.text();
+                    setBackupImportRaw(text);
+                    setBackupPreviewReport(null);
+                    toast.info(`Loaded ${f.name}. Enter passphrase (if encrypted) and click Preview.`);
+                  }}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => backupFileRef.current?.click()}>
+                    Choose Backup JSON
+                  </Button>
+                  {backupImportRaw && (
+                    <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
+                      File ready ({Math.round(backupImportRaw.length / 1024)} KB)
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <Input
+                    type="password"
+                    value={backupImportPassphrase}
+                    onChange={(e) => setBackupImportPassphrase(e.target.value)}
+                    placeholder="Backup decryption passphrase"
+                  />
+                  <select
+                    value={backupRestoreStrategy}
+                    onChange={(e) => setBackupRestoreStrategy(e.target.value as 'skip_existing' | 'update_existing')}
+                    className="h-9 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  >
+                    <option value="skip_existing">Skip Existing IDs</option>
+                    <option value="update_existing">Overwrite Matching IDs</option>
+                  </select>
+                </div>
+                <Button type="button" variant="outline" size="sm" disabled={!backupImportRaw || backupBusy} onClick={() => void handlePreviewServerBackup()}>
+                  {backupBusy ? 'Analyzing...' : 'Preview Backup Diff'}
+                </Button>
+              </div>
+
+              {backupPreviewReport && (
+                <form onSubmit={(e) => void handleRestoreServerBackup(e)} className="border-t border-border pt-3 space-y-3">
+                  <div className="rounded bg-muted/50 p-3 text-xs space-y-1">
+                    <div className="font-semibold text-foreground">
+                      Preview Summary ({backupPreviewReport.encrypted ? 'Encrypted' : 'Non-Sensitive'} · {backupPreviewReport.totals.totalProcessed} records):
+                    </div>
+                    <div className="font-mono">
+                      +{backupPreviewReport.totals.adds} adds · ~{backupPreviewReport.totals.updates} updates · ={backupPreviewReport.totals.skips} skips
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <Input
+                      type="password"
+                      required
+                      value={backupRestoreStepUp}
+                      onChange={(e) => setBackupRestoreStepUp(e.target.value)}
+                      placeholder="Step-up admin password to confirm restore"
+                    />
+                    <Button type="submit" size="sm" disabled={backupBusy}>
+                      Confirm Restore
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </Card>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================
+          PAGE 4: EMAIL AND ALERTS (/admin/email)
          =================================================================== */}
       {activeTab === 'admin-alerts' && (
         <div className="space-y-6">
@@ -1135,7 +1757,7 @@ export const AdminModulesPage: React.FC = () => {
                     <Input
                       value={emailTo}
                       onChange={(e) => setEmailTo(e.target.value)}
-                      placeholder="owner@jyotirmoyb.com, ops@jyotirmoyb.com"
+                      placeholder="owner@example.com, ops@example.com"
                     />
                   </div>
                 </div>
@@ -1262,7 +1884,7 @@ export const AdminModulesPage: React.FC = () => {
                     <Input
                       value={replyTo}
                       onChange={(e) => setReplyTo(e.target.value)}
-                      placeholder="reply@jyotirmoyb.com"
+                      placeholder="reply@example.com"
                     />
                   </div>
                 </div>
@@ -1514,12 +2136,9 @@ export const AdminModulesPage: React.FC = () => {
                     size="sm"
                     variant="outline"
                     onClick={async () => {
-                      const res = await fetch('/api/admin/overview', {
+                      const res = await apiFetch('/api/admin/overview', {
                         method: 'POST',
-                        headers: {
-                          'Content-Type': 'application/json',
-                          'X-Requested-With': 'fetch',
-                        },
+                        headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ action: 'run-outbox-worker' }),
                       });
                       if (res.ok) {
@@ -1561,6 +2180,91 @@ export const AdminModulesPage: React.FC = () => {
          =================================================================== */}
       {activeTab === 'admin-security' && (
         <div className="space-y-6">
+          {/* Level 2 Unlock Code & Site Password Hint (Step-Up Required) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card className="p-5 space-y-4 border-primary/30">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-bold text-foreground">
+                    Level 2 Sensitive Module Unlock Code (Postgres Hash)
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    Required for Vault, Secure Notes &amp; Numbers, Documents, Secrets Scanner, and any module marked sensitive. Re-prompts after 5 minutes idle. Separate from Site Password &amp; Admin Password.
+                  </p>
+                </div>
+                <span
+                  className={cn(
+                    'rounded px-2 py-0.5 font-mono text-[10px] uppercase shrink-0',
+                    sensitiveUnlockConfigured
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+                  )}
+                >
+                  {sensitiveUnlockConfigured ? 'Configured in DB' : 'Not Set'}
+                </span>
+              </div>
+              <form onSubmit={(e) => void handleSaveSensitiveUnlockCode(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  type="password"
+                  required
+                  minLength={4}
+                  value={newUnlockCode}
+                  onChange={(e) => setNewUnlockCode(e.target.value)}
+                  placeholder="New Level 2 unlock code (min 4 chars)"
+                />
+                <Input
+                  type="password"
+                  required
+                  minLength={4}
+                  value={confirmUnlockCode}
+                  onChange={(e) => setConfirmUnlockCode(e.target.value)}
+                  placeholder="Confirm new unlock code"
+                />
+                <Input
+                  type="password"
+                  required
+                  value={unlockStepUpPassword}
+                  onChange={(e) => setUnlockStepUpPassword(e.target.value)}
+                  placeholder="Step-up admin password (required)"
+                />
+                <Button type="submit" size="sm" disabled={savingUnlockCode}>
+                  {savingUnlockCode ? 'Saving Hash...' : 'Set Level 2 Unlock Code'}
+                </Button>
+              </form>
+            </Card>
+
+            <Card className="p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Site Password Hint (Step-Up Required)
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Optional reminder displayed on <code>/lock</code>. Changing requires step-up admin verification.
+                </p>
+              </div>
+              <form onSubmit={(e) => void handleSaveSiteHint(e)} className="space-y-3">
+                <Input
+                  value={sitePasswordHint}
+                  onChange={(e) => setSitePasswordHint(e.target.value)}
+                  placeholder="Site password hint (max 160 chars)"
+                  maxLength={160}
+                />
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Input
+                    type="password"
+                    required
+                    value={hintStepUpPassword}
+                    onChange={(e) => setHintStepUpPassword(e.target.value)}
+                    placeholder="Step-up admin password"
+                  />
+                  <Button type="submit" size="sm" disabled={savingHint}>
+                    {savingHint ? 'Saving...' : 'Save Hint'}
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card className="p-5 space-y-4">
               <div className="flex items-center justify-between">
@@ -1578,9 +2282,9 @@ export const AdminModulesPage: React.FC = () => {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  const res = await fetch('/api/admin/security', {
+                  const res = await apiFetch('/api/admin/security', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                       action: 'update-config',
                       maxLoginAttempts: policyAttempts,
@@ -1701,12 +2405,9 @@ export const AdminModulesPage: React.FC = () => {
                       size="sm"
                       variant={item.enabled ? 'default' : 'outline'}
                       onClick={async () => {
-                        const res = await fetch('/api/admin/security', {
+                        const res = await apiFetch('/api/admin/security', {
                           method: 'POST',
-                          headers: {
-                            'Content-Type': 'application/json',
-                            'X-Requested-With': 'fetch',
-                          },
+                          headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({
                             action: 'update-config',
                             [item.key]: !item.enabled,
@@ -1742,9 +2443,9 @@ export const AdminModulesPage: React.FC = () => {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!newAllowSubnet.trim()) return;
-                  const res = await fetch('/api/admin/security', {
+                  const res = await apiFetch('/api/admin/security', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                       action: 'add-allowlist',
                       subnet: newAllowSubnet.trim(),
@@ -1790,12 +2491,9 @@ export const AdminModulesPage: React.FC = () => {
                       size="sm"
                       variant="outline"
                       onClick={async () => {
-                        await fetch('/api/admin/security', {
+                        await apiFetch('/api/admin/security', {
                           method: 'POST',
-                          headers: {
-                            'Content-Type': 'application/json',
-                            'X-Requested-With': 'fetch',
-                          },
+                          headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({
                             action: 'remove-allowlist',
                             subnet: row.subnet,
@@ -1815,12 +2513,19 @@ export const AdminModulesPage: React.FC = () => {
             <Card className="p-5 space-y-4">
               <div>
                 <h2 className="text-base font-bold text-foreground">
-                  Active Subnet Blocks (<code>ip_blocks</code>) &amp; Unlock
+                  Active Subnet Blocks (<code>ip_blocks</code>) &amp; Unlock (Step-Up)
                 </h2>
                 <p className="text-xs text-muted-foreground">
-                  Release active <code>/24</code> or <code>/64</code> locks or issue hashed ingest device tokens.
+                  Releasing a <code>/24</code> or <code>/64</code> block requires re-entering your admin password.
                 </p>
               </div>
+
+              <Input
+                type="password"
+                value={subnetStepUpPassword}
+                onChange={(e) => setSubnetStepUpPassword(e.target.value)}
+                placeholder="Step-up admin password before clicking Unlock"
+              />
 
               {(secData?.ipBlocks ?? []).length === 0 ? (
                 <p className="text-xs text-muted-foreground">No blocked subnets in ip_blocks.</p>
@@ -1839,19 +2544,27 @@ export const AdminModulesPage: React.FC = () => {
                           size="sm"
                           variant="outline"
                           onClick={async () => {
-                            await fetch('/api/admin/security', {
+                            if (!subnetStepUpPassword) {
+                              toast.error('Enter your step-up admin password first.');
+                              return;
+                            }
+                            const res = await apiFetch('/api/admin/security', {
                               method: 'POST',
-                              headers: {
-                                'Content-Type': 'application/json',
-                                'X-Requested-With': 'fetch',
-                              },
+                              headers: { 'Content-Type': 'application/json' },
                               body: JSON.stringify({
                                 action: 'unlock-subnet',
                                 subnet: b.subnet,
+                                stepUpPassword: subnetStepUpPassword,
                               }),
                             });
-                            toast.success(`Unlocked ${b.subnet}`);
-                            await refreshAdminData();
+                            if (res.ok) {
+                              setSubnetStepUpPassword('');
+                              toast.success(`Unlocked ${b.subnet}`);
+                              await refreshAdminData();
+                            } else {
+                              const d = (await res.json().catch(() => ({}))) as { error?: string };
+                              toast.error(d.error || 'Step-up verification failed.');
+                            }
                           }}
                         >
                           Unlock
@@ -1869,9 +2582,9 @@ export const AdminModulesPage: React.FC = () => {
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    const res = await fetch('/api/admin/security', {
+                    const res = await apiFetch('/api/admin/security', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                      headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         action: 'create-device-token',
                         label: newDeviceLabel.trim() || 'Homelab Node',
@@ -1935,9 +2648,9 @@ export const AdminModulesPage: React.FC = () => {
                   size="sm"
                   variant="outline"
                   onClick={async () => {
-                    const res = await fetch('/api/admin/security', {
+                    const res = await apiFetch('/api/admin/security', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                      headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ action: 'revoke-all-sessions' }),
                     });
                     if (res.ok) {
@@ -1983,12 +2696,9 @@ export const AdminModulesPage: React.FC = () => {
                           size="sm"
                           variant="outline"
                           onClick={async () => {
-                            await fetch('/api/admin/security', {
+                            await apiFetch('/api/admin/security', {
                               method: 'POST',
-                              headers: {
-                                'Content-Type': 'application/json',
-                                'X-Requested-With': 'fetch',
-                              },
+                              headers: { 'Content-Type': 'application/json' },
                               body: JSON.stringify({
                                 action: 'revoke-session',
                                 sessionId: sess.id,
@@ -2198,20 +2908,32 @@ export const AdminModulesPage: React.FC = () => {
                         <td className="px-3 py-3">
                           <button
                             type="button"
+                            disabled={DEFAULT_SENSITIVE_MODULE_IDS.has(mod.id)}
                             onClick={() =>
                               void handleUpdateModuleOverride(mod.id, mod.title, {
                                 sensitive: !eff.sensitive,
                               })
                             }
                             className={cn(
-                              'inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium cursor-pointer',
-                              eff.sensitive
-                                ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
-                                : 'bg-muted text-muted-foreground',
+                              'inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium',
+                              DEFAULT_SENSITIVE_MODULE_IDS.has(mod.id)
+                                ? 'cursor-not-allowed opacity-80 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                                : cn(
+                                    'cursor-pointer',
+                                    eff.sensitive
+                                      ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                                      : 'bg-muted text-muted-foreground',
+                                  ),
                             )}
                           >
                             <Lock className="h-3 w-3" />
-                            <span>{eff.sensitive ? 'Sensitive' : 'Standard'}</span>
+                            <span>
+                              {DEFAULT_SENSITIVE_MODULE_IDS.has(mod.id)
+                                ? 'Core L2 Locked'
+                                : eff.sensitive
+                                  ? 'Sensitive (L2)'
+                                  : 'Standard (L1)'}
+                            </span>
                           </button>
                         </td>
                         <td className="px-3 py-3 text-right">
@@ -2246,81 +2968,39 @@ export const AdminModulesPage: React.FC = () => {
       )}
 
       {/* ===================================================================
-          PAGE 5: DATA (/admin/data)
+          PAGE 7: DATA & DANGER ZONE (/admin/data)
          =================================================================== */}
       {activeTab === 'admin-data' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <Card className="p-5 space-y-3">
               <div className="flex items-center gap-2">
-                <FileArchive className="h-5 w-5 text-primary" />
+                <Trash2 className="h-5 w-5 text-amber-500" />
                 <h2 className="text-sm font-bold text-foreground">
-                  Versioned JSON ZIP Export
+                  Purge Archived Trash Older Than N Days (Step-Up)
                 </h2>
               </div>
               <p className="text-xs text-muted-foreground">
-                Packages all records, settings, reference data, audit log, and schema manifest into a compressed <code>.zip</code> archive.
+                Hard-deletes soft-deleted rows (<code>archived_at IS NOT NULL</code>) older than the threshold. Requires admin step-up verification.
               </p>
-              <Button
-                size="sm"
-                onClick={() => void handleExportVersionedZip()}
-                disabled={exportingZip}
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>{exportingZip ? 'Building ZIP...' : 'Export Versioned JSON ZIP'}</span>
-              </Button>
-            </Card>
-
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center gap-2">
-                <CloudUpload className="h-5 w-5 text-emerald-500" />
-                <h2 className="text-sm font-bold text-foreground">
-                  Browser Storage → Postgres Sync
-                </h2>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Syncs any local IndexedDB or legacy AI Studio records directly into the Neon Postgres tables via <code>/api/import</code>.
-              </p>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={async () => {
-                  setSyncingDb(true);
-                  try {
-                    const res = await syncLocalDatabaseToPostgres();
-                    toast.success(`Synced ${res.syncedCount} local record(s) to Postgres.`);
-                    await refreshAdminData();
-                  } finally {
-                    setSyncingDb(false);
-                  }
-                }}
-                disabled={syncingDb}
-              >
-                <CloudUpload className="h-3.5 w-3.5" />
-                <span>{syncingDb ? 'Syncing...' : 'Sync Snapshot to Postgres'}</span>
-              </Button>
-            </Card>
-
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center gap-2">
-                <Trash2 className="h-5 w-5 text-rose-500" />
-                <h2 className="text-sm font-bold text-foreground">
-                  Purge Trash Older Than N Days
-                </h2>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Hard-deletes soft-deleted rows (<code>archived_at IS NOT NULL</code>) older than the specified threshold.
-              </p>
-              <div className="flex items-center gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    value={purgeDays}
+                    onChange={(e) => setPurgeDays(Number(e.target.value) || 0)}
+                    className="w-24"
+                  />
+                  <span className="text-xs text-muted-foreground">days</span>
+                </div>
                 <Input
-                  type="number"
-                  min={0}
-                  max={3650}
-                  value={purgeDays}
-                  onChange={(e) => setPurgeDays(Number(e.target.value) || 0)}
-                  className="w-24"
+                  type="password"
+                  value={purgeStepUpPassword}
+                  onChange={(e) => setPurgeStepUpPassword(e.target.value)}
+                  placeholder="Step-up admin password"
                 />
-                <span className="text-xs text-muted-foreground">days</span>
                 <Button
                   size="sm"
                   variant="outline"
@@ -2330,6 +3010,39 @@ export const AdminModulesPage: React.FC = () => {
                   {purgingTrash ? 'Purging...' : 'Purge Trash'}
                 </Button>
               </div>
+            </Card>
+
+            <Card className="p-5 space-y-3 border-rose-500/40 bg-rose-500/5">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="h-5 w-5 text-rose-500" />
+                <h2 className="text-sm font-bold text-rose-700 dark:text-rose-300">
+                  Danger Zone · Delete All Domain Data (Step-Up)
+                </h2>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Irreversibly wipes all Postgres domain tables and outbox queue. Export an encrypted backup in{' '}
+                <Link to="/admin/backup" className="text-primary font-medium hover:underline">
+                  Admin → Backup &amp; Restore
+                </Link>{' '}
+                first.
+              </p>
+              <form onSubmit={(e) => void handleDeleteAllData(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <Input
+                  value={deleteAllConfirmText}
+                  onChange={(e) => setDeleteAllConfirmText(e.target.value)}
+                  placeholder='Type "DELETE ALL DATA"'
+                />
+                <Input
+                  type="password"
+                  required
+                  value={deleteAllStepUpPassword}
+                  onChange={(e) => setDeleteAllStepUpPassword(e.target.value)}
+                  placeholder="Step-up admin password"
+                />
+                <Button type="submit" size="sm" variant="destructive" disabled={deletingAllData}>
+                  {deletingAllData ? 'Deleting...' : 'Delete All Data'}
+                </Button>
+              </form>
             </Card>
           </div>
 
@@ -2370,13 +3083,11 @@ export const AdminModulesPage: React.FC = () => {
               </div>
             </Card>
           </div>
-
-          <SettingsPage />
         </div>
       )}
 
       {/* ===================================================================
-          PAGE 6: AUDIT LOG (/admin/audit-log)
+          PAGE 8: AUDIT LOG (/admin/audit)
          =================================================================== */}
       {activeTab === 'admin-audit' && (
         <div className="space-y-4">
@@ -2386,8 +3097,22 @@ export const AdminModulesPage: React.FC = () => {
                 e.preventDefault();
                 void refreshAdminData();
               }}
-              className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
+              className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
             >
+              <div>
+                <label className="block text-xs font-medium text-foreground mb-1">
+                  Access Level
+                </label>
+                <select
+                  value={auditLevelFilter}
+                  onChange={(e) => setAuditLevelFilter(e.target.value as 'all' | 'level2' | 'level3')}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                >
+                  <option value="all">All Events</option>
+                  <option value="level2">Level 2 (Sensitive)</option>
+                  <option value="level3">Level 3 (Admin / Security)</option>
+                </select>
+              </div>
               <div>
                 <label className="block text-xs font-medium text-foreground mb-1">
                   Filter by Actor
@@ -2452,7 +3177,23 @@ export const AdminModulesPage: React.FC = () => {
               </div>
             ) : (
               <div className="divide-y divide-border text-xs">
-                {dbAuditLogs.map((entry) => (
+                {dbAuditLogs
+                  .filter((entry) => {
+                    if (auditLevelFilter === 'level2') return entry.action.startsWith('level2.');
+                    if (auditLevelFilter === 'level3') {
+                      return (
+                        entry.actor === 'admin' ||
+                        entry.action.startsWith('admin.') ||
+                        entry.action.startsWith('auth.admin') ||
+                        entry.action.startsWith('security.') ||
+                        entry.action.startsWith('data.') ||
+                        entry.action.startsWith('settings.') ||
+                        entry.action.startsWith('alerts.')
+                      );
+                    }
+                    return true;
+                  })
+                  .map((entry) => (
                   <div
                     key={`db-${entry.id}`}
                     className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
@@ -3007,6 +3748,8 @@ export const AdminModulesPage: React.FC = () => {
             </div>
           </Card>
         </div>
+      )}
+        </>
       )}
     </div>
   );

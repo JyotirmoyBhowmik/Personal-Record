@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, FileSpreadsheet, History, Minus, Plus, Trash2, Upload } from 'lucide-react';
+import { Archive, ArchiveRestore, Camera, Check, FileSpreadsheet, History, Minus, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
@@ -29,58 +29,19 @@ import {
 } from '../../lib/engines/inventoryTrackerEngine';
 import { downloadTextFile, formatDate, formatINR, generateId } from '../../lib/utils';
 
-const DEFAULT_STOCK: StockItem[] = [
-  {
-    id: 'st1',
-    sku: 'SFP-10G-LR',
-    barcode: '890123400101',
-    name: '10GBASE-LR SFP+ Transceiver',
-    category: 'optics',
-    supplierName: 'NetGear Distribution India',
-    locationBin: 'RACK-A1',
-    stock: 14,
-    reorderLevel: 5,
-    unitCostInr: 2_600,
-    unitPriceInr: 3_400,
-    unitsSold: 22,
-  },
-  {
-    id: 'st2',
-    sku: 'CAT6A-PATCH-2M',
-    barcode: '890123400102',
-    name: 'Cat6A Shielded Patch Cable (2m)',
-    category: 'cabling',
-    supplierName: 'D-Link India Ltd.',
-    locationBin: 'BIN-B4',
-    stock: 4,
-    reorderLevel: 10,
-    unitCostInr: 290,
-    unitPriceInr: 450,
-    unitsSold: 65,
-  },
-  {
-    id: 'st3',
-    sku: 'USB-CONSOLE-C',
-    barcode: '890123400103',
-    name: 'USB-C to RJ45 Cisco Console Cable',
-    category: 'accessories',
-    supplierName: 'TechCable Mumbai',
-    locationBin: 'BIN-C2',
-    stock: 9,
-    reorderLevel: 4,
-    unitCostInr: 820,
-    unitPriceInr: 1_250,
-    unitsSold: 18,
-  },
-];
+const EMPTY_STOCK: StockItem[] = [];
 
 export const InventoryTrackerModule: React.FC = () => {
-  const { data: rawItems, setData, replace } = useModuleState<StockItem[]>('inventory-tracker', DEFAULT_STOCK);
-  const items = Array.isArray(rawItems) ? rawItems : DEFAULT_STOCK;
+  const { data: rawItems, loaded, setData, replace } = useModuleState<StockItem[]>('inventory-tracker', EMPTY_STOCK);
+  const items = Array.isArray(rawItems) ? rawItems : EMPTY_STOCK;
 
   const [movements, setMovements] = useState<StockMovementRecord[]>([]);
   const [activeTab, setActiveTab] = useState<'inventory' | 'ledger'>('inventory');
-  const [filterMode, setFilterMode] = useState<'all' | 'low'>('all');
+  const [filterMode, setFilterMode] = useState<'all' | 'low' | 'archived'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPrice, setEditPrice] = useState<number>(0);
   const [scanCode, setScanCode] = useState('');
   const [scanning, setScanning] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -100,28 +61,39 @@ export const InventoryTrackerModule: React.FC = () => {
   });
 
   useEffect(() => {
-    if (hydratedRef.current) return;
+    if (!loaded || hydratedRef.current) return;
     hydratedRef.current = true;
-    void (async () => {
-      const pgItems = await hydrateStockItemsFromPg();
-      if (pgItems && pgItems.length > 0) {
+    void hydrateStockItemsFromPg()
+      .then((pgItems) => {
         setData(pgItems);
-      } else if (pgItems && pgItems.length === 0 && items.length > 0) {
-        for (const existing of items) {
-          await syncStockItemToPg(existing);
-        }
-      }
-    })();
-  }, [setData, items]);
+      })
+      .catch((err) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load inventory SKUs from database.');
+      });
+  }, [loaded, setData]);
 
-  const stats = useMemo(() => computeInventoryValuation(items), [items]);
+  const activeItems = useMemo(() => items.filter((i) => !i.archived), [items]);
+  const stats = useMemo(() => computeInventoryValuation(activeItems), [activeItems]);
 
   const displayedItems = useMemo(() => {
-    if (filterMode === 'low') {
-      return items.filter((i) => i.stock <= i.reorderLevel);
-    }
-    return items;
-  }, [items, filterMode]);
+    const q = searchQuery.trim().toLowerCase();
+    return items.filter((i) => {
+      if (filterMode === 'archived') {
+        if (!i.archived) return false;
+      } else if (i.archived) {
+        return false;
+      } else if (filterMode === 'low' && i.stock > i.reorderLevel) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        i.name.toLowerCase().includes(q) ||
+        i.sku.toLowerCase().includes(q) ||
+        i.barcode.toLowerCase().includes(q) ||
+        (i.locationBin || '').toLowerCase().includes(q)
+      );
+    });
+  }, [items, filterMode, searchQuery]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,25 +103,29 @@ export const InventoryTrackerModule: React.FC = () => {
       id: generateId(),
       unitCostInr: Math.round(form.unitPriceInr * 0.7),
       unitsSold: 0,
+      archived: false,
     };
-    const synced = await syncStockItemToPg(created);
-    const finalItem = synced ?? created;
-    setData((prev) => [...(Array.isArray(prev) ? prev : []), finalItem]);
-    setForm({
-      sku: '',
-      barcode: '',
-      name: '',
-      category: 'networking',
-      supplierName: '',
-      locationBin: '',
-      stock: 10,
-      reorderLevel: 5,
-      unitPriceInr: 1000,
-    });
-    toast.success(`Added SKU ${finalItem.sku}`);
+    try {
+      const finalItem = await syncStockItemToPg(created);
+      await setData((prev) => [...(Array.isArray(prev) ? prev : []), finalItem]);
+      setForm({
+        sku: '',
+        barcode: '',
+        name: '',
+        category: 'networking',
+        supplierName: '',
+        locationBin: '',
+        stock: 10,
+        reorderLevel: 5,
+        unitPriceInr: 1000,
+      });
+      toast.success(`Added SKU ${finalItem.sku}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused SKU creation.');
+    }
   };
 
-  const adjustStock = (id: string, delta: number, reason?: string) => {
+  const adjustStock = async (id: string, delta: number, reason?: string) => {
     const target = items.find((x) => x.id === id);
     if (!target) return;
     const movementType = delta < 0 ? 'stock_out' : 'stock_in';
@@ -159,21 +135,52 @@ export const InventoryTrackerModule: React.FC = () => {
       Math.abs(delta),
       reason,
     );
-    setData((prev) => prev.map((x) => (x.id === id ? updatedItem : x)));
-    setMovements((prev) => [movement, ...prev.slice(0, 99)]);
-    void (async () => {
+    try {
       const synced = await syncStockItemToPg(updatedItem);
-      const pgId = synced?.pgId || updatedItem.pgId;
+      const pgId = synced.pgId || updatedItem.pgId;
       if (pgId) {
         await recordMovementInPg(pgId, movement);
       }
-    })();
+      await setData((prev) => prev.map((x) => (x.id === id ? synced : x)));
+      setMovements((prev) => [movement, ...prev.slice(0, 99)]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused stock adjustment.');
+    }
   };
 
-  const handleDeleteSku = (item: StockItem) => {
-    setData((p) => p.filter((x) => x.id !== item.id));
-    void deleteStockItemFromPg(item);
-    toast.success(`Removed SKU ${item.sku}`);
+  const handleSaveEdit = async (item: StockItem) => {
+    const nextName = editName.trim();
+    if (!nextName) return;
+    const updated: StockItem = { ...item, name: nextName, unitPriceInr: editPrice };
+    try {
+      const synced = await syncStockItemToPg(updated);
+      await setData((prev) => prev.map((x) => (x.id === item.id ? synced : x)));
+      setEditingId(null);
+      toast.success(`Updated SKU ${synced.sku}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused SKU update.');
+    }
+  };
+
+  const handleToggleArchive = async (item: StockItem) => {
+    const updated: StockItem = { ...item, archived: !item.archived };
+    try {
+      const synced = await syncStockItemToPg(updated);
+      await setData((prev) => prev.map((x) => (x.id === item.id ? synced : x)));
+      toast.success(synced.archived ? `Archived ${synced.sku}` : `Restored ${synced.sku}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused archive/restore.');
+    }
+  };
+
+  const handleDeleteSku = async (item: StockItem) => {
+    try {
+      await deleteStockItemFromPg(item);
+      await setData((p) => p.filter((x) => x.id !== item.id));
+      toast.success(`Removed SKU ${item.sku}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused SKU deletion.');
+    }
   };
 
   const handleBarcodeLookup = (e: React.FormEvent) => {
@@ -210,11 +217,17 @@ export const InventoryTrackerModule: React.FC = () => {
         toast.error('No valid SKUs found in CSV');
         return;
       }
-      setData((prev) => [...imported, ...(Array.isArray(prev) ? prev : [])]);
-      for (const item of imported) {
-        await syncStockItemToPg(item);
+      setData((prev) => prev);
+      try {
+        const saved: StockItem[] = [];
+        for (const item of imported) {
+          saved.push(await syncStockItemToPg(item));
+        }
+        await setData((prev) => [...saved, ...(Array.isArray(prev) ? prev : [])]);
+        toast.success(`Imported ${saved.length} SKU(s) from CSV`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Database refused CSV import.');
       }
-      toast.success(`Imported ${imported.length} SKU(s) from CSV`);
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -266,13 +279,14 @@ export const InventoryTrackerModule: React.FC = () => {
     <ModuleShell
       moduleId="inventory-tracker"
       exportData={items}
-      onImportData={(inc) => {
+      onImportData={async (inc) => {
         if (Array.isArray(inc)) {
           const next = inc as StockItem[];
-          void replace(next);
+          const saved: StockItem[] = [];
           for (const item of next) {
-            void syncStockItemToPg(item);
+            saved.push(await syncStockItemToPg(item));
           }
+          await replace(saved);
         }
       }}
       actions={
@@ -496,24 +510,40 @@ export const InventoryTrackerModule: React.FC = () => {
             </form>
           </Card>
 
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                aria-label="Search SKUs"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search SKU, item name, barcode, bin..."
+                className="pl-8 h-8 text-xs"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(['all', 'low', 'archived'] as const).map((mode) => (
+                <Button
+                  key={mode}
+                  type="button"
+                  size="sm"
+                  variant={filterMode === mode ? 'default' : 'outline'}
+                  onClick={() => setFilterMode(mode)}
+                >
+                  {mode === 'all'
+                    ? `Active (${items.filter((i) => !i.archived).length})`
+                    : mode === 'low'
+                      ? `Low Stock (${stats.lowStockCount})`
+                      : `Archived (${items.filter((i) => i.archived).length})`}
+                </Button>
+              ))}
+            </div>
+          </div>
+
           {displayedItems.length === 0 ? (
             <EmptyState
-              title="No matching SKUs"
-              description="Add SKUs with barcodes and reorder thresholds above or clear the filter."
-              action={
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setFilterMode('all');
-                    if (items.length === 0) {
-                      setData(DEFAULT_STOCK);
-                      for (const s of DEFAULT_STOCK) void syncStockItemToPg(s);
-                    }
-                  }}
-                >
-                  Load Starter SKUs
-                </Button>
-              }
+              title={items.length === 0 ? 'No data yet' : 'No matching SKUs'}
+              description="Add SKUs with barcodes and reorder thresholds above, or clear the search/filter."
             />
           ) : (
             <Card className="overflow-hidden">
@@ -533,18 +563,43 @@ export const InventoryTrackerModule: React.FC = () => {
                   <tbody className="divide-y divide-border">
                     {displayedItems.map((item) => {
                       const low = item.stock <= item.reorderLevel;
+                      const isEditing = editingId === item.id;
                       return (
                         <tr key={item.id} className="hover:bg-muted/30">
                           <td className="px-4 py-3">
-                            <div className="font-medium text-foreground">{item.name}</div>
-                            <div className="font-mono text-xs text-muted-foreground">{item.sku}</div>
+                            {isEditing ? (
+                              <Input
+                                aria-label={`Edit name for ${item.name}`}
+                                value={editName}
+                                onChange={(e) => setEditName(e.target.value)}
+                                className="h-8 text-xs w-44"
+                              />
+                            ) : (
+                              <>
+                                <div className="font-medium text-foreground">{item.name}</div>
+                                <div className="font-mono text-xs text-muted-foreground">
+                                  {item.sku}
+                                  {item.archived ? ' · Archived' : ''}
+                                </div>
+                              </>
+                            )}
                           </td>
                           <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
                             <div>{item.barcode || '—'}</div>
                             {item.locationBin && <div className="text-[11px]">Bin: {item.locationBin}</div>}
                           </td>
                           <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                            {formatINR(item.unitPriceInr)}
+                            {isEditing ? (
+                              <Input
+                                aria-label={`Edit price for ${item.name}`}
+                                type="number"
+                                value={editPrice}
+                                onChange={(e) => setEditPrice(Number(e.target.value) || 0)}
+                                className="h-8 text-xs w-24 ml-auto"
+                              />
+                            ) : (
+                              formatINR(item.unitPriceInr)
+                            )}
                           </td>
                           <td className="px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums">
                             {item.stock}
@@ -558,30 +613,77 @@ export const InventoryTrackerModule: React.FC = () => {
                             </StatusText>
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => adjustStock(item.id, -1, 'Quick sale (-1)')}
-                              aria-label="Sell one unit"
-                            >
-                              <Minus className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => adjustStock(item.id, 1, 'Quick restock (+1)')}
-                              aria-label="Restock one unit"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleDeleteSku(item)}
-                              aria-label="Delete SKU"
-                            >
-                              <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
-                            </Button>
+                            {isEditing ? (
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => void handleSaveEdit(item)}
+                                  aria-label={`Save ${item.sku}`}
+                                >
+                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => setEditingId(null)}
+                                  aria-label="Cancel edit"
+                                >
+                                  <X className="h-3.5 w-3.5 text-muted-foreground" />
+                                </Button>
+                              </>
+                            ) : (
+                              <>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => void adjustStock(item.id, -1, 'Quick sale (-1)')}
+                                  aria-label="Sell one unit"
+                                >
+                                  <Minus className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => void adjustStock(item.id, 1, 'Quick restock (+1)')}
+                                  aria-label="Restock one unit"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setEditingId(item.id);
+                                    setEditName(item.name);
+                                    setEditPrice(item.unitPriceInr);
+                                  }}
+                                  aria-label={`Edit ${item.sku}`}
+                                >
+                                  <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => void handleToggleArchive(item)}
+                                  aria-label={item.archived ? `Restore ${item.sku}` : `Archive ${item.sku}`}
+                                >
+                                  {item.archived ? (
+                                    <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
+                                  ) : (
+                                    <Archive className="h-3.5 w-3.5 text-muted-foreground" />
+                                  )}
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => void handleDeleteSku(item)}
+                                  aria-label="Delete SKU"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                                </Button>
+                              </>
+                            )}
                           </td>
                         </tr>
                       );

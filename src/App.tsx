@@ -9,9 +9,6 @@ import { DashboardPage } from './views/DashboardPage';
 import { PLANNED_MODULES } from './core/moduleRegistry';
 import { LEGACY_ROUTE_REDIRECTS, canonicalizeRoute } from './core/redirects';
 
-const SettingsPage = lazy(() =>
-  import('./views/SettingsPage').then((m) => ({ default: m.SettingsPage })),
-);
 const PlannedModulePage = lazy(() =>
   import('./views/PlannedModulePage').then((m) => ({ default: m.PlannedModulePage })),
 );
@@ -208,7 +205,8 @@ export default function App() {
                 <Route path="/" element={<DashboardPage />} />
                 <Route path="/home" element={<Navigate to="/" replace />} />
                 <Route path="/dashboard" element={<Navigate to="/" replace />} />
-                <Route path="/settings" element={<SettingsPage />} />
+                <Route path="/settings" element={<Navigate to="/admin/settings" replace />} />
+                <Route path="/settings/backup" element={<Navigate to="/admin/backup" replace />} />
 
                 {/* =========================================================
                     CANONICAL TARGET ROUTES: PERSONAL (6 groups, 17 modules)
@@ -350,15 +348,18 @@ export default function App() {
                 />
 
                 {/* =========================================================
-                    ADMIN ROUTES (hidden from main module grid)
+                    ADMIN ROUTES (hidden from main module grid; requires Level 3)
                    ========================================================= */}
                 <Route path="/admin" element={<AdminModulesPage />} />
-                <Route path="/admin/modules" element={<AdminModulesPage />} />
                 <Route path="/admin/settings" element={<AdminModulesPage />} />
-                <Route path="/admin/email-alerts" element={<AdminModulesPage />} />
+                <Route path="/admin/backup" element={<AdminModulesPage />} />
                 <Route path="/admin/security" element={<AdminModulesPage />} />
+                <Route path="/admin/email" element={<AdminModulesPage />} />
+                <Route path="/admin/email-alerts" element={<Navigate to="/admin/email" replace />} />
+                <Route path="/admin/modules" element={<AdminModulesPage />} />
                 <Route path="/admin/data" element={<AdminModulesPage />} />
-                <Route path="/admin/audit-log" element={<AdminModulesPage />} />
+                <Route path="/admin/audit" element={<AdminModulesPage />} />
+                <Route path="/admin/audit-log" element={<Navigate to="/admin/audit" replace />} />
                 <Route path="/admin/reference-data" element={<AdminModulesPage />} />
 
                 {/* Planned Module Slots */}

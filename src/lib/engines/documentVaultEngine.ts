@@ -1,5 +1,11 @@
 import { db, type VaultItemRecord } from '../db';
 import type { EncryptedEnvelope } from '../crypto';
+import {
+  canSyncWithServer,
+  deleteRecordFromPostgresApi,
+  fetchCollectionFromPostgresApi,
+  syncRecordToPostgresApi,
+} from '../postgres-sync-helper';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -66,10 +72,6 @@ export interface DocumentPackReadiness {
   missingCategories: VaultUiCategory[];
   warnings: string[];
   ready: boolean;
-}
-
-function canSyncWithServer(): boolean {
-  return typeof window !== 'undefined' && typeof fetch === 'function';
 }
 
 function toIsoDate(val: unknown): string | undefined {
@@ -300,61 +302,30 @@ export function mapPgRowToVaultDoc(row: Record<string, unknown>): VaultItemRecor
   };
 }
 
-export async function syncVaultDocToPostgres(doc: VaultItemRecord): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    const payload = mapVaultDocToPgPayload(doc);
-    const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
-    if (id) {
-      const patchRes = await fetch(`/api/document-vault/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-      if (patchRes.ok) return;
-      if (patchRes.status !== 404) return;
-    }
-    await fetch('/api/document-vault', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    // Offline-safe non-blocking sync
-  }
+export async function syncVaultDocToPostgres(doc: VaultItemRecord): Promise<VaultItemRecord> {
+  if (!canSyncWithServer()) return doc;
+  const payload = mapVaultDocToPgPayload(doc);
+  const saved = await syncRecordToPostgresApi('document-vault', payload);
+  return saved ? mapPgRowToVaultDoc(saved) : doc;
 }
 
 export async function deleteVaultDocFromPostgres(id: string): Promise<void> {
-  if (!canSyncWithServer() || !UUID_RE.test(id)) return;
-  try {
-    await fetch(`/api/document-vault/${encodeURIComponent(id)}?hard=true`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-  } catch {
-    // Offline-safe
-  }
+  await deleteRecordFromPostgresApi('document-vault', id, true);
 }
 
-export async function hydrateVaultDocsFromPostgres(): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    const res = await fetch('/api/document-vault?limit=500', { credentials: 'include' });
-    if (!res.ok) return;
-    const json = (await res.json()) as { items?: Record<string, unknown>[] };
-    if (Array.isArray(json.items) && json.items.length > 0) {
-      const mapped = json.items
-        .map(mapPgRowToVaultDoc)
-        .filter((d) => Boolean(d.envelope.ciphertext && d.envelope.iv && d.envelope.salt));
-      if (mapped.length > 0) {
-        await db.vaultItems.bulkPut(mapped);
-      }
-    }
-  } catch {
-    // Offline-safe
-  }
+export async function fetchVaultDocsFromPostgres(): Promise<VaultItemRecord[]> {
+  const rows = await fetchCollectionFromPostgresApi(
+    'document-vault',
+    'pageSize=200&includeArchived=true',
+  );
+  if (!rows) return [];
+  return rows
+    .map(mapPgRowToVaultDoc)
+    .filter((d) => Boolean(d.envelope.ciphertext && d.envelope.iv && d.envelope.salt));
+}
+
+export async function hydrateVaultDocsFromPostgres(): Promise<VaultItemRecord[]> {
+  return fetchVaultDocsFromPostgres();
 }
 
 // ---------------------------------------------------------------------------

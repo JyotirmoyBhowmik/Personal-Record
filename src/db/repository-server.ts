@@ -162,7 +162,7 @@ function prepareColumnValues(
   meta: ModuleTableMeta,
   input: Record<string, unknown>,
   isCreate: boolean,
-): { id: string; columns: Record<string, unknown> } {
+): { id: string; columns: Record<string, unknown>; colMap: Map<string, ColumnDescriptor> } {
   const colMap = getColumnMap(meta);
   const rawId = typeof input.id === 'string' ? input.id : undefined;
   const id = toDeterministicUuid(rawId);
@@ -257,7 +257,26 @@ function prepareColumnValues(
     }
   }
 
-  return { id, columns };
+  return { id, columns, colMap };
+}
+
+function isJsonColumn(colName: string, colMap: Map<string, ColumnDescriptor>): boolean {
+  return colName === 'meta' || colMap.get(colName)?.dataType === 'json';
+}
+
+function serializeSqlColumnValue(
+  colName: string,
+  value: unknown,
+  colMap: Map<string, ColumnDescriptor>,
+): unknown {
+  if (value === null || value === undefined) return value ?? null;
+  if (
+    isJsonColumn(colName, colMap) ||
+    (typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date))
+  ) {
+    return JSON.stringify(value);
+  }
+  return value;
 }
 
 function coerceValueForColumn(colName: string, val: unknown): unknown {
@@ -420,22 +439,18 @@ export async function createOrUpsertModuleRecordServer(
     throw new Error(`Unknown module "${moduleSlug}".`);
   }
 
-  const { id, columns } = prepareColumnValues(meta, payload, true);
+  const { id, columns, colMap } = prepareColumnValues(meta, payload, true);
   const colNames = Object.keys(columns);
   const colIdentifiers = colNames.map((c) => `"${c}"`).join(', ');
   const placeholders = colNames
-    .map((c, idx) => (c === 'meta' ? `$${idx + 1}::jsonb` : `$${idx + 1}`))
+    .map((c, idx) => (isJsonColumn(c, colMap) ? `$${idx + 1}::jsonb` : `$${idx + 1}`))
     .join(', ');
   const updateSet = colNames
-    .filter((c) => c !== 'id' && c !== 'created_at')
+    .filter((c) => c !== 'id' && c !== 'created_at' && c !== 'updated_at')
     .map((c) => `"${c}" = excluded."${c}"`)
     .join(', ');
 
-  const paramValues = colNames.map((c) =>
-    c === 'meta' || (typeof columns[c] === 'object' && columns[c] !== null && !Array.isArray(columns[c]))
-      ? JSON.stringify(columns[c])
-      : columns[c],
-  );
+  const paramValues = colNames.map((c) => serializeSqlColumnValue(c, columns[c], colMap));
 
   const sql = updateSet
     ? `insert into "${meta.tableName}" (${colIdentifiers})
@@ -466,25 +481,24 @@ export async function updateModuleRecordServer(
   if (!existing) return null;
 
   const id = String(existing.id);
-  const { columns } = prepareColumnValues(meta, patch, false);
+  const { columns, colMap } = prepareColumnValues(meta, patch, false);
   delete columns.id;
   delete columns.created_at;
+  delete columns.updated_at;
 
   const colNames = Object.keys(columns);
   if (colNames.length === 0) {
     return existing;
   }
 
-  const assignments = colNames.map((c, idx) => `"${c}" = $${idx + 2}`);
+  const assignments = colNames.map((c, idx) =>
+    isJsonColumn(c, colMap) ? `"${c}" = $${idx + 2}::jsonb` : `"${c}" = $${idx + 2}`,
+  );
   assignments.push('updated_at = now()');
 
   const paramValues = [
     id,
-    ...colNames.map((c) =>
-      c === 'meta' || (typeof columns[c] === 'object' && columns[c] !== null && !Array.isArray(columns[c]))
-        ? JSON.stringify(columns[c])
-        : columns[c],
-    ),
+    ...colNames.map((c) => serializeSqlColumnValue(c, columns[c], colMap)),
   ];
 
   const res = await executeSql<Record<string, unknown>>(

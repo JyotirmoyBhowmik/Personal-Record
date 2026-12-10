@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from 'next';
 import React from 'react';
 import '../src/index.css';
 
-const SITE_TITLE = 'personal.jyotirmoyb.com — Personal & Architecture Hub';
+const SITE_TITLE = process.env.SITE_NAME?.trim() || 'Personal Hub — Architecture & Daily Workspace';
 const SITE_DESCRIPTION =
-  'Personal and Professional Network & Security Architect Hub — 33 offline-first daily, home, Indian finance, security, cloud, and business modules.';
+  'Personal and Professional Network & Security Architect Hub — PostgreSQL-backed daily, home, Indian finance, security, cloud, and business modules.';
 
 export const metadata: Metadata = {
   title: SITE_TITLE,
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
-    title: 'JB Hub',
+    title: process.env.SITE_NAME?.trim() || 'Personal Hub',
   },
   openGraph: {
     title: SITE_TITLE,

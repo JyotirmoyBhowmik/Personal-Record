@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronUp,
   Plus,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -29,67 +28,7 @@ import {
 } from '../../lib/engines/moneyCalculators';
 import { daysUntil, formatDate, formatINR, generateId } from '../../lib/utils';
 
-const SAMPLE_INSTRUMENTS: LadderInstrument[] = [
-  {
-    id: 'fd-1',
-    kind: 'FD',
-    institution: 'HDFC Bank',
-    name: 'Emergency Rung 1',
-    amount: 300_000,
-    ratePercent: 7.25,
-    compounding: 'quarterly',
-    startDate: '2026-01-15',
-    tenureMonths: 12,
-    tdsApplicable: true,
-    notes: 'Auto-renew principal only',
-  },
-  {
-    id: 'fd-2',
-    kind: 'FD',
-    institution: 'SBI',
-    name: 'Amrit Kalash FD',
-    amount: 500_000,
-    ratePercent: 7.1,
-    compounding: 'quarterly',
-    startDate: '2026-04-01',
-    tenureMonths: 14,
-    tdsApplicable: true,
-    notes: 'House maintenance reserve',
-  },
-  {
-    id: 'rd-1',
-    kind: 'RD',
-    institution: 'ICICI Bank',
-    name: 'Annual Insurance RD',
-    amount: 10_000,
-    ratePercent: 7.0,
-    compounding: 'quarterly',
-    startDate: '2026-06-01',
-    tenureMonths: 12,
-    tdsApplicable: false,
-    notes: 'Funds yearly health & car insurance',
-  },
-  {
-    id: 'sip-1',
-    kind: 'SIP',
-    institution: 'Parag Parikh Flexi Cap Direct',
-    name: 'Core Equity SIP',
-    amount: 25_000,
-    ratePercent: 12.0,
-    compounding: 'monthly',
-    startDate: '2025-01-05',
-    tenureMonths: 60,
-    stepUpPercent: 10,
-    notes: '10% annual step-up',
-    navEntries: [
-      { date: '2025-01-05', nav: 74.2, investedAmount: 25_000 },
-      { date: '2025-07-05', nav: 80.5, investedAmount: 25_000 },
-      { date: '2026-01-05', nav: 86.1, investedAmount: 27_500 },
-      { date: '2026-07-05', nav: 92.8, investedAmount: 27_500 },
-      { date: '2026-12-05', nav: 98.4, investedAmount: 0 },
-    ],
-  },
-];
+const EMPTY_INSTRUMENTS: LadderInstrument[] = [];
 
 function normalizeInstrument(raw: Record<string, unknown>): LadderInstrument {
   const rawKind = String(raw.kind || 'FD').toUpperCase();
@@ -123,7 +62,7 @@ function normalizeInstrument(raw: Record<string, unknown>): LadderInstrument {
 export const FdSipLadderModule: React.FC = () => {
   const { data: rawItems, setData, replace } = useModuleState<LadderInstrument[]>(
     'fd-sip-ladder',
-    SAMPLE_INSTRUMENTS,
+    EMPTY_INSTRUMENTS,
   );
   const items = useMemo(
     () => (Array.isArray(rawItems) ? rawItems.map((i) => normalizeInstrument(i as unknown as Record<string, unknown>)) : []),
@@ -266,14 +205,6 @@ export const FdSipLadderModule: React.FC = () => {
           );
         if (imported.length > 0) void replace([...items, ...imported]);
       }}
-      actions={
-        items.length === 0 ? (
-          <Button variant="outline" size="sm" onClick={() => void replace(SAMPLE_INSTRUMENTS)}>
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Load Sample</span>
-          </Button>
-        ) : undefined
-      }
     >
       {/* Summary Metrics */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -484,14 +415,8 @@ export const FdSipLadderModule: React.FC = () => {
       {/* Instruments Table + SIP Manual NAV XIRR */}
       {enriched.length === 0 ? (
         <EmptyState
-          title="No FD, RD, or SIP rungs yet"
-          description="Add your Fixed Deposits, Recurring Deposits, or SIPs above—or load a realistic Indian ladder sample."
-          action={
-            <Button onClick={() => void replace(SAMPLE_INSTRUMENTS)}>
-              <Sparkles className="h-4 w-4" />
-              Load Sample Ladder
-            </Button>
-          }
+          title="No data yet"
+          description="Add your Fixed Deposits, Recurring Deposits, or SIPs above to track maturity rungs and XIRR."
         />
       ) : (
         <Card className="overflow-hidden">

@@ -6,7 +6,6 @@ import {
   CheckSquare,
   ExternalLink,
   RotateCcw,
-  Sparkles,
   Square,
 } from 'lucide-react';
 import {
@@ -47,39 +46,6 @@ const DEFAULT_CHECKLIST: ReconciliationCheckItem[] = [
   { id: 'c6', label: 'Confirm advance tax / self-assessment challan BSR codes in 26AS', source: 'Form 26AS', done: false },
 ];
 
-const SAMPLE_TAX_PROFILE: FullTaxProfileInput = {
-  fy: '2026-27',
-  salary: {
-    basic: 85_000,
-    hra: 42_500,
-    specialAllowance: 52_500,
-    ltaAnnual: 40_000,
-    bonusAnnual: 200_000,
-    employerPfMonthly: 10_200,
-    otherAllowancesMonthly: 5_000,
-  },
-  monthlyTds: [
-    26_000, 26_000, 26_000, 26_000, 26_000, 26_000, 26_000, 26_000, 0, 0, 0, 0,
-  ],
-  otherIncome: {
-    interestIncome: 38_000,
-    rentalIncomeAnnual: 0,
-    stcgEquity: 15_000,
-    ltcgEquity: 0,
-  },
-  deductions: {
-    rentPaidMonthly: 32_000,
-    isMetroCity: true,
-    section80C: 150_000,
-    section80D: 50_000,
-    section80CCD1B: 50_000,
-    employerNps80CCD2: 0,
-    homeLoanInterest24b: 0,
-    otherDeductions: 10_000,
-  },
-  checklist: DEFAULT_CHECKLIST,
-};
-
 const EMPTY_TAX_PROFILE: FullTaxProfileInput = {
   fy: '2026-27',
   salary: {
@@ -112,20 +78,20 @@ const EMPTY_TAX_PROFILE: FullTaxProfileInput = {
 };
 
 function normalizeTaxProfile(raw: unknown): FullTaxProfileInput {
-  if (!raw || typeof raw !== 'object') return SAMPLE_TAX_PROFILE;
+  if (!raw || typeof raw !== 'object') return EMPTY_TAX_PROFILE;
   const obj = raw as Record<string, unknown>;
   if (obj.salary && typeof obj.salary === 'object' && obj.deductions) {
     const p = obj as unknown as FullTaxProfileInput;
     return {
-      ...SAMPLE_TAX_PROFILE,
+      ...EMPTY_TAX_PROFILE,
       ...p,
-      salary: { ...SAMPLE_TAX_PROFILE.salary, ...p.salary },
-      otherIncome: { ...SAMPLE_TAX_PROFILE.otherIncome, ...(p.otherIncome ?? {}) },
-      deductions: { ...SAMPLE_TAX_PROFILE.deductions, ...p.deductions },
+      salary: { ...EMPTY_TAX_PROFILE.salary, ...p.salary },
+      otherIncome: { ...EMPTY_TAX_PROFILE.otherIncome, ...(p.otherIncome ?? {}) },
+      deductions: { ...EMPTY_TAX_PROFILE.deductions, ...p.deductions },
       monthlyTds:
         Array.isArray(p.monthlyTds) && p.monthlyTds.length === 12
           ? p.monthlyTds.map((v) => Number(v) || 0)
-          : SAMPLE_TAX_PROFILE.monthlyTds,
+          : EMPTY_TAX_PROFILE.monthlyTds,
       checklist:
         Array.isArray(p.checklist) && p.checklist.length > 0
           ? p.checklist
@@ -163,7 +129,7 @@ function normalizeTaxProfile(raw: unknown): FullTaxProfileInput {
 export const TaxTdsModule: React.FC = () => {
   const { data: rawData, setData, replace } = useModuleState<FullTaxProfileInput>(
     'tax-tds',
-    SAMPLE_TAX_PROFILE,
+    EMPTY_TAX_PROFILE,
   );
   const profile = useMemo(() => normalizeTaxProfile(rawData), [rawData]);
 
@@ -301,17 +267,6 @@ export const TaxTdsModule: React.FC = () => {
             ))}
           </Select>
           <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void replace(SAMPLE_TAX_PROFILE);
-              toast.success('Loaded sample Indian salaried profile');
-            }}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Sample</span>
-          </Button>
-          <Button
             variant="ghost"
             size="sm"
             onClick={() => void replace(EMPTY_TAX_PROFILE)}
@@ -342,15 +297,11 @@ export const TaxTdsModule: React.FC = () => {
       </Card>
 
       {isEmpty ? (
-        <Card className="p-8 text-center space-y-3">
-          <h2 className="text-base font-semibold text-foreground">Start your FY {profile.fy} Tax Plan</h2>
+        <Card className="p-8 text-center space-y-2">
+          <h2 className="text-base font-semibold text-foreground">No tax profile data yet (FY {profile.fy})</h2>
           <p className="text-xs text-muted-foreground max-w-md mx-auto">
-            Enter your monthly salary structure below or load a realistic Indian salaried example to compare Old vs New regimes, TDS projection, and advance tax dates.
+            Enter your monthly salary, deductions, and TDS figures below to compare Old vs New regimes and plan advance tax installments.
           </p>
-          <Button onClick={() => void replace(SAMPLE_TAX_PROFILE)}>
-            <Sparkles className="h-4 w-4" />
-            Load Sample FY {profile.fy} Profile
-          </Button>
         </Card>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

@@ -2,13 +2,16 @@ import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { executeSql } from '../../../../src/db/index';
 import { ensureDatabaseMigrated, unlockBlockedSubnet } from '../../../../src/db/migrate';
-import { getNextClientIp } from '../../../../src/lib/api-guard';
+import { getEnvOnlyKeysStatus } from '../../../../src/lib/admin-settings';
+import { requireApiAccess } from '../../../../src/lib/api-guard';
 import {
   getSecurityGateConfig,
+  getSitePasswordHint,
   hashPassword,
-  verifyAdminElevation,
-  verifyDatabaseSession,
-  verifySameOriginRequest,
+  isSensitiveUnlockCodeConfigured,
+  setSensitiveUnlockCode,
+  setSitePasswordHint,
+  verifyAdminStepUp,
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
 import type { IngestDeviceTokenRecord } from '../../ingest/[endpoint]/route';
@@ -17,19 +20,32 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
-  const ip = getNextClientIp(request);
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Authentication required.' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 3,
+    requireCsrf: false,
+    routeKey: 'admin-security-get',
+    maxPerMinute: 60,
+  });
+  if (!guard.ok) return guard.response;
+
+  const session = guard.session;
 
   await ensureDatabaseMigrated();
-  const [config, allowlistRes, blocksRes, failuresRes, attemptsRes, sessionsRes, devicesRes] =
+  const [
+    config,
+    sitePasswordHint,
+    sensitiveUnlockConfigured,
+    allowlistRes,
+    blocksRes,
+    failuresRes,
+    attemptsRes,
+    sessionsRes,
+    devicesRes,
+  ] =
     await Promise.all([
       getSecurityGateConfig(),
+      getSitePasswordHint(),
+      isSensitiveUnlockCodeConfigured(),
       executeSql<{ subnet: string; label: string | null; created_at: string }>(
         'select subnet::text as subnet, label, created_at from ip_allowlist order by created_at desc',
       ),
@@ -95,8 +111,11 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      currentSessionId: session.id,
+      currentSessionId: session.sid,
       config,
+      sitePasswordHint,
+      sensitiveUnlockConfigured,
+      envOnlyKeys: getEnvOnlyKeysStatus(),
       ipAllowlist: allowlistRes.rows,
       ipBlocks: blocksRes.rows,
       ipFailures: failuresRes.rows,
@@ -109,34 +128,16 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      { error: 'Cross-origin request blocked.' },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 3,
+    requireCsrf: true,
+    routeKey: 'admin-security-post',
+    maxPerMinute: 30,
+  });
+  if (!guard.ok) return guard.response;
 
-  const ip = getNextClientIp(request);
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Authentication required.' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const elevation = await verifyAdminElevation(session.id, { touchActivity: true });
-  if (!elevation.elevated) {
-    return NextResponse.json(
-      {
-        error: elevation.expired
-          ? 'Your 15-minute admin elevation expired due to inactivity. Re-enter the admin password.'
-          : 'Admin password elevation required (15-minute session).',
-        requiresElevation: true,
-      },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const ip = guard.ip;
+  const sessionId = guard.session.sid;
 
   let body: Record<string, unknown>;
   try {
@@ -150,6 +151,7 @@ export async function POST(request: NextRequest) {
 
   await ensureDatabaseMigrated();
   const action = String(body.action || '');
+  const stepUpPassword = typeof body.stepUpPassword === 'string' ? body.stepUpPassword : '';
 
   if (action === 'add-allowlist') {
     const subnet = String(body.subnet || '').trim();
@@ -187,6 +189,26 @@ export async function POST(request: NextRequest) {
 
   if (action === 'unlock-subnet') {
     const subnet = String(body.subnet || '').trim();
+    const stepUp = await verifyAdminStepUp({
+      sessionId,
+      password: stepUpPassword,
+      rawIp: ip,
+      userAgent: request.headers.get('user-agent'),
+      action: 'security.subnet_unlock',
+      target: subnet || 'subnet',
+    });
+    if (!stepUp.ok) {
+      return NextResponse.json(
+        {
+          error: stepUp.error || 'Step-up re-authentication required to unlock subnet.',
+          code: stepUp.code || 'STEP_UP_REQUIRED',
+          requiresStepUp: true,
+          isLocked: stepUp.isLocked,
+          attemptsLeft: stepUp.attemptsLeft,
+        },
+        { status: stepUp.status ?? 403, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
     const result = await unlockBlockedSubnet(subnet, 'admin-security-ui');
     await writeDatabaseAuditLog({
       actor: 'admin',
@@ -198,17 +220,76 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, ...result });
   }
 
+  if (action === 'set-sensitive-unlock-code') {
+    const newCode = typeof body.newCode === 'string' ? body.newCode : '';
+    const stepUp = await verifyAdminStepUp({
+      sessionId,
+      password: stepUpPassword,
+      rawIp: ip,
+      userAgent: request.headers.get('user-agent'),
+      action: 'security.set_sensitive_unlock_code',
+      target: 'sensitive_unlock_code',
+    });
+    if (!stepUp.ok) {
+      return NextResponse.json(
+        {
+          error: stepUp.error || 'Step-up re-authentication required to change Level 2 unlock code.',
+          code: stepUp.code || 'STEP_UP_REQUIRED',
+          requiresStepUp: true,
+          isLocked: stepUp.isLocked,
+          attemptsLeft: stepUp.attemptsLeft,
+        },
+        { status: stepUp.status ?? 403, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+    const updated = await setSensitiveUnlockCode({ newCode, ip, sessionId });
+    if (!updated.ok) {
+      return NextResponse.json({ error: updated.error }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+    }
+    return NextResponse.json({ ok: true, sensitiveUnlockConfigured: true });
+  }
+
+  if (action === 'set-site-password-hint') {
+    const hint = typeof body.hint === 'string' ? body.hint : '';
+    const stepUp = await verifyAdminStepUp({
+      sessionId,
+      password: stepUpPassword,
+      rawIp: ip,
+      userAgent: request.headers.get('user-agent'),
+      action: 'security.set_site_password_hint',
+      target: 'site_password_hint',
+    });
+    if (!stepUp.ok) {
+      return NextResponse.json(
+        {
+          error: stepUp.error || 'Step-up re-authentication required to update site password hint.',
+          code: stepUp.code || 'STEP_UP_REQUIRED',
+          requiresStepUp: true,
+          isLocked: stepUp.isLocked,
+          attemptsLeft: stepUp.attemptsLeft,
+        },
+        { status: stepUp.status ?? 403, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+    const res = await setSitePasswordHint({ hint, ip });
+    if (!res.ok) {
+      return NextResponse.json({ error: res.error }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+    }
+    return NextResponse.json({ ok: true, hint: res.hint });
+  }
+
   if (action === 'revoke-session') {
     const targetSessionId = String(body.sessionId || '').trim();
     if (!targetSessionId) {
       return NextResponse.json({ error: 'Session ID is required.' }, { status: 400 });
     }
     await executeSql(
-      'update sessions set revoked_at = now() where id = $1::uuid and revoked_at is null',
+      'update sessions set revoked_at = now(), sensitive_unlocked_until = null, admin_elevated_until = null where id = $1::uuid and revoked_at is null',
       [targetSessionId],
     );
-    await executeSql('delete from app_settings where key = $1', [
+    await executeSql('delete from app_settings where key = $1 or key = $2', [
       `security.admin_elevation.${targetSessionId}`,
+      `security.level2_unlock.${targetSessionId}`,
     ]);
     await writeDatabaseAuditLog({
       actor: 'admin',
@@ -221,10 +302,10 @@ export async function POST(request: NextRequest) {
 
   if (action === 'revoke-all-sessions') {
     const res = await executeSql(
-      'update sessions set revoked_at = now() where revoked_at is null',
+      'update sessions set revoked_at = now(), sensitive_unlocked_until = null, admin_elevated_until = null where revoked_at is null',
     );
     await executeSql(
-      `delete from app_settings where key like 'security.admin_elevation.%'`,
+      `delete from app_settings where key like 'security.admin_elevation.%' or key like 'security.level2_unlock.%'`,
     );
     await writeDatabaseAuditLog({
       actor: 'admin',

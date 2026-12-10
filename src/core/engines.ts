@@ -12,6 +12,7 @@
  */
 
 import { toast } from 'sonner';
+import { apiFetch } from '../lib/csrf-client';
 import { compressImageToBlob } from '../modules/wardrobe/imageUtils';
 import {
   addToShopping,
@@ -243,7 +244,7 @@ export async function callAiProxy(
   offlineFallback: () => string,
 ): Promise<AiProxyResponse> {
   try {
-    const res = await fetch('/api/ai', {
+    const res = await apiFetch('/api/ai', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),

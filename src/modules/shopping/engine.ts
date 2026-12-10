@@ -283,7 +283,7 @@ export function learnCatalogueFromItems(
       const id =
         typeof crypto !== 'undefined' && crypto.randomUUID
           ? crypto.randomUUID()
-          : `cat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          : `cat-${Date.now()}-${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
       byKey.set(key, {
         id,
         name: item.name.trim(),
@@ -339,7 +339,7 @@ export function buildCompletedTripRecord(
   const id =
     typeof crypto !== 'undefined' && crypto.randomUUID
       ? crypto.randomUUID()
-      : `trip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      : `trip-${Date.now()}-${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
 
   return {
     id,

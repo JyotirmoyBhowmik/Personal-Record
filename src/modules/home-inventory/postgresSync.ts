@@ -1,4 +1,10 @@
 import { db } from '../../lib/db';
+import {
+  canSyncWithServer,
+  fetchCollectionFromPostgresApi,
+  replaceDexieCache,
+  syncRecordToPostgresApi,
+} from '../../lib/postgres-sync-helper';
 import type {
   BedroomItemDetails,
   DrawingRoomItemDetails,
@@ -305,86 +311,54 @@ export function mapPgRowToMaintenanceTask(row: Record<string, unknown>): HomeMai
   };
 }
 
-async function postRecord(slug: string, payload: Record<string, unknown>): Promise<void> {
-  if (!canUseApi()) return;
-  try {
-    await fetch(`/api/${slug}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    // Offline-first fallback: Dexie retains state until next online sync
-  }
-}
-
 export async function syncHomeRoomToPostgres(room: HomeRoom): Promise<void> {
-  await postRecord('home-rooms', mapRoomToPgPayload(room));
+  await syncRecordToPostgresApi('home-rooms', mapRoomToPgPayload(room));
 }
 
 export async function syncHomeItemToPostgres(item: HomeItem): Promise<void> {
-  await postRecord('home-items', mapItemToPgPayload(item));
+  await syncRecordToPostgresApi('home-items', mapItemToPgPayload(item));
 }
 
 export async function syncHomeWishlistToPostgres(wish: HomeWishlistItem): Promise<void> {
-  await postRecord('home-items', mapWishlistToPgPayload(wish));
+  await syncRecordToPostgresApi('home-items', mapWishlistToPgPayload(wish));
 }
 
 export async function syncHomeTaskToPostgres(task: HomeMaintenanceTask): Promise<void> {
-  await postRecord('home-maintenance', mapMaintenanceTaskToPgPayload(task));
+  await syncRecordToPostgresApi('home-maintenance', mapMaintenanceTaskToPgPayload(task));
 }
 
 /**
- * Hydrates Home Inventory Dexie cache from Postgres `/api/home-rooms`, `/api/home-items`,
- * and `/api/home-maintenance` on mount so records survive browser resets and sync across devices.
- * Also pushes default seeded rooms to Postgres if the server table is empty.
+ * Hydrates Home Inventory Dexie cache from Postgres (`/api/home-rooms`, `/api/home-items`,
+ * `/api/home-maintenance`) as strict source of truth. Never seeds or pushes empty cache back.
  */
 export async function hydrateHomeInventoryFromPostgres(): Promise<void> {
-  if (!canUseApi()) return;
-  try {
-    const [roomsRes, itemsRes, tasksRes] = await Promise.all([
-      fetch('/api/home-rooms?pageSize=200&includeArchived=true', { credentials: 'include' }),
-      fetch('/api/home-items?pageSize=200&includeArchived=true', { credentials: 'include' }),
-      fetch('/api/home-maintenance?pageSize=200&includeArchived=true', { credentials: 'include' }),
-    ]);
+  if (!canSyncWithServer()) return;
+  const [pgRoomsRows, pgItemRows, pgTaskRows] = await Promise.all([
+    fetchCollectionFromPostgresApi('home-rooms'),
+    fetchCollectionFromPostgresApi('home-items'),
+    fetchCollectionFromPostgresApi('home-maintenance'),
+  ]);
 
-    if (roomsRes.ok) {
-      const data = (await roomsRes.json()) as { items?: Record<string, unknown>[] };
-      const pgRooms = Array.isArray(data.items) ? data.items.map(mapPgRowToRoom) : [];
-      if (pgRooms.length > 0) {
-        await db.homeRooms.bulkPut(pgRooms);
-      } else {
-        const localRooms = await db.homeRooms.toArray();
-        for (const r of localRooms) {
-          await syncHomeRoomToPostgres(r);
-        }
-      }
-    }
+  if (pgRoomsRows) {
+    await replaceDexieCache(db.homeRooms, pgRoomsRows.map(mapPgRowToRoom));
+  }
 
-    if (itemsRes.ok) {
-      const data = (await itemsRes.json()) as { items?: Record<string, unknown>[] };
-      const rows = Array.isArray(data.items) ? data.items : [];
-      const pgItems: HomeItem[] = [];
-      const pgWishlists: HomeWishlistItem[] = [];
-      for (const row of rows) {
-        const isWish = Boolean(row.isWishlist ?? row.is_wishlist);
-        if (isWish) pgWishlists.push(mapPgRowToWishlist(row));
-        else pgItems.push(mapPgRowToItem(row));
-      }
-      if (pgItems.length > 0) await db.homeItems.bulkPut(pgItems);
-      if (pgWishlists.length > 0) await db.homeWishlists.bulkPut(pgWishlists);
+  if (pgItemRows) {
+    const pgItems: HomeItem[] = [];
+    const pgWishlists: HomeWishlistItem[] = [];
+    for (const row of pgItemRows) {
+      const isWish = Boolean(row.isWishlist ?? row.is_wishlist);
+      if (isWish) pgWishlists.push(mapPgRowToWishlist(row));
+      else pgItems.push(mapPgRowToItem(row));
     }
+    await replaceDexieCache(db.homeItems, pgItems);
+    await replaceDexieCache(db.homeWishlists, pgWishlists);
+  }
 
-    if (tasksRes.ok) {
-      const data = (await tasksRes.json()) as { items?: Record<string, unknown>[] };
-      const rows = Array.isArray(data.items) ? data.items : [];
-      const pgTasks = rows
-        .map(mapPgRowToMaintenanceTask)
-        .filter((t): t is HomeMaintenanceTask => t !== null);
-      if (pgTasks.length > 0) await db.homeMaintenanceTasks.bulkPut(pgTasks);
-    }
-  } catch {
-    // Silent offline fallback
+  if (pgTaskRows) {
+    const pgTasks = pgTaskRows
+      .map(mapPgRowToMaintenanceTask)
+      .filter((t): t is HomeMaintenanceTask => t !== null);
+    await replaceDexieCache(db.homeMaintenanceTasks, pgTasks);
   }
 }

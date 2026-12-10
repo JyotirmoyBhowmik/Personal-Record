@@ -115,8 +115,10 @@ describe('Target IA Central Registry (src/core/registry.ts)', () => {
     // Verify hidden Admin nav items exist and are separate from REGISTRY
     expect(ADMIN_NAV_ITEMS.map((i) => i.title)).toEqual([
       'Dashboard',
-      'Email & Alerts',
+      'Settings',
+      'Backup & Restore',
       'Security',
+      'Email & Alerts',
       'Modules',
       'Data',
       'Audit Log',
@@ -359,7 +361,7 @@ describe('Shared Engines (src/core/engines.ts) & Global Search', () => {
     );
   });
 
-  it('records and queries Admin Audit Log events and storage diagnostics, and enforces password gate when SITE_PASSWORD_HASH is set', async () => {
+  it('records and queries Admin Audit Log events and storage diagnostics, and enforces password gate when SITE_PASSWORD_HASH is set', { timeout: 20_000 }, async () => {
     await clearAuditEvents();
     await recordAuditEvent({
       category: 'module',

@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
   Briefcase,
@@ -12,7 +11,6 @@ import {
   Paperclip,
   Plus,
   ShieldAlert,
-  Sparkles,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -30,7 +28,7 @@ import {
   StatusText,
   Textarea,
 } from '../../components/ui/primitives';
-import { db, type VaultItemRecord } from '../../lib/db';
+import { type VaultItemRecord } from '../../lib/db';
 import { decryptString, encryptString } from '../../lib/crypto';
 import {
   classifyVaultExpiryBuckets,
@@ -39,7 +37,7 @@ import {
   deleteVaultDocFromPostgres,
   evaluateDocumentPack,
   exportVaultMetadataCsv,
-  hydrateVaultDocsFromPostgres,
+  fetchVaultDocsFromPostgres,
   syncVaultDocToPostgres,
 } from '../../lib/engines/documentVaultEngine';
 import { downloadTextFile, formatDate, generateId } from '../../lib/utils';
@@ -58,7 +56,7 @@ interface VaultSecretPayload {
 type VaultTab = 'all' | 'expiring' | 'packs';
 
 export const DocumentVaultModule: React.FC = () => {
-  const items = useLiveQuery(() => db.vaultItems.orderBy('expiryDate').toArray(), [], []);
+  const [items, setItems] = useState<VaultItemRecord[]>([]);
   const [tab, setTab] = useState<VaultTab>('all');
   const [passphrase, setPassphrase] = useState('');
   const [unlockedMap, setUnlockedMap] = useState<Record<string, VaultSecretPayload>>({});
@@ -81,10 +79,22 @@ export const DocumentVaultModule: React.FC = () => {
     notes: '',
   });
 
-  // Hydrate encrypted envelopes from Postgres on mount
-  useEffect(() => {
-    void hydrateVaultDocsFromPostgres();
+  const loadDocs = useCallback(async () => {
+    try {
+      const docs = await fetchVaultDocsFromPostgres();
+      setItems(docs.sort((a, b) => a.expiryDate.localeCompare(b.expiryDate)));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load Document Vault from database.');
+    }
   }, []);
+
+  // Fetch encrypted envelopes directly from Postgres (never cached in browser IndexedDB)
+  useEffect(() => {
+    void loadDocs();
+    const onUnlocked = () => void loadDocs();
+    window.addEventListener('pr:level2-unlocked', onUnlocked);
+    return () => window.removeEventListener('pr:level2-unlocked', onUnlocked);
+  }, [loadDocs]);
 
   const handleLockAll = useCallback((silent = false) => {
     setUnlockedMap({});
@@ -247,8 +257,12 @@ export const DocumentVaultModule: React.FC = () => {
         createdAt: now,
         updatedAt: now,
       };
-      await db.vaultItems.put(record);
-      void syncVaultDocToPostgres(record);
+      const saved = await syncVaultDocToPostgres(record);
+      setItems((prev) =>
+        [saved, ...prev.filter((x) => x.id !== saved.id)].sort((a, b) =>
+          a.expiryDate.localeCompare(b.expiryDate),
+        ),
+      );
       setForm({
         title: '',
         category: 'Passport',
@@ -268,71 +282,6 @@ export const DocumentVaultModule: React.FC = () => {
     }
   };
 
-  const handleAddSampleDocument = async () => {
-    if (!passphrase || passphrase.length < 6) {
-      toast.error('Enter a passphrase (min 6 characters) above before loading an encrypted sample.');
-      return;
-    }
-    try {
-      const now = new Date();
-      const in24Days = new Date(now.getTime() + 24 * 86_400_000).toISOString().slice(0, 10);
-      const in2Years = new Date(now.getTime() + 730 * 86_400_000).toISOString().slice(0, 10);
-      const samples: Array<{
-        title: string;
-        category: VaultItemRecord['category'];
-        expiryDate: string;
-        reminderDays: number;
-        packs: string[];
-        payload: VaultSecretPayload;
-      }> = [
-        {
-          title: 'Indian Passport — Primary',
-          category: 'Passport',
-          expiryDate: in2Years,
-          reminderDays: 90,
-          packs: ['international-travel'],
-          payload: {
-            documentNumber: 'Z1234567 (Sample)',
-            issuer: 'Ministry of External Affairs, India',
-            notes: 'Keep 6 months validity before international visas.',
-          },
-        },
-        {
-          title: 'Family Floater Health Insurance',
-          category: 'Insurance',
-          expiryDate: in24Days,
-          reminderDays: 30,
-          packs: ['international-travel', 'domestic-travel', 'tax-banking-kyc'],
-          payload: {
-            documentNumber: 'HDFC-ERGO-994021 (Sample)',
-            issuer: 'HDFC ERGO General Insurance',
-            notes: 'Cashless TPA helpline: 1800-2700-700 · Section 80D eligible',
-          },
-        },
-      ];
-      const nowIso = now.toISOString();
-      for (const s of samples) {
-        const envelope = await encryptString(JSON.stringify(s.payload), passphrase);
-        const rec: VaultItemRecord = {
-          id: generateId(),
-          title: s.title,
-          category: s.category,
-          expiryDate: s.expiryDate,
-          reminderDays: s.reminderDays,
-          packs: s.packs,
-          envelope,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        await db.vaultItems.put(rec);
-        void syncVaultDocToPostgres(rec);
-      }
-      toast.success('Added 2 encrypted Indian starter documents.');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create starter documents.');
-    }
-  };
-
   const handleDecrypt = async (item: VaultItemRecord) => {
     if (!passphrase) {
       toast.error('Enter your vault passphrase at the top first.');
@@ -349,14 +298,18 @@ export const DocumentVaultModule: React.FC = () => {
   };
 
   const handleDelete = async (item: VaultItemRecord) => {
-    await db.vaultItems.delete(item.id);
-    void deleteVaultDocFromPostgres(item.id);
-    setUnlockedMap((prev) => {
-      const next = { ...prev };
-      delete next[item.id];
-      return next;
-    });
-    toast.success(`Removed "${item.title}" from Document Vault.`);
+    try {
+      await deleteVaultDocFromPostgres(item.id);
+      setItems((prev) => prev.filter((x) => x.id !== item.id));
+      setUnlockedMap((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      toast.success(`Removed "${item.title}" from Document Vault.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete document from database.');
+    }
   };
 
   const handleExportMetadataCsv = () => {
@@ -379,9 +332,11 @@ export const DocumentVaultModule: React.FC = () => {
           const valid = (inc as VaultItemRecord[]).filter(
             (r) => r && r.id && r.title && r.envelope?.ciphertext,
           );
-          await db.vaultItems.bulkPut(valid);
-          for (const doc of valid) void syncVaultDocToPostgres(doc);
-          toast.success(`Imported ${valid.length} encrypted document(s).`);
+          for (const doc of valid) {
+            await syncVaultDocToPostgres(doc);
+          }
+          await loadDocs();
+          toast.success(`Imported ${valid.length} encrypted document(s) to Postgres.`);
         }
       }}
       actions={
@@ -651,15 +606,7 @@ export const DocumentVaultModule: React.FC = () => {
           description={
             tab === 'expiring'
               ? 'All tracked documents have more than 90 days before renewal.'
-              : 'Set a passphrase above to store passports, PAN/Aadhaar, health/term insurance, and vehicle RC with 90/30/7-day renewal alerts.'
-          }
-          action={
-            tab === 'all' ? (
-              <Button size="sm" variant="outline" onClick={() => void handleAddSampleDocument()}>
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                Load Indian Starter Examples
-              </Button>
-            ) : undefined
+              : 'No data yet. Set a passphrase above and use the form to encrypt & store passports, insurance, and IDs in Neon Postgres.'
           }
         />
       ) : (

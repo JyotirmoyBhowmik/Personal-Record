@@ -2,6 +2,8 @@ import React from 'react';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { isPasswordGateEnforced } from '../../proxy';
+import { isDatabaseRuntimeReady, isDatabaseUnavailableError } from '../../src/db/index';
+import { getResolvedSiteBranding } from '../../src/lib/admin-settings';
 import {
   getPasswordGateStatus,
   isDatabaseIpBlocked,
@@ -42,10 +44,29 @@ export default async function LockPage({
   }
 
   const clientIp = getTrustedClientIp(reqHeaders);
-  const [gate, blocked] = await Promise.all([
-    getPasswordGateStatus(),
-    isDatabaseIpBlocked(clientIp),
-  ]);
+  let dbUnavailable = !isDatabaseRuntimeReady();
+  let gate = { needsFirstRunSetup: false };
+  let blocked = false;
+  let siteName = process.env.SITE_NAME?.trim() || 'Personal Hub';
+
+  if (!dbUnavailable) {
+    try {
+      const [g, b, branding] = await Promise.all([
+        getPasswordGateStatus(),
+        isDatabaseIpBlocked(clientIp),
+        getResolvedSiteBranding(reqHeaders),
+      ]);
+      gate = g;
+      blocked = b;
+      siteName = branding.siteName;
+    } catch (err) {
+      if (isDatabaseUnavailableError(err)) {
+        dbUnavailable = true;
+      } else {
+        throw err;
+      }
+    }
+  }
 
   return (
     <LockClient
@@ -53,6 +74,8 @@ export default async function LockPage({
       nextPath={nextPath}
       isSubnetLocked={blocked}
       scope={scope}
+      siteName={siteName}
+      dbUnavailable={dbUnavailable}
     />
   );
 }

@@ -24,6 +24,7 @@ import {
   Select,
   StatusText,
 } from '../../components/ui/primitives';
+import { useApp } from '../../context/AppContext';
 import { useModuleState } from '../../hooks/useModuleState';
 import {
   APPOINTMENT_SERVICES,
@@ -39,24 +40,12 @@ import {
 } from '../../lib/engines/appointmentBookingEngine';
 import { downloadTextFile, formatDate, formatINR, generateId } from '../../lib/utils';
 
-const DEFAULT_BOOKINGS: Booking[] = [
-  {
-    id: 'bk1',
-    clientName: 'Siddharth Nair',
-    clientContact: 'siddharth@example.in',
-    service: '60-min Security Architecture Audit',
-    feeInr: 4_500,
-    date: '2026-12-12',
-    timeSlot: '11:30 IST',
-    status: 'Confirmed',
-    paymentStatus: 'unpaid',
-    meetingLink: 'https://meet.google.com/sec-arch-ist',
-  },
-];
+const EMPTY_BOOKINGS: Booking[] = [];
 
 export const AppointmentBookingModule: React.FC = () => {
-  const { data: rawBookings, setData, replace } = useModuleState<Booking[]>('appointment-booking', DEFAULT_BOOKINGS);
-  const bookings = Array.isArray(rawBookings) ? rawBookings : DEFAULT_BOOKINGS;
+  const { siteName, siteDomain } = useApp();
+  const { data: rawBookings, loaded, setData, replace } = useModuleState<Booking[]>('appointment-booking', EMPTY_BOOKINGS);
+  const bookings = Array.isArray(rawBookings) ? rawBookings : EMPTY_BOOKINGS;
 
   const [view, setView] = useState<'manage' | 'preview'>('manage');
   const [form, setForm] = useState({
@@ -73,19 +62,16 @@ export const AppointmentBookingModule: React.FC = () => {
   const hydratedRef = useRef(false);
 
   useEffect(() => {
-    if (hydratedRef.current) return;
+    if (!loaded || hydratedRef.current) return;
     hydratedRef.current = true;
-    void (async () => {
-      const pgRows = await hydrateBookingsFromPg();
-      if (pgRows && pgRows.length > 0) {
+    void hydrateBookingsFromPg()
+      .then((pgRows) => {
         setData(pgRows);
-      } else if (pgRows && pgRows.length === 0 && bookings.length > 0) {
-        for (const existing of bookings) {
-          await syncBookingToPg(existing);
-        }
-      }
-    })();
-  }, [setData, bookings]);
+      })
+      .catch((err) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load appointments from database.');
+      });
+  }, [loaded, setData]);
 
   const conflictCheck = useMemo(
     () =>
@@ -145,26 +131,31 @@ export const AppointmentBookingModule: React.FC = () => {
     toast.success('Appointment booked and synced with Postgres.');
   };
 
-  const handleUpdateBooking = (targetId: string, updater: (b: Booking) => Booking) => {
-    let updated: Booking | null = null;
-    setData((prev) =>
-      prev.map((x) => {
-        if (x.id === targetId) {
-          updated = updater(x);
-          return updated;
-        }
-        return x;
-      }),
-    );
-    if (updated) {
-      void syncBookingToPg(updated);
+  const handleUpdateBooking = async (targetId: string, updater: (b: Booking) => Booking) => {
+    const existing = bookings.find((x) => x.id === targetId);
+    if (!existing) return;
+    const updated = updater(existing);
+    try {
+      const syncRes = await syncBookingToPg(updated);
+      if (syncRes.conflictError) {
+        toast.error(syncRes.conflictError);
+        return;
+      }
+      const saved = syncRes.booking ?? updated;
+      setData((prev) => prev.map((x) => (x.id === targetId ? saved : x)));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused booking update.');
     }
   };
 
-  const handleDeleteBooking = (b: Booking) => {
-    setData((p) => p.filter((x) => x.id !== b.id));
-    void deleteBookingFromPg(b);
-    toast.success('Appointment removed');
+  const handleDeleteBooking = async (b: Booking) => {
+    try {
+      await deleteBookingFromPg(b);
+      setData((p) => p.filter((x) => x.id !== b.id));
+      toast.success('Appointment removed');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused booking deletion.');
+    }
   };
 
   const handleDownloadIcs = (b: Booking) => {
@@ -205,7 +196,7 @@ export const AppointmentBookingModule: React.FC = () => {
   };
 
   const sendReminder = (b: Booking) => {
-    const msg = `Reminder: Your ${b.service} with Jyotirmoy Bhowmik is scheduled on ${formatDate(b.date)} at ${b.timeSlot}.`;
+    const msg = `Reminder: Your ${b.service} (${siteName || 'Consulting'}) is scheduled on ${formatDate(b.date)} at ${b.timeSlot}.`;
     const a = document.createElement('a');
     if (b.clientContact.includes('@')) {
       a.href = `mailto:${encodeURIComponent(b.clientContact)}?subject=${encodeURIComponent('Appointment Reminder')}&body=${encodeURIComponent(msg)}`;
@@ -222,13 +213,15 @@ export const AppointmentBookingModule: React.FC = () => {
     <ModuleShell
       moduleId="appointment-booking"
       exportData={bookings}
-      onImportData={(inc) => {
+      onImportData={async (inc) => {
         if (Array.isArray(inc)) {
           const next = inc as Booking[];
-          void replace(next);
+          const saved: Booking[] = [];
           for (const item of next) {
-            void syncBookingToPg(item);
+            const r = await syncBookingToPg(item);
+            saved.push(r.booking ?? item);
           }
+          await replace(saved);
         }
       }}
       actions={
@@ -304,8 +297,8 @@ export const AppointmentBookingModule: React.FC = () => {
       {view === 'preview' ? (
         <Card className="max-w-xl mx-auto p-6 space-y-5">
           <div className="border-b border-border pb-4">
-            <div className="text-xs text-muted-foreground">personal.jyotirmoyb.com · Consulting Booking (IST)</div>
-            <h2 className="text-lg font-bold text-foreground mt-1">Book a Session with Jyotirmoy</h2>
+            <div className="text-xs text-muted-foreground">{siteDomain || siteName || 'Consulting'} · Consulting Booking (IST)</div>
+            <h2 className="text-lg font-bold text-foreground mt-1">Book a Session — {siteName || 'Private Hub'}</h2>
             <p className="text-xs text-muted-foreground mt-1">
               Select a service, date, and IST time slot below. Protected against double-booking in Postgres.
             </p>
@@ -455,19 +448,8 @@ export const AppointmentBookingModule: React.FC = () => {
 
           {bookings.length === 0 ? (
             <EmptyState
-              title="No appointments booked"
-              description="Switch to Client Booking Page or load a sample appointment."
-              action={
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setData(DEFAULT_BOOKINGS);
-                    for (const item of DEFAULT_BOOKINGS) void syncBookingToPg(item);
-                  }}
-                >
-                  Load Sample Appointment
-                </Button>
-              }
+              title="No data yet"
+              description="Switch to Client Booking Page or add a manual booking slot above."
             />
           ) : (
             <Card className="overflow-hidden">

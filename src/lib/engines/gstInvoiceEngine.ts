@@ -1,4 +1,9 @@
 import Decimal from 'decimal.js';
+import {
+  deleteRecordFromPostgresApi,
+  fetchCollectionFromPostgresApi,
+  syncRecordToPostgresApi,
+} from '../postgres-sync-helper';
 
 export interface InvoiceLine {
   id: string;
@@ -592,7 +597,7 @@ export function mapPgRowToGstDoc(row: Record<string, unknown>): GstDoc {
     id: typeof meta.legacyId === 'string' && meta.legacyId ? meta.legacyId : pgId,
     pgId,
     docType: mapPgToDocType(String(row.docType ?? 'tax_invoice')),
-    docNumber: String(row.invoiceNumber ?? 'JB/2026-27/001'),
+    docNumber: String(row.invoiceNumber ?? 'INV/2026-27/001'),
     issueDate: String(row.issueDate ?? new Date().toISOString().slice(0, 10)).slice(0, 10),
     dueDate: String(row.dueDate ?? row.issueDate ?? new Date().toISOString().slice(0, 10)).slice(0, 10),
     supplierName: String(row.sellerName ?? 'Consulting Practice'),
@@ -611,60 +616,26 @@ export function mapPgRowToGstDoc(row: Record<string, unknown>): GstDoc {
   };
 }
 
-export async function hydrateGstDocsFromPg(): Promise<GstDoc[] | null> {
-  if (typeof window === 'undefined') return null;
-  try {
-    const res = await fetch('/api/gst-invoice', { credentials: 'include' });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { rows?: Array<Record<string, unknown>> };
-    if (!Array.isArray(body.rows) || body.rows.length === 0) return [];
-    return body.rows.map(mapPgRowToGstDoc);
-  } catch {
-    return null;
-  }
+export async function hydrateGstDocsFromPg(): Promise<GstDoc[]> {
+  if (typeof window === 'undefined') return [];
+  const rows = await fetchCollectionFromPostgresApi('gst-invoice');
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  return rows.map(mapPgRowToGstDoc);
 }
 
-export async function syncGstDocToPg(doc: GstDoc): Promise<GstDoc | null> {
-  if (typeof window === 'undefined') return null;
-  try {
-    const payload = mapGstDocToPgPayload(doc);
-    const hasUuid = Boolean(payload.id);
-    const res = await fetch('/api/gst-invoice', {
-      method: hasUuid ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok && hasUuid && res.status === 404) {
-      const retry = await fetch('/api/gst-invoice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-      if (!retry.ok) return null;
-      const retryBody = (await retry.json()) as { row?: Record<string, unknown> };
-      return retryBody.row ? mapPgRowToGstDoc(retryBody.row) : null;
-    }
-    if (!res.ok) return null;
-    const body = (await res.json()) as { row?: Record<string, unknown> };
-    return body.row ? mapPgRowToGstDoc(body.row) : null;
-  } catch {
-    return null;
+export async function syncGstDocToPg(doc: GstDoc): Promise<GstDoc> {
+  if (typeof window === 'undefined') {
+    throw new Error('GST documents can only sync in a browser session.');
   }
+  const payload = mapGstDocToPgPayload(doc);
+  const saved = await syncRecordToPostgresApi('gst-invoice', payload);
+  return saved ? mapPgRowToGstDoc(saved) : doc;
 }
 
 export async function deleteGstDocFromPg(doc: Pick<GstDoc, 'id' | 'pgId'>): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   const targetId = doc.pgId || (UUID_RE.test(doc.id) ? doc.id : '');
-  if (!targetId) return false;
-  try {
-    const res = await fetch(`/api/gst-invoice?id=${encodeURIComponent(targetId)}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  if (!targetId) return true;
+  await deleteRecordFromPostgresApi('gst-invoice', targetId, true);
+  return true;
 }

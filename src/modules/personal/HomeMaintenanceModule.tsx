@@ -8,7 +8,6 @@ import {
   Phone,
   Plus,
   ShieldAlert,
-  Sparkles,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -34,7 +33,6 @@ import {
   evaluateMaintenanceTaskState,
   parseHomeMaintenanceCsvRow,
   recordServiceCompletion,
-  STARTER_HOME_MAINTENANCE_TASKS,
   type HomeMaintenanceRecord,
   type MaintenancePriority,
   type MaintenanceStatus,
@@ -119,7 +117,6 @@ export const HomeMaintenanceModule: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | MaintenanceStatus>('all');
   const [priorityFilter, setPriorityFilter] = useState<'all' | MaintenancePriority>('all');
   const [showAddForm, setShowAddForm] = useState(false);
-  const [seeding, setSeeding] = useState(false);
 
   // Add task form state
   const [title, setTitle] = useState('');
@@ -266,27 +263,6 @@ export const HomeMaintenanceModule: React.FC = () => {
     toast.success(`Logged service for "${task.title}" · Next due ${patch.nextDueDate}`);
   }
 
-  async function handleSeedStarters() {
-    setSeeding(true);
-    try {
-      let added = 0;
-      for (const tpl of STARTER_HOME_MAINTENANCE_TASKS) {
-        const exists = tasks.some(
-          (t) => t.title.trim().toLowerCase() === tpl.title.trim().toLowerCase(),
-        );
-        if (!exists) {
-          await createItem(tpl);
-          added++;
-        }
-      }
-      toast.success(
-        added > 0 ? `Loaded ${added} Indian household maintenance templates.` : 'Starter tasks already present.',
-      );
-    } finally {
-      setSeeding(false);
-    }
-  }
-
   async function handleImportJson(data: unknown) {
     if (!Array.isArray(data)) return;
     const normalized = data
@@ -340,9 +316,6 @@ export const HomeMaintenanceModule: React.FC = () => {
       onImportCsv={handleImportCsv}
       actions={
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={handleSeedStarters} disabled={seeding}>
-            <Sparkles className="mr-1.5 h-4 w-4" /> {seeding ? 'Loading...' : 'Load Household Starters'}
-          </Button>
           <Button size="sm" onClick={() => setShowAddForm((v) => !v)}>
             <Plus className="mr-1.5 h-4 w-4" /> Log Appliance / Task
           </Button>
@@ -554,8 +527,8 @@ export const HomeMaintenanceModule: React.FC = () => {
               <Card className="p-6 text-center text-sm text-muted-foreground">Loading maintenance schedules...</Card>
             ) : enrichedTasks.length === 0 ? (
               <EmptyState
-                title="No maintenance schedules yet"
-                description="Load the Indian household starter pack (RO, AC, Inverter, Chimney) or log an appliance above."
+                title="No data yet"
+                description="Log your appliances or recurring household service tasks above to track warranties and upcoming due dates."
               />
             ) : (
               <div className="space-y-2.5">

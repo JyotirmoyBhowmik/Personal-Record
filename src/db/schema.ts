@@ -34,6 +34,9 @@ export const schemaMigrations = pgTable('schema_migrations', {
 export const sessions = pgTable('sessions', {
   id: uuid('id').primaryKey().defaultRandom(),
   isAdmin: boolean('is_admin').notNull().default(false),
+  csrfToken: text('csrf_token'),
+  sensitiveUnlockedUntil: timestamp('sensitive_unlocked_until', { withTimezone: true }),
+  adminElevatedUntil: timestamp('admin_elevated_until', { withTimezone: true }),
   ip: inet('ip'),
   userAgent: text('user_agent'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -79,6 +82,12 @@ export const appSettings = pgTable('app_settings', {
   isSecret: boolean('is_secret').notNull().default(false),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   updatedBy: text('updated_by'),
+});
+
+export const moduleStates = pgTable('module_states', {
+  moduleId: text('module_id').primaryKey(),
+  data: jsonb('data').$type<unknown>().notNull().default({}),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const auditLog = pgTable('audit_log', {

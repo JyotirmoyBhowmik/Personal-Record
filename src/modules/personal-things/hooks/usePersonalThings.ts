@@ -13,7 +13,6 @@ import {
   addMaintenanceTask,
   addPersonalThingCategory,
   addPhotoToPersonalThing,
-  addStarterCarryChecklists,
   archiveLendRecord,
   archivePersonalThing,
   archivePersonalThingWishlistItem,
@@ -57,7 +56,9 @@ const SERIAL_AUTO_LOCK_MS = 10 * 60 * 1000; // 10 minutes idle auto-lock
 
 export function usePersonalThings() {
   useEffect(() => {
-    void hydratePersonalThingsFromPostgres();
+    void hydratePersonalThingsFromPostgres().catch((err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to load Personal Things from database.');
+    });
   }, []);
 
   const things = useLiveQuery(
@@ -343,11 +344,6 @@ export function usePersonalThings() {
     });
   }, []);
 
-  const handleAddStarterChecklists = useCallback(async () => {
-    await addStarterCarryChecklists();
-    toast.success('Added Office bag, Travel bag, and Gym bag checklists');
-  }, []);
-
   const handleCreateWishlistItem = useCallback(async (draft: PersonalThingWishlistDraft) => {
     const item = await createPersonalThingWishlistItem(draft);
     toast.success(`Added "${item.name}" to wishlist`);
@@ -417,7 +413,6 @@ export function usePersonalThings() {
     handleResetChecklist,
     handleDuplicateChecklist,
     handleArchiveChecklist,
-    handleAddStarterChecklists,
     handleCreateWishlistItem,
     handleArchiveWishlistItem,
     handleSendWishToShopping,

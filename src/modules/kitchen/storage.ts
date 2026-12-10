@@ -15,7 +15,6 @@ import {
   serializeKitchenJson,
   type RecipeCheckResult,
 } from './engine';
-import { INDIAN_KITCHEN_STARTER_PACK, SAMPLE_KITCHEN_RECIPES } from './starterPack';
 import {
   deleteKitchenLogFromPostgres,
   syncKitchenItemToPostgres,
@@ -42,9 +41,12 @@ const KITCHEN_CATEGORIES_KEY = 'kitchenCategories';
 const RESTOCKED_TRIP_IDS_KEY = 'kitchenRestockedTripIds';
 
 function newId(prefix: string): string {
-  return typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  return `${prefix}-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function normalizeTags(tags?: string[]): string[] {
@@ -121,8 +123,8 @@ export async function createKitchenItem(draft: KitchenItemDraft): Promise<Kitche
     updatedAt: now,
   };
 
+  await syncKitchenItemToPostgres(item);
   await db.kitchenItems.put(item);
-  void syncKitchenItemToPostgres(item);
   await addKitchenCategory(item.category);
   await trackKitchenRecent(item.id, item.name, `${item.currentQuantity} ${item.unit} · ${item.category}`);
   return item;
@@ -152,27 +154,30 @@ export async function updateKitchenItem(
   };
 
   let createdLog: KitchenLog | null = null;
+  if (Math.abs(delta) >= 0.001) {
+    createdLog = {
+      id: newId('klog'),
+      itemId: id,
+      change: delta,
+      reason: options?.reason ?? 'corrected',
+      date: now,
+      price:
+        options?.reason === 'purchased' && merged.lastPrice !== undefined
+          ? merged.lastPrice
+          : undefined,
+      note: options?.note,
+    };
+  }
+
+  await syncKitchenItemToPostgres(merged);
+  if (createdLog) await syncKitchenLogToPostgres(createdLog);
+
   await db.transaction('rw', [db.kitchenItems, db.kitchenLogs], async () => {
     await db.kitchenItems.put(merged);
-    if (Math.abs(delta) >= 0.001) {
-      createdLog = {
-        id: newId('klog'),
-        itemId: id,
-        change: delta,
-        reason: options?.reason ?? 'corrected',
-        date: now,
-        price:
-          options?.reason === 'purchased' && merged.lastPrice !== undefined
-            ? merged.lastPrice
-            : undefined,
-        note: options?.note,
-      };
+    if (createdLog) {
       await db.kitchenLogs.put(createdLog);
     }
   });
-
-  void syncKitchenItemToPostgres(merged);
-  if (createdLog) void syncKitchenLogToPostgres(createdLog);
 
   if (merged.category !== existing.category) {
     await addKitchenCategory(merged.category);
@@ -221,13 +226,13 @@ export async function adjustKitchenQuantity(
     note: options?.note,
   };
 
+  await syncKitchenItemToPostgres(updated);
+  await syncKitchenLogToPostgres(log);
+
   await db.transaction('rw', [db.kitchenItems, db.kitchenLogs], async () => {
     await db.kitchenItems.put(updated);
     await db.kitchenLogs.put(log);
   });
-
-  void syncKitchenItemToPostgres(updated);
-  void syncKitchenLogToPostgres(log);
 
   await trackKitchenRecent(updated.id, updated.name, `${updated.currentQuantity} ${updated.unit}`);
   return { item: updated, log };
@@ -250,23 +255,29 @@ export async function undoKitchenLog(logId: string): Promise<void> {
   const log = await db.kitchenLogs.get(logId);
   if (!log) return;
 
+  const item = await db.kitchenItems.get(log.itemId);
   let updatedItem: KitchenItem | null = null;
+  if (item) {
+    const remaining = (await db.kitchenLogs.where('itemId').equals(item.id).toArray()).filter(
+      (r) => r.id !== logId,
+    );
+    const sum = remaining.reduce((acc, r) => acc + r.change, 0);
+    updatedItem = {
+      ...item,
+      currentQuantity: roundQty(Math.max(0, item.baselineQuantity + sum)),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  await deleteKitchenLogFromPostgres(logId);
+  if (updatedItem) await syncKitchenItemToPostgres(updatedItem);
+
   await db.transaction('rw', [db.kitchenItems, db.kitchenLogs], async () => {
     await db.kitchenLogs.delete(logId);
-    const item = await db.kitchenItems.get(log.itemId);
-    if (item) {
-      const remaining = await db.kitchenLogs.where('itemId').equals(item.id).toArray();
-      const sum = remaining.reduce((acc, r) => acc + r.change, 0);
-      updatedItem = {
-        ...item,
-        currentQuantity: roundQty(Math.max(0, item.baselineQuantity + sum)),
-        updatedAt: new Date().toISOString(),
-      };
+    if (updatedItem) {
       await db.kitchenItems.put(updatedItem);
     }
   });
-  void deleteKitchenLogFromPostgres(logId);
-  if (updatedItem) void syncKitchenItemToPostgres(updatedItem);
 }
 
 export async function archiveKitchenItem(id: string): Promise<KitchenItem> {
@@ -280,35 +291,6 @@ export async function restoreKitchenItem(id: string): Promise<KitchenItem> {
 // ---------------------------------------------------------------------------
 // Starter Pack Seeder
 // ---------------------------------------------------------------------------
-
-export async function addStarterPackItems(
-  selectedNames?: string[],
-): Promise<{ added: number; skipped: number }> {
-  const existing = await db.kitchenItems.filter((i) => !i.archived).toArray();
-  const existingKeys = new Set(existing.map((i) => normalizeKitchenKey(i.name)));
-
-  const filterSet = selectedNames
-    ? new Set(selectedNames.map((n) => normalizeKitchenKey(n)))
-    : null;
-
-  let added = 0;
-  let skipped = 0;
-
-  for (const starter of INDIAN_KITCHEN_STARTER_PACK) {
-    const key = normalizeKitchenKey(starter.name);
-    if (filterSet && !filterSet.has(key)) continue;
-    if (existingKeys.has(key)) {
-      skipped += 1;
-      continue;
-    }
-    const { packGroup: _packGroup, ...draft } = starter;
-    await createKitchenItem(draft);
-    existingKeys.add(key);
-    added += 1;
-  }
-
-  return { added, skipped };
-}
 
 // ---------------------------------------------------------------------------
 // Shopping Integration (source: 'kitchen-low-stock' + Duplicate Skip Across Active Lists)
@@ -538,23 +520,25 @@ export async function createLpgEntry(draft: LpgEntryDraft): Promise<LpgCylinderE
     createdAt: now,
     updatedAt: now,
   };
+  await syncLpgEntryToPostgres(entry);
   await db.kitchenLpgEntries.put(entry);
-  void syncLpgEntryToPostgres(entry);
   return entry;
 }
 
 export async function archiveLpgEntry(id: string): Promise<void> {
-  const updatedAt = new Date().toISOString();
-  await db.kitchenLpgEntries.update(id, { archived: true, updatedAt });
   const row = await db.kitchenLpgEntries.get(id);
-  if (row) void syncLpgEntryToPostgres(row);
+  if (!row) return;
+  const updated = { ...row, archived: true, updatedAt: new Date().toISOString() };
+  await syncLpgEntryToPostgres(updated);
+  await db.kitchenLpgEntries.put(updated);
 }
 
 export async function restoreLpgEntry(id: string): Promise<void> {
-  const updatedAt = new Date().toISOString();
-  await db.kitchenLpgEntries.update(id, { archived: false, updatedAt });
   const row = await db.kitchenLpgEntries.get(id);
-  if (row) void syncLpgEntryToPostgres(row);
+  if (!row) return;
+  const updated = { ...row, archived: false, updatedAt: new Date().toISOString() };
+  await syncLpgEntryToPostgres(updated);
+  await db.kitchenLpgEntries.put(updated);
 }
 
 // ---------------------------------------------------------------------------
@@ -575,8 +559,8 @@ export async function createKitchenRecipe(draft: KitchenRecipeDraft): Promise<Ki
     createdAt: now,
     updatedAt: now,
   };
+  await syncKitchenRecipeToPostgres(recipe);
   await db.kitchenRecipes.put(recipe);
-  void syncKitchenRecipeToPostgres(recipe);
   return recipe;
 }
 
@@ -596,33 +580,25 @@ export async function updateKitchenRecipe(
     tags: normalizeTags(parsed.tags),
     updatedAt: new Date().toISOString(),
   };
+  await syncKitchenRecipeToPostgres(updated);
   await db.kitchenRecipes.put(updated);
-  void syncKitchenRecipeToPostgres(updated);
   return updated;
 }
 
 export async function archiveKitchenRecipe(id: string): Promise<void> {
-  await db.kitchenRecipes.update(id, { archived: true, updatedAt: new Date().toISOString() });
   const row = await db.kitchenRecipes.get(id);
-  if (row) void syncKitchenRecipeToPostgres(row);
+  if (!row) return;
+  const updated = { ...row, archived: true, updatedAt: new Date().toISOString() };
+  await syncKitchenRecipeToPostgres(updated);
+  await db.kitchenRecipes.put(updated);
 }
 
 export async function restoreKitchenRecipe(id: string): Promise<void> {
-  await db.kitchenRecipes.update(id, { archived: false, updatedAt: new Date().toISOString() });
   const row = await db.kitchenRecipes.get(id);
-  if (row) void syncKitchenRecipeToPostgres(row);
-}
-
-export async function seedSampleKitchenRecipes(): Promise<number> {
-  const existing = await db.kitchenRecipes.filter((r) => !r.archived).toArray();
-  const keys = new Set(existing.map((r) => normalizeKitchenKey(r.name)));
-  let added = 0;
-  for (const sample of SAMPLE_KITCHEN_RECIPES) {
-    if (keys.has(normalizeKitchenKey(sample.name))) continue;
-    await createKitchenRecipe(sample);
-    added += 1;
-  }
-  return added;
+  if (!row) return;
+  const updated = { ...row, archived: false, updatedAt: new Date().toISOString() };
+  await syncKitchenRecipeToPostgres(updated);
+  await db.kitchenRecipes.put(updated);
 }
 
 // ---------------------------------------------------------------------------
@@ -648,6 +624,11 @@ export async function importKitchenJson(rawJson: string): Promise<{
 }> {
   const parsed = parseKitchenJson(rawJson);
 
+  for (const item of parsed.items) await syncKitchenItemToPostgres(item);
+  for (const log of parsed.logs) await syncKitchenLogToPostgres(log);
+  for (const entry of parsed.lpgEntries) await syncLpgEntryToPostgres(entry);
+  for (const recipe of parsed.recipes) await syncKitchenRecipeToPostgres(recipe);
+
   await db.transaction(
     'rw',
     [db.kitchenItems, db.kitchenLogs, db.kitchenLpgEntries, db.kitchenRecipes],
@@ -663,11 +644,6 @@ export async function importKitchenJson(rawJson: string): Promise<{
     const current = await getKitchenCategories();
     await setSetting(KITCHEN_CATEGORIES_KEY, Array.from(new Set([...current, ...parsed.categories])));
   }
-
-  for (const item of parsed.items) void syncKitchenItemToPostgres(item);
-  for (const log of parsed.logs) void syncKitchenLogToPostgres(log);
-  for (const entry of parsed.lpgEntries) void syncLpgEntryToPostgres(entry);
-  for (const recipe of parsed.recipes) void syncKitchenRecipeToPostgres(recipe);
 
   return {
     items: parsed.items.length,

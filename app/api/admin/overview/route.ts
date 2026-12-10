@@ -1,22 +1,25 @@
 import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { executeSql } from '../../../../src/db/index';
+import { executeSql, isNeonConfigured } from '../../../../src/db/index';
 import { ensureDatabaseMigrated } from '../../../../src/db/migrate';
 import {
   DEFAULT_REFERENCE_DATA,
   EmailAlertsWriteSchema,
+  ENV_ONLY_KEYS,
   loadAllResolvedSettings,
   saveAdminSettingsBatch,
   type ReferenceDataConfig,
 } from '../../../../src/lib/admin-settings';
-import { getNextClientIp } from '../../../../src/lib/api-guard';
+import { requireApiAccess } from '../../../../src/lib/api-guard';
 import {
-  verifyAdminElevation,
-  verifyDatabaseSession,
-  verifySameOriginRequest,
+  getSitePasswordHint,
+  isSensitiveUnlockCodeConfigured,
+  verifyAdminStepUp,
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
+import { DEFAULT_SENSITIVE_MODULE_IDS } from '../../../../src/lib/sensitive-modules';
+import { MODULE_TABLE_REGISTRY } from '../../../../src/db/schema';
 import {
   processNotificationsOutbox,
   runDailyAlertScanAndDigest,
@@ -73,22 +76,29 @@ const DOMAIN_TABLES_WITH_ARCHIVE = [
   'inventory_movements',
 ] as const;
 
+const ALL_DOMAIN_TABLES = Array.from(
+  new Set([
+    ...DOMAIN_TABLES_WITH_ARCHIVE,
+    ...Object.values(MODULE_TABLE_REGISTRY).map((m) => m.tableName),
+  ]),
+);
+
 export async function GET(request: NextRequest) {
-  const ip = getNextClientIp(request);
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Authentication required.' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 3,
+    requireCsrf: false,
+    routeKey: 'admin-overview-get',
+    maxPerMinute: 60,
+  });
+  if (!guard.ok) return guard.response;
+
+  const ip = guard.ip;
+  const sessionId = guard.session.sid;
 
   const pingStart = Date.now();
   await ensureDatabaseMigrated();
-  const elevation = await verifyAdminElevation(session.id, { touchActivity: true });
   const dbLatencyMs = Date.now() - pingStart;
-  const driverType =
-    process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() ? 'neon-postgres' : 'pglite-embedded';
+  const driverType = isNeonConfigured() ? 'neon-postgres' : 'pglite-embedded';
 
   const url = new URL(request.url);
   const filterActor = url.searchParams.get('actor')?.trim() || '';
@@ -98,6 +108,8 @@ export async function GET(request: NextRequest) {
 
   const [
     resolvedSettings,
+    sitePasswordHint,
+    sensitiveUnlockConfigured,
     outboxCountsRes,
     outboxListRes,
     activeBlocksRes,
@@ -106,6 +118,8 @@ export async function GET(request: NextRequest) {
     metaSettingsRes,
   ] = await Promise.all([
     loadAllResolvedSettings(),
+    getSitePasswordHint(),
+    isSensitiveUnlockCodeConfigured(),
     executeSql<{ status: string; cnt: number }>(
       `select status, count(*)::int as cnt
        from notifications_outbox
@@ -139,9 +153,9 @@ export async function GET(request: NextRequest) {
        where revoked_at is null and expires_at > now()`,
     ),
     executeSql<{ version: string; applied_at: string }>(
-      `select version, applied_at
+      `select filename as version, applied_at
        from schema_migrations
-       order by version asc`,
+       order by filename asc`,
     ),
     executeSql<{ key: string; value: string | null }>(
       `select key, value
@@ -237,12 +251,17 @@ export async function GET(request: NextRequest) {
   }
 
   const migrations = migrationsRes.rows;
-  const latestMigration = migrations[migrations.length - 1]?.version || '0011_professional_business.sql';
+  const latestMigration =
+    migrations[migrations.length - 1]?.version || '0022_module_states_and_site_config.sql';
 
   return NextResponse.json(
     {
       ok: true,
-      elevation,
+      elevation: {
+        elevated: true,
+        expired: false,
+        sessionId,
+      },
       dashboard: {
         dbConnected: true,
         dbDriver: driverType,
@@ -254,9 +273,11 @@ export async function GET(request: NextRequest) {
         activeIpBlocksCount: Number(activeBlocksRes.rows[0]?.cnt ?? 0),
         activeSessionsCount: Number(activeSessionsRes.rows[0]?.cnt ?? 0),
         lastBackupAt: metaMap.get('backup.last_exported_at') ?? null,
-        appVersion: '2.4.0-postgres',
+        appVersion: '2.5.0-postgres',
         schemaVersion: latestMigration,
       },
+      sitePasswordHint,
+      sensitiveUnlockConfigured,
       settings: resolvedSettings.clientMap,
       alertRules: resolvedSettings.alertRules,
       referenceData: resolvedSettings.referenceData,
@@ -280,34 +301,16 @@ const ModuleOverrideEntrySchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      { error: 'Cross-origin request blocked.' },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 3,
+    requireCsrf: true,
+    routeKey: 'admin-overview-post',
+    maxPerMinute: 30,
+  });
+  if (!guard.ok) return guard.response;
 
-  const ip = getNextClientIp(request);
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Authentication required.' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const elevation = await verifyAdminElevation(session.id, { touchActivity: true });
-  if (!elevation.elevated) {
-    return NextResponse.json(
-      {
-        error: elevation.expired
-          ? 'Your 15-minute admin elevation expired due to inactivity. Re-enter the admin password.'
-          : 'Admin password elevation required (15-minute session).',
-        requiresElevation: true,
-      },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const ip = guard.ip;
+  const session = guard.session;
 
   let body: Record<string, unknown>;
   try {
@@ -320,6 +323,58 @@ export async function POST(request: NextRequest) {
   }
 
   const action = String(body.action || '');
+  const stepUpPassword = typeof body.stepUpPassword === 'string' ? body.stepUpPassword : '';
+
+  if (action === 'save-settings') {
+    const entries = Array.isArray(body.entries)
+      ? (body.entries as Array<{ key?: unknown; value?: unknown; isSecret?: unknown; clearIfEmpty?: unknown }>)
+      : [];
+    if (entries.length === 0) {
+      return NextResponse.json({ error: 'At least one setting entry is required.' }, { status: 400 });
+    }
+    const cleanEntries: Array<{ key: string; value: string; isSecret?: boolean; clearIfEmpty?: boolean }> = [];
+    for (const item of entries) {
+      const key = typeof item?.key === 'string' ? item.key.trim() : '';
+      const value = typeof item?.value === 'string' ? item.value : String(item?.value ?? '');
+      if (!key) continue;
+      if (
+        (ENV_ONLY_KEYS as readonly string[]).includes(key.toUpperCase()) ||
+        key.startsWith('security.admin_elevation.') ||
+        key.startsWith('security.level2_') ||
+        key === 'security.sensitive_unlock_hash' ||
+        key === 'security.site_password_hint'
+      ) {
+        return NextResponse.json(
+          { error: `Key "${key}" cannot be modified via save-settings.` },
+          { status: 403, headers: { 'Cache-Control': 'no-store' } },
+        );
+      }
+      cleanEntries.push({
+        key,
+        value,
+        isSecret: Boolean(item?.isSecret),
+        clearIfEmpty: Boolean(item?.clearIfEmpty),
+      });
+    }
+    try {
+      const saved = await saveAdminSettingsBatch({
+        entries: cleanEntries,
+        actor: 'admin',
+        ip,
+      });
+      const refreshed = await loadAllResolvedSettings();
+      return NextResponse.json({
+        ok: true,
+        updatedKeys: saved.updatedKeys,
+        settings: refreshed.clientMap,
+      });
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : 'Failed to save settings.' },
+        { status: 400, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
 
   if (action === 'save-email-alerts') {
     const parsed = EmailAlertsWriteSchema.safeParse(body.payload ?? body);
@@ -424,6 +479,17 @@ export async function POST(request: NextRequest) {
 
   if (action === 'run-daily-digest-now') {
     const res = await runDailyAlertScanAndDigest({ ip });
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'alerts.daily_digest_manual',
+      target: 'notifications_outbox',
+      meta: {
+        alertsFound: res.alertsFound,
+        sent: res.workerResult.sent,
+        failed: res.workerResult.failed,
+      },
+      ip,
+    });
     return NextResponse.json({ ok: true, ...res });
   }
 
@@ -437,22 +503,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const sanitized: Record<string, z.infer<typeof ModuleOverrideEntrySchema>> = {};
+    for (const [slug, entry] of Object.entries(parsed.data)) {
+      sanitized[slug] = DEFAULT_SENSITIVE_MODULE_IDS.has(slug)
+        ? { ...entry, sensitive: true }
+        : entry;
+    }
+
     await executeSql(
       `insert into app_settings (key, value, is_secret, updated_by, updated_at)
        values ('registry.module_overrides', $1, false, 'admin', now())
        on conflict (key) do update set value = excluded.value, updated_by = 'admin', updated_at = now()`,
-      [JSON.stringify(parsed.data)],
+      [JSON.stringify(sanitized)],
     );
 
     await writeDatabaseAuditLog({
       actor: 'admin',
       action: 'admin.modules_updated',
       target: 'registry.module_overrides',
-      meta: { moduleCount: Object.keys(parsed.data).length },
+      meta: { moduleCount: Object.keys(sanitized).length },
       ip,
     });
 
-    return NextResponse.json({ ok: true, moduleOverrides: parsed.data });
+    return NextResponse.json({ ok: true, moduleOverrides: sanitized });
   }
 
   if (action === 'save-reference-data') {
@@ -504,6 +577,27 @@ export async function POST(request: NextRequest) {
   }
 
   if (action === 'purge-trash') {
+    const stepUp = await verifyAdminStepUp({
+      sessionId: session.sid,
+      password: stepUpPassword,
+      rawIp: ip,
+      userAgent: request.headers.get('user-agent'),
+      action: 'admin.purge_trash',
+      target: 'database_trash',
+    });
+    if (!stepUp.ok) {
+      return NextResponse.json(
+        {
+          error: stepUp.error || 'Step-up re-authentication required to purge trash.',
+          code: stepUp.code || 'STEP_UP_REQUIRED',
+          requiresStepUp: true,
+          isLocked: stepUp.isLocked,
+          attemptsLeft: stepUp.attemptsLeft,
+        },
+        { status: stepUp.status ?? 403, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
     const rawDays = Number(body.olderThanDays);
     const olderThanDays = Number.isFinite(rawDays) && rawDays >= 0 ? Math.min(rawDays, 3650) : 30;
     const cutoffIso = new Date(Date.now() - olderThanDays * 24 * 3600 * 1000).toISOString();
@@ -511,7 +605,7 @@ export async function POST(request: NextRequest) {
     let totalPurged = 0;
     const perTablePurged: Record<string, number> = {};
 
-    for (const tbl of DOMAIN_TABLES_WITH_ARCHIVE) {
+    for (const tbl of ALL_DOMAIN_TABLES) {
       try {
         const delRes = await executeSql(
           `delete from ${tbl}
@@ -544,7 +638,88 @@ export async function POST(request: NextRequest) {
     });
   }
 
+  if (action === 'delete-all-data') {
+    const stepUp = await verifyAdminStepUp({
+      sessionId: session.sid,
+      password: stepUpPassword,
+      rawIp: ip,
+      userAgent: request.headers.get('user-agent'),
+      action: 'admin.delete_all_data',
+      target: 'all_domain_tables',
+    });
+    if (!stepUp.ok) {
+      return NextResponse.json(
+        {
+          error: stepUp.error || 'Step-up re-authentication required to delete all data.',
+          code: stepUp.code || 'STEP_UP_REQUIRED',
+          requiresStepUp: true,
+          isLocked: stepUp.isLocked,
+          attemptsLeft: stepUp.attemptsLeft,
+        },
+        { status: stepUp.status ?? 403, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
+    if (String(body.confirmText || '').trim() !== 'DELETE ALL DATA') {
+      return NextResponse.json(
+        { error: 'Confirmation text must be exactly "DELETE ALL DATA".' },
+        { status: 400, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
+    let totalDeleted = 0;
+    const perTableDeleted: Record<string, number> = {};
+    // Delete dependent child rows cleanly before parents
+    for (const tbl of [...ALL_DOMAIN_TABLES].reverse()) {
+      try {
+        const delRes = await executeSql(`delete from ${tbl}`);
+        if (delRes.rowCount > 0) {
+          totalDeleted += delRes.rowCount;
+          perTableDeleted[tbl] = delRes.rowCount;
+        }
+      } catch {
+        // Ignore constraint-ordered retries on first pass
+      }
+    }
+    await executeSql('delete from notifications_outbox').catch(() => undefined);
+
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'data.delete_all_data',
+      target: 'all_domain_tables',
+      meta: { totalDeleted, tablesCleared: Object.keys(perTableDeleted).length },
+      ip,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      totalDeleted,
+      perTableDeleted,
+    });
+  }
+
   if (action === 'record-backup-timestamp') {
+    const stepUp = await verifyAdminStepUp({
+      sessionId: session.sid,
+      password: stepUpPassword,
+      rawIp: ip,
+      userAgent: request.headers.get('user-agent'),
+      action: 'admin.record_backup_timestamp',
+      target: 'backup.last_exported_at',
+    });
+    if (!stepUp.ok) {
+      return NextResponse.json(
+        {
+          error: stepUp.error || 'Step-up re-authentication required to log backup export.',
+          code: stepUp.code || 'STEP_UP_REQUIRED',
+          requiresStepUp: true,
+          isLocked: stepUp.isLocked,
+          attemptsLeft: stepUp.attemptsLeft,
+        },
+        { status: stepUp.status ?? 403, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
     const nowIso = new Date().toISOString();
     await executeSql(
       `insert into app_settings (key, value, is_secret, updated_by, updated_at)

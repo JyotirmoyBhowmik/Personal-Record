@@ -433,6 +433,7 @@ describe('STEP 3: Fail-Closed Gate Decision Engine & Form Login Verification', (
           method: 'POST',
           headers: {
             'content-type': 'application/x-www-form-urlencoded',
+            origin: 'https://personal.jyotirmoyb.com',
             'x-vercel-forwarded-for': '198.51.100.88',
           },
           body: badFormBody,
@@ -452,6 +453,7 @@ describe('STEP 3: Fail-Closed Gate Decision Engine & Form Login Verification', (
           method: 'POST',
           headers: {
             'content-type': 'application/x-www-form-urlencoded',
+            origin: 'https://personal.jyotirmoyb.com',
             'x-vercel-forwarded-for': '198.51.100.88',
           },
           body: goodFormBody,

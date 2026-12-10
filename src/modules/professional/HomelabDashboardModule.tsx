@@ -1,17 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  Archive,
+  ArchiveRestore,
+  Check,
   CheckCircle2,
   Copy,
   Download,
   KeyRound,
+  Pencil,
   Plus,
+  Search,
   Terminal,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { toast } from 'sonner';
+import { apiFetch } from '../../lib/csrf-client';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
   Badge,
@@ -112,17 +119,45 @@ function mapRawToNode(raw: Record<string, unknown>): HomelabNodeRecord {
 }
 
 export const HomelabDashboardModule: React.FC = () => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editNodeName, setEditNodeName] = useState('');
+  const [editPowerWatts, setEditPowerWatts] = useState<number>(45);
+
   const {
     items: rawItems,
     createItem,
     updateItem,
+    archiveItem,
     deleteItem,
     importItems,
     reload,
-  } = useDbModuleCollection<{ id: string } & Record<string, unknown>>({
+  } = useDbModuleCollection<{ id: string; archivedAt?: string | null } & Record<string, unknown>>({
     moduleId: 'homelab-dashboard',
+    includeArchived: showArchived,
   });
-  const nodes = useMemo(() => rawItems.map(mapRawToNode), [rawItems]);
+  const nodes = useMemo(
+    () =>
+      rawItems.map((r) => ({
+        ...mapRawToNode(r),
+        archived: Boolean(r.archivedAt ?? r.archived),
+      })),
+    [rawItems],
+  );
+  const filteredNodes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return nodes.filter((n) => {
+      if (showArchived ? !n.archived : n.archived) return false;
+      if (!q) return true;
+      return (
+        n.nodeName.toLowerCase().includes(q) ||
+        n.nodeRole.toLowerCase().includes(q) ||
+        (n.ipAddress || '').toLowerCase().includes(q) ||
+        (n.meta.vlan || '').toLowerCase().includes(q)
+      );
+    });
+  }, [nodes, showArchived, searchQuery]);
 
   const [activeTab, setActiveTab] = useState<'fleet' | 'incidents' | 'agents'>('fleet');
   const [selectedAgentNodeId, setSelectedAgentNodeId] = useState<string>('');
@@ -149,18 +184,20 @@ export const HomelabDashboardModule: React.FC = () => {
   });
 
   const fleetStats = useMemo(() => {
-    const online = nodes.filter((n) => n.status === 'online').length;
-    const issues = nodes.filter((n) => n.status === 'degraded' || n.status === 'offline').length;
+    const activeNodes = nodes.filter((n) => !(n as HomelabNodeRecord & { archived?: boolean }).archived);
+    const online = activeNodes.filter((n) => n.status === 'online').length;
+    const issues = activeNodes.filter((n) => n.status === 'degraded' || n.status === 'offline').length;
+    const sampled = activeNodes.filter((n) => typeof n.meta.uptimePct30d === 'number');
     const avgUptime =
-      nodes.length > 0
-        ? nodes.reduce((sum, n) => sum + (n.meta.uptimePct30d ?? 100), 0) / nodes.length
-        : 100;
-    const totalWatts = nodes.reduce((sum, n) => sum + n.powerWatts, 0);
-    const monthlyPowerInr = nodes.reduce(
+      sampled.length > 0
+        ? sampled.reduce((sum, n) => sum + Number(n.meta.uptimePct30d), 0) / sampled.length
+        : null;
+    const totalWatts = activeNodes.reduce((sum, n) => sum + n.powerWatts, 0);
+    const monthlyPowerInr = activeNodes.reduce(
       (sum, n) => sum + computeMonthlyPowerCostInr(n.powerWatts, n.electricityRateInr),
       0,
     );
-    return { online, issues, avgUptime, totalWatts, monthlyPowerInr };
+    return { online, total: activeNodes.length, issues, avgUptime, totalWatts, monthlyPowerInr };
   }, [nodes]);
 
   const allIncidents = useMemo(() => {
@@ -199,7 +236,7 @@ export const HomelabDashboardModule: React.FC = () => {
       meta: {
         vlan: form.vlan.trim() || 'VLAN 10',
         notes: form.notes.trim(),
-        uptimePct30d: 100,
+        uptimePct30d: null,
         uptimeSamples: [],
         incidents: [],
       },
@@ -253,10 +290,9 @@ export const HomelabDashboardModule: React.FC = () => {
   const handleMintToken = async (node: HomelabNodeRecord) => {
     setMintingId(node.id);
     try {
-      const res = await fetch('/api/ingest-token', {
+      const res = await apiFetch('/api/ingest-token', {
         method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target: 'homelab', recordId: node.id }),
       });
       const data = (await res.json()) as {
@@ -284,10 +320,9 @@ export const HomelabDashboardModule: React.FC = () => {
   };
 
   const handleRevokeToken = async (node: HomelabNodeRecord) => {
-    const res = await fetch('/api/ingest-token', {
+    const res = await apiFetch('/api/ingest-token', {
       method: 'DELETE',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target: 'homelab', recordId: node.id }),
     });
     if (res.ok) {
@@ -297,7 +332,7 @@ export const HomelabDashboardModule: React.FC = () => {
     }
   };
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://personal.jyotirmoyb.com';
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const activeAgentNode =
     nodes.find((n) => n.id === selectedAgentNodeId) || nodes[0] || null;
 
@@ -315,10 +350,12 @@ export const HomelabDashboardModule: React.FC = () => {
 
   const chartData = useMemo(
     () =>
-      nodes.map((n) => ({
-        name: n.nodeName,
-        uptimePct: n.meta.uptimePct30d ?? 100,
-      })),
+      nodes
+        .filter((n) => typeof n.meta.uptimePct30d === 'number')
+        .map((n) => ({
+          name: n.nodeName,
+          uptimePct: Number(n.meta.uptimePct30d),
+        })),
     [nodes],
   );
 
@@ -338,7 +375,7 @@ export const HomelabDashboardModule: React.FC = () => {
         storageTotalTb: n.storageTotalTb,
         powerWatts: n.powerWatts,
         electricityRateInr: n.electricityRateInr,
-        uptimePct30d: n.meta.uptimePct30d ?? 100,
+        uptimePct30d: n.meta.uptimePct30d ?? '',
         publicCheckUrl: n.publicCheckUrl || '',
         notes: n.meta.notes || '',
       })),
@@ -384,7 +421,7 @@ export const HomelabDashboardModule: React.FC = () => {
         <Card className="p-4">
           <div className="text-xs text-muted-foreground">Fleet Status</div>
           <div className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-            {fleetStats.online}/{nodes.length} Online
+            {fleetStats.online}/{fleetStats.total} Online
           </div>
           <div className="text-[11px] text-muted-foreground mt-0.5">
             {fleetStats.issues} degraded / offline
@@ -393,7 +430,7 @@ export const HomelabDashboardModule: React.FC = () => {
         <Card className="p-4">
           <div className="text-xs text-muted-foreground">30-Day Fleet Uptime</div>
           <div className="mt-1 text-lg font-bold font-mono tabular-nums">
-            {fleetStats.avgUptime.toFixed(2)}%
+            {fleetStats.avgUptime === null ? 'No data yet' : `${fleetStats.avgUptime.toFixed(2)}%`}
           </div>
           <div className="text-[11px] text-muted-foreground mt-0.5">Rolling heartbeat &amp; HTTP checks</div>
         </Card>
@@ -444,7 +481,7 @@ export const HomelabDashboardModule: React.FC = () => {
 
       {activeTab === 'fleet' && (
         <>
-          {nodes.length > 0 && (
+          {chartData.length > 0 && (
             <Card className="p-5">
               <h2 className="text-sm font-semibold text-foreground mb-3">30-Day Node Uptime (%)</h2>
               <div className="h-44 w-full">
@@ -532,7 +569,7 @@ export const HomelabDashboardModule: React.FC = () => {
                 <Input
                   id="hl-storage"
                   type="number"
-                  step="0.5"
+                  step="any"
                   min={0.1}
                   value={form.storageTotalTb}
                   onChange={(e) => setForm({ ...form, storageTotalTb: Number(e.target.value) || 0.5 })}
@@ -555,26 +592,71 @@ export const HomelabDashboardModule: React.FC = () => {
             </form>
           </Card>
 
-          {nodes.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                aria-label="Search homelab nodes"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search nodes, IP, role, VLAN..."
+                className="pl-8 h-8 text-xs"
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={showArchived ? 'default' : 'outline'}
+              onClick={() => {
+                const next = !showArchived;
+                setShowArchived(next);
+                void reload({ includeArchived: next });
+              }}
+            >
+              {showArchived ? 'Viewing Archived Nodes' : 'Show Archived Nodes'}
+            </Button>
+          </div>
+
+          {filteredNodes.length === 0 ? (
             <EmptyState
-              title="No homelab nodes registered"
+              title={nodes.length === 0 ? 'No homelab nodes registered' : 'No matching homelab nodes'}
               description="Add Proxmox hosts, NAS appliances, Docker hosts, or routers and connect push heartbeats."
             />
           ) : (
             <Card className="overflow-hidden">
               <div className="divide-y divide-border">
-                {nodes.map((n) => {
+                {filteredNodes.map((n) => {
                   const hb = evaluateHeartbeatFreshness(n.lastHeartbeatAt);
                   const ramPct = n.ramTotalGb > 0 ? Math.min(100, (n.ramUsedGb / n.ramTotalGb) * 100) : 0;
                   const storagePct = n.storageTotalTb > 0 ? Math.min(100, (n.storageUsedTb / n.storageTotalTb) * 100) : 0;
+                  const isEditing = editingNodeId === n.id;
                   return (
                     <div key={n.id} className="p-4 space-y-2.5">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-sm text-foreground">{n.nodeName}</span>
+                            {isEditing ? (
+                              <div className="flex items-center gap-2">
+                                <Input
+                                  aria-label={`Edit name for ${n.nodeName}`}
+                                  value={editNodeName}
+                                  onChange={(e) => setEditNodeName(e.target.value)}
+                                  className="h-8 text-xs w-40"
+                                />
+                                <Input
+                                  aria-label={`Edit watts for ${n.nodeName}`}
+                                  type="number"
+                                  value={editPowerWatts}
+                                  onChange={(e) => setEditPowerWatts(Number(e.target.value) || 0)}
+                                  className="h-8 text-xs w-20"
+                                />
+                              </div>
+                            ) : (
+                              <span className="font-semibold text-sm text-foreground">{n.nodeName}</span>
+                            )}
                             <Badge tone="neutral">{n.nodeRole.replace('_', ' ')}</Badge>
                             {n.hasIngestToken && <Badge tone="ok">Push Token</Badge>}
+                            {n.archived && <Badge tone="neutral">Archived</Badge>}
                             {hb.stale && <Badge tone="danger">Missed Heartbeat ({hb.label})</Badge>}
                           </div>
                           <div className="text-xs font-mono text-muted-foreground mt-0.5">
@@ -583,7 +665,7 @@ export const HomelabDashboardModule: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => void handleCycleStatus(n)}
@@ -601,14 +683,69 @@ export const HomelabDashboardModule: React.FC = () => {
                               {n.status}
                             </StatusText>
                           </button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`Delete ${n.nodeName}`}
-                            onClick={() => void deleteItem(n.id)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
-                          </Button>
+                          {isEditing ? (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`Save ${n.nodeName}`}
+                                onClick={async () => {
+                                  if (!editNodeName.trim()) return;
+                                  await updateItem(n.id, {
+                                    nodeName: editNodeName.trim(),
+                                    powerWatts: editPowerWatts,
+                                  });
+                                  setEditingNodeId(null);
+                                  toast.success('Updated homelab node.');
+                                }}
+                              >
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label="Cancel node edit"
+                                onClick={() => setEditingNodeId(null)}
+                              >
+                                <X className="h-3.5 w-3.5 text-muted-foreground" />
+                              </Button>
+                            </>
+                          ) : (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`Edit ${n.nodeName}`}
+                                onClick={() => {
+                                  setEditingNodeId(n.id);
+                                  setEditNodeName(n.nodeName);
+                                  setEditPowerWatts(n.powerWatts);
+                                }}
+                              >
+                                <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={n.archived ? `Restore ${n.nodeName}` : `Archive ${n.nodeName}`}
+                                onClick={() => void archiveItem(n.id, !n.archived)}
+                              >
+                                {n.archived ? (
+                                  <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
+                                ) : (
+                                  <Archive className="h-3.5 w-3.5 text-muted-foreground" />
+                                )}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`Delete ${n.nodeName}`}
+                                onClick={() => void deleteItem(n.id)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                              </Button>
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -648,7 +785,9 @@ export const HomelabDashboardModule: React.FC = () => {
                           <div className="flex justify-between text-muted-foreground">
                             <span>30d Uptime</span>
                             <span className="font-mono text-foreground">
-                              {(n.meta.uptimePct30d ?? 100).toFixed(2)}%
+                              {typeof n.meta.uptimePct30d === 'number'
+                                ? `${n.meta.uptimePct30d.toFixed(2)}%`
+                                : 'No data yet'}
                             </span>
                           </div>
                           <div className="text-[11px] text-muted-foreground mt-0.5 font-mono">

@@ -15,8 +15,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'personal.jyotirmoyb.com',
-          short_name: 'JB Hub',
+          name: 'Personal Hub',
+          short_name: 'Personal Hub',
           description: 'Personal and Professional Network & Security Architect Hub — 33 offline-first daily, home, finance, security, cloud, and business modules.',
           theme_color: '#0f172a',
           background_color: '#090d16',

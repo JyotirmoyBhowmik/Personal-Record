@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getNextClientIp } from '../../../../src/lib/api-guard';
 import {
-  authenticateGatePassword,
+  authenticateSitePasswordOnly,
   createDatabaseSessionOnLogin,
   elevateSessionToAdmin,
   getPasswordGateStatus,
@@ -75,35 +75,8 @@ function buildLockRedirectResponse(
   });
 }
 
-function isAllowedLoginOrigin(request: NextRequest, isForm: boolean): boolean {
-  if (!isForm) {
-    return verifySameOriginRequest(request.headers);
-  }
-  const secFetchSite = request.headers.get('sec-fetch-site')?.toLowerCase();
-  if (secFetchSite === 'cross-site') {
-    return false;
-  }
-  const origin = request.headers.get('origin');
-  if (origin && origin !== 'null') {
-    try {
-      const originHost = new URL(origin).host.toLowerCase();
-      const expectedHost = (
-        request.headers.get('x-forwarded-host') ||
-        request.headers.get('host') ||
-        request.nextUrl.host ||
-        ''
-      )
-        .split(',')[0]
-        .trim()
-        .toLowerCase();
-      if (expectedHost && originHost !== expectedHost) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return true;
+function isAllowedLoginOrigin(request: NextRequest, _isForm: boolean): boolean {
+  return verifySameOriginRequest(request.headers, request.url);
 }
 
 export async function POST(request: NextRequest) {
@@ -265,8 +238,8 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // 3. Verify password with constant-time comparison
-  const result = await authenticateGatePassword(password);
+  // 3. Level 1 site password verification (ADMIN_PASSWORD_HASH cannot bypass Level 1 gate)
+  const result = await authenticateSitePasswordOnly(password);
   if (!result.ok) {
     const failure = await recordDatabaseLoginFailure(ip, userAgent, scope);
     await enforceFixedAttemptDelay(startedAt);
@@ -290,7 +263,7 @@ export async function POST(request: NextRequest) {
   }
 
   // 4. On success: register_login_success(ip), create sessions row, issue __Host-session JWT, write audit_log
-  const { sid, maxAgeSeconds } = await createDatabaseSessionOnLogin({
+  const { sid, maxAgeSeconds, csrfToken } = await createDatabaseSessionOnLogin({
     role: result.role,
     rawIp: ip,
     userAgent,
@@ -312,7 +285,7 @@ export async function POST(request: NextRequest) {
   }
 
   const res = NextResponse.json(
-    { ok: true, role: result.role, sessionId: sid },
+    { ok: true, role: result.role, sessionId: sid, csrfToken },
     { headers: { 'Cache-Control': 'no-store' } },
   );
   res.headers.set(

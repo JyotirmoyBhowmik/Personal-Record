@@ -53,7 +53,7 @@ export const HomeInventoryModule: React.FC = () => {
     if (recordId) {
       setSelectedItemId(recordId);
     }
-    if (roomParam) {
+    if (roomParam && !recordId) {
       setActiveTab('rooms');
       setSelectedRoomId(roomParam);
       setSelectedItemId(null);
@@ -61,7 +61,7 @@ export const HomeInventoryModule: React.FC = () => {
     if (tabParam && ['rooms', 'items', 'network', 'attention', 'reports'].includes(tabParam)) {
       setActiveTab(tabParam as HomeTab);
       if (tabParam !== 'rooms') setSelectedRoomId(null);
-      setSelectedItemId(null);
+      if (!recordId) setSelectedItemId(null);
     }
     if (actionParam === 'add') {
       setQuickAddOpen(true);

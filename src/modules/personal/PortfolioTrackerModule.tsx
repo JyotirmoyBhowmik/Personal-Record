@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { toast } from 'sonner';
+import { apiFetch } from '../../lib/csrf-client';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
   Button,
@@ -26,61 +27,8 @@ interface PortfolioState {
   driftThresholdPct?: number;
 }
 
-const SAMPLE_PORTFOLIO: PortfolioState = {
-  holdings: [
-    {
-      id: 'h1',
-      name: 'UTI Nifty 50 Index Direct Growth',
-      schemeCode: '120716',
-      assetClass: 'Equity',
-      units: 7200,
-      avgBuyPrice: 118.06,
-      currentNav: 165.28,
-      invested: 850_000,
-      currentValue: 1_190_016,
-      yearsHeld: 2.5,
-    },
-    {
-      id: 'h2',
-      name: 'Parag Parikh Flexi Cap Direct Growth',
-      schemeCode: '122639',
-      assetClass: 'Equity',
-      units: 8500,
-      avgBuyPrice: 70.59,
-      currentNav: 95.3,
-      invested: 600_000,
-      currentValue: 810_050,
-      yearsHeld: 2.0,
-    },
-    {
-      id: 'h3',
-      name: 'EPF + PPF + Arbitrage Debt',
-      assetClass: 'Debt',
-      invested: 700_000,
-      currentValue: 820_000,
-      yearsHeld: 3.0,
-    },
-    {
-      id: 'h4',
-      name: 'Sovereign Gold Bond (SGB)',
-      assetClass: 'Gold',
-      invested: 200_000,
-      currentValue: 295_000,
-      yearsHeld: 2.2,
-    },
-    {
-      id: 'h5',
-      name: 'Motilal Oswal Nasdaq 100 FoF Direct',
-      schemeCode: '145552',
-      assetClass: 'International',
-      units: 8200,
-      avgBuyPrice: 30.49,
-      currentNav: 40.85,
-      invested: 250_000,
-      currentValue: 334_970,
-      yearsHeld: 1.8,
-    },
-  ],
+const EMPTY_PORTFOLIO: PortfolioState = {
+  holdings: [],
   targets: { Equity: 55, Debt: 25, Gold: 10, International: 10 },
   driftThresholdPct: 5,
 };
@@ -90,7 +38,7 @@ const ASSET_CLASSES: PortfolioAssetClass[] = ['Equity', 'Debt', 'Gold', 'Interna
 export const PortfolioTrackerModule: React.FC = () => {
   const { data, setData, replace } = useModuleState<PortfolioState>(
     'portfolio-tracker',
-    SAMPLE_PORTFOLIO,
+    EMPTY_PORTFOLIO,
   );
   const [syncingNav, setSyncingNav] = useState(false);
   const [form, setForm] = useState({
@@ -157,9 +105,9 @@ export const PortfolioTrackerModule: React.FC = () => {
     }
     setSyncingNav(true);
     try {
-      const res = await fetch('/api/portfolio-nav', {
+      const res = await apiFetch('/api/portfolio-nav', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ schemeCodes: codes }),
       });
       const json = (await res.json()) as {
@@ -502,14 +450,8 @@ export const PortfolioTrackerModule: React.FC = () => {
 
       {stats.holdings.length === 0 ? (
         <EmptyState
-          title="No portfolio holdings yet"
-          description="Add your Indian mutual funds, ETFs, EPF/PPF, or gold holdings—or load a sample portfolio."
-          action={
-            <Button onClick={() => void replace(SAMPLE_PORTFOLIO)}>
-              <Sparkles className="h-4 w-4" />
-              Load Sample Portfolio
-            </Button>
-          }
+          title="No data yet"
+          description="Add your mutual funds, ETFs, EPF/PPF, or gold holdings above to compute allocation drift and live AMFI NAV updates."
         />
       ) : (
         <Card className="overflow-hidden">

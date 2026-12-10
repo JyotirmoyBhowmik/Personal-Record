@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import Decimal from 'decimal.js';
-import { Plus, Sparkles, Trash2, Wand2 } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, Pencil, Plus, Search, Trash2, Wand2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
@@ -27,54 +27,10 @@ export interface SubscriptionItem {
   nextBillingDate: string;
   usagePerMonth?: number;
   cancelCandidate: boolean;
+  archived?: boolean;
 }
 
-const SAMPLE_SUBS: SubscriptionItem[] = [
-  {
-    id: 's1',
-    name: 'Airtel Xstream Fiber',
-    category: 'Internet',
-    amount: 1_179,
-    cycle: 'Monthly',
-    paymentMethod: 'UPI AutoPay',
-    nextBillingDate: '2026-12-18',
-    usagePerMonth: 30,
-    cancelCandidate: false,
-  },
-  {
-    id: 's2',
-    name: 'YouTube Premium Family',
-    category: 'Streaming',
-    amount: 299,
-    cycle: 'Monthly',
-    paymentMethod: 'UPI AutoPay',
-    nextBillingDate: '2026-12-22',
-    usagePerMonth: 25,
-    cancelCandidate: false,
-  },
-  {
-    id: 's3',
-    name: 'Amazon Prime Annual',
-    category: 'Shopping & Streaming',
-    amount: 1_499,
-    cycle: 'Yearly',
-    paymentMethod: 'Credit Card',
-    nextBillingDate: '2027-03-10',
-    usagePerMonth: 12,
-    cancelCandidate: false,
-  },
-  {
-    id: 's4',
-    name: 'Unused Cloud Storage Tier',
-    category: 'Cloud',
-    amount: 650,
-    cycle: 'Monthly',
-    paymentMethod: 'Credit Card',
-    nextBillingDate: '2026-12-14',
-    usagePerMonth: 0,
-    cancelCandidate: true,
-  },
-];
+const EMPTY_SUBS: SubscriptionItem[] = [];
 
 function monthlyEquivalentDecimal(item: SubscriptionItem): Decimal {
   const amt = new Decimal(Math.max(0, item.amount || 0));
@@ -86,10 +42,15 @@ function monthlyEquivalentDecimal(item: SubscriptionItem): Decimal {
 export const SubscriptionsModule: React.FC = () => {
   const { data: subs, setData, replace } = useModuleState<SubscriptionItem[]>(
     'subscriptions',
-    SAMPLE_SUBS,
+    EMPTY_SUBS,
   );
   const [smsText, setSmsText] = useState('');
   const [reviewReady, setReviewReady] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [archiveFilter, setArchiveFilter] = useState<'active' | 'archived' | 'all'>('active');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editAmount, setEditAmount] = useState<number>(0);
   const [form, setForm] = useState<Omit<SubscriptionItem, 'id' | 'cancelCandidate'>>({
     name: '',
     category: 'Software',
@@ -101,7 +62,8 @@ export const SubscriptionsModule: React.FC = () => {
   });
 
   const summary = useMemo(() => {
-    const monthlyTotal = subs.reduce(
+    const activeSubs = subs.filter((i) => !i.archived);
+    const monthlyTotal = activeSubs.reduce(
       (acc, i) => acc.plus(monthlyEquivalentDecimal(i)),
       new Decimal(0),
     );
@@ -109,13 +71,13 @@ export const SubscriptionsModule: React.FC = () => {
 
     // Detect low-use (<=1/mo) or duplicate category items as cancel suggestions
     const catCount = new Map<string, number>();
-    for (const s of subs) {
+    for (const s of activeSubs) {
       const cat = (s.category || '').trim().toLowerCase();
       if (cat) catCount.set(cat, (catCount.get(cat) || 0) + 1);
     }
 
     const suggestedIds = new Set<string>();
-    for (const s of subs) {
+    for (const s of activeSubs) {
       const cat = (s.category || '').trim().toLowerCase();
       const isLowUse = s.usagePerMonth !== undefined && s.usagePerMonth <= 1;
       const isDuplicateCat = Boolean(cat && (catCount.get(cat) || 0) > 1);
@@ -124,11 +86,11 @@ export const SubscriptionsModule: React.FC = () => {
       }
     }
 
-    const cancelSavingsAnnual = subs
+    const cancelSavingsAnnual = activeSubs
       .filter((i) => i.cancelCandidate || (i.usagePerMonth !== undefined && i.usagePerMonth <= 1))
       .reduce((acc, i) => acc.plus(monthlyEquivalentDecimal(i).times(12)), new Decimal(0));
 
-    const upcoming7d = subs.filter((i) => {
+    const upcoming7d = activeSubs.filter((i) => {
       const d = daysUntil(i.nextBillingDate);
       return d >= 0 && d <= 7;
     }).length;
@@ -141,6 +103,36 @@ export const SubscriptionsModule: React.FC = () => {
       suggestedIds,
     };
   }, [subs]);
+
+  const filteredSubs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return subs.filter((s) => {
+      if (archiveFilter === 'active' && s.archived) return false;
+      if (archiveFilter === 'archived' && !s.archived) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        (s.category || '').toLowerCase().includes(q) ||
+        s.paymentMethod.toLowerCase().includes(q)
+      );
+    });
+  }, [subs, searchQuery, archiveFilter]);
+
+  const startEdit = (s: SubscriptionItem) => {
+    setEditingId(s.id);
+    setEditName(s.name);
+    setEditAmount(s.amount);
+  };
+
+  const saveEdit = async (id: string) => {
+    const nextName = editName.trim();
+    if (!nextName || editAmount <= 0) return;
+    await setData((prev) =>
+      prev.map((x) => (x.id === id ? { ...x, name: nextName, amount: editAmount } : x)),
+    );
+    setEditingId(null);
+    toast.success('Updated subscription');
+  };
 
   const handleParse = () => {
     const parsed = parseBillOrSmsText(smsText);
@@ -161,15 +153,16 @@ export const SubscriptionsModule: React.FC = () => {
     toast.success(`Parsed ${parsed.merchant} (${formatINR(parsed.amount)}) — review fields below before saving.`);
   };
 
-  const handleAdd = (e: React.FormEvent) => {
+  const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name.trim() || form.amount <= 0) return;
-    setData((prev) => [
+    await setData((prev) => [
       ...prev,
       {
         ...form,
         id: generateId(),
         cancelCandidate: (form.usagePerMonth ?? 5) <= 1,
+        archived: false,
       },
     ]);
     setForm((f) => ({ ...f, name: '' }));
@@ -213,14 +206,6 @@ export const SubscriptionsModule: React.FC = () => {
           }));
         if (imported.length > 0) void replace([...subs, ...imported]);
       }}
-      actions={
-        subs.length === 0 ? (
-          <Button variant="outline" size="sm" onClick={() => void replace(SAMPLE_SUBS)}>
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Load Sample</span>
-          </Button>
-        ) : undefined
-      }
     >
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Card className="p-4">
@@ -325,15 +310,43 @@ export const SubscriptionsModule: React.FC = () => {
         </form>
       </Card>
 
-      {subs.length === 0 ? (
-        <EmptyState
-          title="No recurring bills tracked"
-          description="Paste an Indian UPI AutoPay SMS above or load sample subscriptions."
-          action={
-            <Button onClick={() => void replace(SAMPLE_SUBS)}>
-              <Sparkles className="h-4 w-4" />
-              Load Sample Subscriptions
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="relative flex-1 min-w-[200px] max-w-sm">
+          <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Input
+            aria-label="Search subscriptions"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search subscriptions, categories, rails..."
+            className="pl-8 h-8 text-xs"
+          />
+        </div>
+        <div className="flex items-center gap-1.5">
+          {(['active', 'archived', 'all'] as const).map((mode) => (
+            <Button
+              key={mode}
+              type="button"
+              size="sm"
+              variant={archiveFilter === mode ? 'default' : 'outline'}
+              onClick={() => setArchiveFilter(mode)}
+            >
+              {mode === 'active'
+                ? `Active (${subs.filter((s) => !s.archived).length})`
+                : mode === 'archived'
+                  ? `Archived (${subs.filter((s) => s.archived).length})`
+                  : `All (${subs.length})`}
             </Button>
+          ))}
+        </div>
+      </div>
+
+      {filteredSubs.length === 0 ? (
+        <EmptyState
+          title={subs.length === 0 ? 'No data yet' : 'No matching subscriptions'}
+          description={
+            subs.length === 0
+              ? 'Paste an Indian UPI AutoPay SMS above or add a recurring subscription using the form.'
+              : 'Try changing the search query or Active/Archived filter.'
           }
         />
       ) : (
@@ -351,24 +364,49 @@ export const SubscriptionsModule: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {subs.map((s) => {
+                {filteredSubs.map((s) => {
                   const d = daysUntil(s.nextBillingDate);
                   const annualInr = monthlyEquivalentDecimal(s).times(12).toDecimalPlaces(0).toNumber();
                   const isSuggested = summary.suggestedIds.has(s.id);
+                  const isEditing = editingId === s.id;
                   return (
                     <tr key={s.id} className="hover:bg-muted/30">
                       <td className="px-4 py-3">
-                        <div className="font-medium text-foreground">{s.name}</div>
-                        <div className="text-xs text-muted-foreground">
-                          {s.cycle}
-                          {s.category ? ` · ${s.category}` : ''}
-                          {s.usagePerMonth !== undefined ? ` · ${s.usagePerMonth}×/mo` : ''}
-                        </div>
+                        {isEditing ? (
+                          <Input
+                            aria-label={`Edit name for ${s.name}`}
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                            className="h-8 text-xs w-44"
+                          />
+                        ) : (
+                          <>
+                            <div className="font-medium text-foreground">{s.name}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {s.cycle}
+                              {s.category ? ` · ${s.category}` : ''}
+                              {s.usagePerMonth !== undefined ? ` · ${s.usagePerMonth}×/mo` : ''}
+                              {s.archived ? ' · Archived' : ''}
+                            </div>
+                          </>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-xs text-muted-foreground">{s.paymentMethod}</td>
                       <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                        <div className="font-semibold text-foreground">{formatINR(s.amount)}</div>
-                        <div className="text-[11px] text-muted-foreground">{formatINR(annualInr)}/yr</div>
+                        {isEditing ? (
+                          <Input
+                            aria-label={`Edit amount for ${s.name}`}
+                            type="number"
+                            value={editAmount}
+                            onChange={(e) => setEditAmount(Number(e.target.value) || 0)}
+                            className="h-8 text-xs w-24 ml-auto"
+                          />
+                        ) : (
+                          <>
+                            <div className="font-semibold text-foreground">{formatINR(s.amount)}</div>
+                            <div className="text-[11px] text-muted-foreground">{formatINR(annualInr)}/yr</div>
+                          </>
+                        )}
                       </td>
                       <td className="px-4 py-3 font-mono text-xs tabular-nums">
                         <div>{formatDate(s.nextBillingDate)}</div>
@@ -380,7 +418,7 @@ export const SubscriptionsModule: React.FC = () => {
                         <button
                           type="button"
                           onClick={() =>
-                            setData((prev) =>
+                            void setData((prev) =>
                               prev.map((x) => (x.id === s.id ? { ...x, cancelCandidate: !x.cancelCandidate } : x)),
                             )
                           }
@@ -395,15 +433,62 @@ export const SubscriptionsModule: React.FC = () => {
                           </StatusText>
                         </button>
                       </td>
-                      <td className="px-4 py-3 text-right">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setData((prev) => prev.filter((x) => x.id !== s.id))}
-                          aria-label={`Remove ${s.name}`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
-                        </Button>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void saveEdit(s.id)}
+                              aria-label={`Save ${s.name}`}
+                            >
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setEditingId(null)}
+                              aria-label="Cancel edit"
+                            >
+                              <X className="h-3.5 w-3.5 text-muted-foreground" />
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => startEdit(s)}
+                              aria-label={`Edit ${s.name}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() =>
+                                void setData((prev) =>
+                                  prev.map((x) => (x.id === s.id ? { ...x, archived: !x.archived } : x)),
+                                )
+                              }
+                              aria-label={s.archived ? `Restore ${s.name}` : `Archive ${s.name}`}
+                            >
+                              {s.archived ? (
+                                <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
+                              ) : (
+                                <Archive className="h-3.5 w-3.5 text-muted-foreground" />
+                              )}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void setData((prev) => prev.filter((x) => x.id !== s.id))}
+                              aria-label={`Remove ${s.name}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                            </Button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );

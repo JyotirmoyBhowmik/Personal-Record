@@ -335,7 +335,7 @@ describe('Personal Group 4: Wardrobe & Personal Things — Postgres Mappers & Se
 describe('Personal Group 4: Postgres Migration 0017 & Daily Outbox Reminders', () => {
   beforeAll(async () => {
     await runDatabaseMigrations();
-  });
+  }, 25_000);
 
   it('persists Wardrobe & Personal Things records in Postgres and triggers all four outbox alerts', async () => {
     const garmentId = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';

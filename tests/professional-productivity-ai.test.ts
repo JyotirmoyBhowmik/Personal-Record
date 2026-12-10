@@ -5,13 +5,23 @@ import {
   createOrUpsertModuleRecordServer,
   getModuleRecordServer,
 } from '../src/db/repository-server';
+const SAMPLE_MEETING_NOTES = `Meeting: Core WAN & Azure Hub-Spoke CAB Sync
+Attendees: Jyotirmoy, Rahul, Priya, Sneha, Vikram
+Decision: Approve BGP dual-homed cutover for Mumbai DC during Saturday 02:00 IST maintenance window.
+Decision: Standardize FortiGate IPSec IKEv2 profiles across all 14 branch sites.
+Risk: Secondary ISP fiber termination in Pune branch is still awaiting handoff confirmation.
+- [ ] Rahul to validate Palo Alto HA failover script and upload rollback checklist by 2026-12-18 (high)
+- [ ] Priya will update Azure Route Server UDRs for prod-spoke-02 before Friday (critical)
+- [ ] @Sneha verify TLS 1.3 cipher policy on gateway ingress by tomorrow
+Action: Vikram needs to share vendor SLA credit memo with finance by next week (low)
+- [ ] Jyotirmoy to publish final CAB minutes and notify NOC team today`;
+
 import {
   buildMeetingMinutesMarkdown,
   evaluateActionDueState,
   extractMeetingStructure,
   normalizeDueDateExpression,
   redactMeetingNotesForAi,
-  SAMPLE_MEETING_NOTES,
 } from '../src/lib/engines/meetingActionsEngine';
 import {
   computeTrackReadiness,

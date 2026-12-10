@@ -201,7 +201,7 @@ export function generateWarrantyIcs(
     const expiry = thing.warrantyExpiry!;
     const dtStart = toIcsDateValue(expiry);
     const dtEnd = nextCalendarDayIcs(expiry);
-    const uid = `warranty-${thing.id}@personal.jyotirmoyb.com`;
+    const uid = `warranty-${thing.id}@personal-record.local`;
     const summary = `Warranty expires: ${thing.name}`;
 
     const descParts: string[] = [`Item: ${thing.name}`, `Category: ${thing.category}`];

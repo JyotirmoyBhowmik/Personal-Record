@@ -15,7 +15,6 @@ import {
 import {
   addKitchenItemsToShopping,
   addMissingRecipeIngredientsToShopping,
-  addStarterPackItems,
   adjustKitchenQuantity,
   applyBulkRestockFromTrip,
   createKitchenItem,
@@ -474,12 +473,27 @@ describe('Kitchen Module — Status, Logs, Shopping Sync, Recipes, LPG & Backup'
     expect(estMulti.averagePrice).toBe(920);
   });
 
-  it('roundtrips versioned JSON & CSV export/import and seeds Indian starter pack idempotently', async () => {
-    const firstPack = await addStarterPackItems(['Basmati Rice', 'Toor Dal (Arhar)']);
-    expect(firstPack.added).toBe(2);
-    const secondPack = await addStarterPackItems(['Basmati Rice', 'Toor Dal (Arhar)']);
-    expect(secondPack.added).toBe(0);
-    expect(secondPack.skipped).toBe(2);
+  it('roundtrips versioned JSON & CSV export/import cleanly', async () => {
+    await createKitchenItem({
+      name: 'Basmati Rice',
+      type: 'consumable',
+      category: 'Grains & flours',
+      unit: 'g',
+      currentQuantity: 1000,
+      minimumQuantity: 500,
+      typicalPurchaseQuantity: 5000,
+      storageLocation: 'pantry',
+    });
+    await createKitchenItem({
+      name: 'Toor Dal (Arhar)',
+      type: 'consumable',
+      category: 'Dals & pulses',
+      unit: 'g',
+      currentQuantity: 800,
+      minimumQuantity: 250,
+      typicalPurchaseQuantity: 1000,
+      storageLocation: 'pantry',
+    });
 
     await createLpgEntry({ changedDate: '2026-11-15', price: 903, provider: 'Indane' });
     await createKitchenRecipe({

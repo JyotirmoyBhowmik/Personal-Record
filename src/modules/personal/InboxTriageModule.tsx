@@ -32,8 +32,6 @@ import { callAiEndpoint } from '../../lib/aiClient';
 import { downloadTextFile } from '../../lib/utils';
 import {
   DEFAULT_INBOX_TRIAGE_STATE,
-  EXAMPLE_EMAIL_THREAD,
-  STARTER_WRITING_SAMPLES,
   TRIAGE_TONES,
   buildLocalTriageFallback,
   deleteTriageItemFromPostgres,
@@ -135,32 +133,18 @@ export const InboxTriageModule: React.FC = () => {
   // Hydrate opt-in saved triages & writing samples from Postgres on mount
   useEffect(() => {
     let active = true;
-    void Promise.all([fetchTriageItemsFromPostgres(), fetchWritingSamplesFromPostgres()]).then(
-      ([pgItems, pgSamples]) => {
+    void Promise.all([fetchTriageItemsFromPostgres(), fetchWritingSamplesFromPostgres()])
+      .then(([pgItems, pgSamples]) => {
         if (!active) return;
-        if ((!pgItems || pgItems.length === 0) && (!pgSamples || pgSamples.length === 0)) return;
-        setData((prevRaw) => {
-          const prev = normalizeState(prevRaw);
-          const itemMap = new Map(prev.savedItems.map((i) => [i.id, i]));
-          for (const item of pgItems ?? []) {
-            const existing = itemMap.get(item.id);
-            if (!existing || item.updatedAt >= existing.updatedAt) itemMap.set(item.id, item);
-          }
-          const sampleMap = new Map(prev.writingSamples.map((s) => [s.id, s]));
-          for (const s of pgSamples ?? []) {
-            const existing = sampleMap.get(s.id);
-            if (!existing || s.updatedAt >= existing.updatedAt) sampleMap.set(s.id, s);
-          }
-          return {
-            ...prev,
-            savedItems: Array.from(itemMap.values()).sort((a, b) =>
-              b.updatedAt.localeCompare(a.updatedAt),
-            ),
-            writingSamples: Array.from(sampleMap.values()).slice(0, 5),
-          };
-        });
-      },
-    );
+        setData((prevRaw) => ({
+          ...normalizeState(prevRaw),
+          savedItems: pgItems.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+          writingSamples: pgSamples.slice(0, 5),
+        }));
+      })
+      .catch((err) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load Inbox Triage from database.');
+      });
     return () => {
       active = false;
     };
@@ -215,7 +199,7 @@ export const InboxTriageModule: React.FC = () => {
   };
 
   // Explicit opt-in save to Postgres (never saves pasted threads automatically)
-  const handleSaveTriage = () => {
+  const handleSaveTriage = async () => {
     if (!analysis) return;
     const now = new Date().toISOString();
     const id =
@@ -254,16 +238,20 @@ export const InboxTriageModule: React.FC = () => {
       updatedAt: now,
     };
 
-    setData((prevRaw) => {
-      const prev = normalizeState(prevRaw);
-      return {
-        ...prev,
-        savedItems: [record, ...prev.savedItems],
-      };
-    });
-    void syncTriageItemToPostgres(record);
-    setSavedNoticeId(id);
-    toast.success('Saved redacted triage to Postgres history.');
+    try {
+      await syncTriageItemToPostgres(record);
+      await setData((prevRaw) => {
+        const prev = normalizeState(prevRaw);
+        return {
+          ...prev,
+          savedItems: [record, ...prev.savedItems],
+        };
+      });
+      setSavedNoticeId(id);
+      toast.success('Saved redacted triage to Postgres history.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused saving triage.');
+    }
   };
 
   const handleToggleAnalysisAction = (actionId: string) => {
@@ -279,36 +267,45 @@ export const InboxTriageModule: React.FC = () => {
     );
   };
 
-  const handleUpdateSavedStatus = (id: string, status: TriageStatus) => {
-    const now = new Date().toISOString();
-    let updatedItem: SavedInboxTriageItem | null = null;
-    setData((prevRaw) => {
-      const prev = normalizeState(prevRaw);
-      return {
-        ...prev,
-        savedItems: prev.savedItems.map((item) => {
-          if (item.id !== id) return item;
-          updatedItem = { ...item, status, updatedAt: now };
-          return updatedItem;
-        }),
-      };
-    });
-    if (updatedItem) void syncTriageItemToPostgres(updatedItem);
+  const handleUpdateSavedStatus = async (id: string, status: TriageStatus) => {
+    const existing = state.savedItems.find((item) => item.id === id);
+    if (!existing) return;
+    const updatedItem: SavedInboxTriageItem = {
+      ...existing,
+      status,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await syncTriageItemToPostgres(updatedItem);
+      await setData((prevRaw) => {
+        const prev = normalizeState(prevRaw);
+        return {
+          ...prev,
+          savedItems: prev.savedItems.map((item) => (item.id === id ? updatedItem : item)),
+        };
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused updating triage status.');
+    }
   };
 
-  const handleDeleteSaved = (id: string) => {
-    setData((prevRaw) => {
-      const prev = normalizeState(prevRaw);
-      return {
-        ...prev,
-        savedItems: prev.savedItems.filter((i) => i.id !== id),
-      };
-    });
-    void deleteTriageItemFromPostgres(id);
-    toast.success('Removed triage record.');
+  const handleDeleteSaved = async (id: string) => {
+    try {
+      await deleteTriageItemFromPostgres(id);
+      await setData((prevRaw) => {
+        const prev = normalizeState(prevRaw);
+        return {
+          ...prev,
+          savedItems: prev.savedItems.filter((i) => i.id !== id),
+        };
+      });
+      toast.success('Removed triage record.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused deleting triage record.');
+    }
   };
 
-  const handleAddSample = (e: React.FormEvent) => {
+  const handleAddSample = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sampleTitle.trim() || !sampleText.trim()) return;
     if (state.writingSamples.length >= 5) {
@@ -327,68 +324,37 @@ export const InboxTriageModule: React.FC = () => {
       createdAt: now,
       updatedAt: now,
     };
-    setData((prevRaw) => {
-      const prev = normalizeState(prevRaw);
-      return {
-        ...prev,
-        writingSamples: [...prev.writingSamples, sample].slice(0, 5),
-      };
-    });
-    void syncWritingSampleToPostgres(sample);
-    setSampleTitle('');
-    setSampleText('');
-    toast.success('Writing sample saved to Postgres.');
+    try {
+      await syncWritingSampleToPostgres(sample);
+      await setData((prevRaw) => {
+        const prev = normalizeState(prevRaw);
+        return {
+          ...prev,
+          writingSamples: [...prev.writingSamples, sample].slice(0, 5),
+        };
+      });
+      setSampleTitle('');
+      setSampleText('');
+      toast.success('Writing sample saved to Postgres.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused saving writing sample.');
+    }
   };
 
-  const handleLoadStarterSamples = () => {
-    const now = new Date().toISOString();
-    const existingTitles = new Set(state.writingSamples.map((s) => s.title.toLowerCase()));
-    const availableSlots = Math.max(0, 5 - state.writingSamples.length);
-    if (availableSlots === 0) {
-      toast.info('You already have 5 writing samples saved.');
-      return;
+  const handleDeleteSample = async (id: string) => {
+    try {
+      await deleteWritingSampleFromPostgres(id);
+      await setData((prevRaw) => {
+        const prev = normalizeState(prevRaw);
+        return {
+          ...prev,
+          writingSamples: prev.writingSamples.filter((s) => s.id !== id),
+        };
+      });
+      toast.success('Writing sample deleted.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused deleting writing sample.');
     }
-    const additions: WritingSample[] = STARTER_WRITING_SAMPLES.filter(
-      (s) => !existingTitles.has(s.title.toLowerCase()),
-    )
-      .slice(0, availableSlots)
-      .map((s) => ({
-        id:
-          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-            ? crypto.randomUUID()
-            : `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: s.title,
-        tone: s.tone,
-        sampleText: s.sampleText,
-        createdAt: now,
-        updatedAt: now,
-      }));
-
-    if (additions.length === 0) {
-      toast.info('Starter samples are already loaded.');
-      return;
-    }
-    setData((prevRaw) => {
-      const prev = normalizeState(prevRaw);
-      return {
-        ...prev,
-        writingSamples: [...prev.writingSamples, ...additions].slice(0, 5),
-      };
-    });
-    for (const s of additions) void syncWritingSampleToPostgres(s);
-    toast.success(`Added ${additions.length} starter writing sample(s).`);
-  };
-
-  const handleDeleteSample = (id: string) => {
-    setData((prevRaw) => {
-      const prev = normalizeState(prevRaw);
-      return {
-        ...prev,
-        writingSamples: prev.writingSamples.filter((s) => s.id !== id),
-      };
-    });
-    void deleteWritingSampleFromPostgres(id);
-    toast.success('Writing sample deleted.');
   };
 
   const handleCsvExport = () => {
@@ -407,16 +373,16 @@ export const InboxTriageModule: React.FC = () => {
         toast.error('No valid triage rows found in CSV.');
         return;
       }
-      setData((prevRaw) => {
+      for (const i of imported) await syncTriageItemToPostgres(i);
+      await setData((prevRaw) => {
         const prev = normalizeState(prevRaw);
         const map = new Map(prev.savedItems.map((i) => [i.id, i]));
         for (const i of imported) map.set(i.id, i);
         return { ...prev, savedItems: Array.from(map.values()) };
       });
-      for (const i of imported) void syncTriageItemToPostgres(i);
       toast.success(`Imported ${imported.length} triage item(s).`);
-    } catch {
-      toast.error('Failed to parse CSV file.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to import CSV file.');
     } finally {
       e.target.value = '';
     }
@@ -434,11 +400,11 @@ export const InboxTriageModule: React.FC = () => {
     <ModuleShell
       moduleId="inbox-triage"
       exportData={state}
-      onImportData={(inc) => {
+      onImportData={async (inc) => {
         const next = normalizeState(inc);
-        void replace(next);
-        for (const item of next.savedItems) void syncTriageItemToPostgres(item);
-        for (const s of next.writingSamples) void syncWritingSampleToPostgres(s);
+        for (const item of next.savedItems) await syncTriageItemToPostgres(item);
+        for (const s of next.writingSamples) await syncWritingSampleToPostgres(s);
+        await replace(next);
       }}
       actions={
         <SegmentedTabs
@@ -466,14 +432,6 @@ export const InboxTriageModule: React.FC = () => {
                       : 'PII auto-redaction paused'}
                   </span>
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setThread(EXAMPLE_EMAIL_THREAD)}
-                >
-                  Load Example Thread
-                </Button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -874,9 +832,6 @@ export const InboxTriageModule: React.FC = () => {
               <h2 className="text-sm font-semibold text-foreground">
                 Add Writing Sample ({state.writingSamples.length}/5)
               </h2>
-              <Button variant="outline" size="sm" onClick={handleLoadStarterSamples}>
-                Load 3 Starters
-              </Button>
             </div>
             <p className="text-xs text-muted-foreground">
               Save 3–5 short emails you&apos;ve written (without private PII) so AI replies match your natural greeting, brevity, and sign-off.
@@ -927,9 +882,9 @@ export const InboxTriageModule: React.FC = () => {
           <div className="lg:col-span-7 space-y-3">
             {state.writingSamples.length === 0 ? (
               <Card className="p-8 text-center space-y-2">
-                <p className="text-sm font-medium text-foreground">No writing samples saved yet</p>
+                <p className="text-sm font-medium text-foreground">No data yet</p>
                 <p className="text-xs text-muted-foreground">
-                  Add 3–5 examples of your real reply style or load the starter set on the left.
+                  Add 3–5 examples of your real reply style using the form on the left.
                 </p>
               </Card>
             ) : (

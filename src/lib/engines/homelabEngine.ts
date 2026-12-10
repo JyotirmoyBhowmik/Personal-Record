@@ -36,7 +36,7 @@ export interface HomelabNodeMeta {
   vlan?: string;
   notes?: string;
   heartbeatIntervalMin?: number;
-  uptimePct30d?: number;
+  uptimePct30d?: number | null;
   uptimeSamples?: HomelabUptimeSample[];
   incidents?: HomelabIncident[];
 }
@@ -73,8 +73,8 @@ export function computeRollingUptimePct(
   samples: HomelabUptimeSample[] | undefined,
   windowDays = 30,
   nowMs: number = Date.now(),
-): number {
-  if (!samples || samples.length === 0) return 100;
+): number | null {
+  if (!samples || samples.length === 0) return null;
   const cutoff = nowMs - windowDays * 24 * 3600 * 1000;
   const recent = samples.filter((s) => {
     const ts = new Date(s.timestamp).getTime();
@@ -132,8 +132,12 @@ export function applyCheckSampleToMeta(
       (inc) => !inc.resolvedAt && inc.kind === incidentTrigger.kind,
     );
     if (!alreadyOpen) {
+      const randId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().slice(0, 8)
+          : String(prevIncidents.length + 1);
       prevIncidents.unshift({
-        id: `inc_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `inc_${nowMs}_${randId}`,
         openedAt: sample.timestamp,
         resolvedAt: null,
         kind: incidentTrigger.kind,

@@ -1,5 +1,12 @@
 import { db } from '../../lib/db';
 import {
+  canSyncWithServer,
+  deleteRecordFromPostgresApi,
+  fetchCollectionFromPostgresApi,
+  replaceDexieCache,
+  syncRecordToPostgresApi,
+} from '../../lib/postgres-sync-helper';
+import {
   IRON_TEMPERATURES,
   WARDROBE_OCCASIONS,
   WARDROBE_SEASONS,
@@ -16,10 +23,6 @@ import {
 } from './types';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function canSyncWithServer(): boolean {
-  return typeof window !== 'undefined' && typeof fetch === 'function';
-}
 
 function asUuidOrNull(val?: string): string | null {
   if (!val) return null;
@@ -441,100 +444,43 @@ export function mapPgRowToWardrobeWishlist(row: Record<string, unknown>): Wardro
   };
 }
 
-async function upsertPgRecord(slug: string, payload: Record<string, unknown>): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
-    if (id) {
-      const patchRes = await fetch(`/api/${slug}/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-      if (patchRes.ok) return;
-      if (patchRes.status !== 404) return;
-    }
-    await fetch(`/api/${slug}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    // Offline-safe non-blocking sync
-  }
-}
-
-async function deletePgRecord(slug: string, id: string): Promise<void> {
-  if (!canSyncWithServer() || !UUID_RE.test(id)) return;
-  try {
-    await fetch(`/api/${slug}/${encodeURIComponent(id)}?hard=true`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-  } catch {
-    // Offline-safe
-  }
-}
-
 export async function syncWardrobeItemToPostgres(item: WardrobeItem): Promise<void> {
-  await upsertPgRecord('wardrobe', mapWardrobeItemToPgPayload(item));
+  await syncRecordToPostgresApi('wardrobe', mapWardrobeItemToPgPayload(item));
 }
 
 export async function deleteWardrobeItemFromPostgres(id: string): Promise<void> {
-  await deletePgRecord('wardrobe', id);
+  await deleteRecordFromPostgresApi('wardrobe', id, true);
 }
 
 export async function syncOutfitToPostgres(outfit: Outfit): Promise<void> {
-  await upsertPgRecord('wardrobe-outfits', mapOutfitToPgPayload(outfit));
+  await syncRecordToPostgresApi('wardrobe-outfits', mapOutfitToPgPayload(outfit));
 }
 
 export async function syncWearLogToPostgres(log: WearLog): Promise<void> {
-  await upsertPgRecord('wardrobe-wear-logs', mapWearLogToPgPayload(log));
+  await syncRecordToPostgresApi('wardrobe-wear-logs', mapWearLogToPgPayload(log));
 }
 
 export async function deleteWearLogFromPostgres(id: string): Promise<void> {
-  await deletePgRecord('wardrobe-wear-logs', id);
+  await deleteRecordFromPostgresApi('wardrobe-wear-logs', id, true);
 }
 
 export async function syncWardrobeWishlistToPostgres(wish: WardrobeWishlistItem): Promise<void> {
-  await upsertPgRecord('wardrobe-wishlist', mapWardrobeWishlistToPgPayload(wish));
-}
-
-async function fetchPgCollection(slug: string): Promise<Record<string, unknown>[] | null> {
-  if (!canSyncWithServer()) return null;
-  try {
-    const res = await fetch(`/api/${slug}?limit=500&includeArchived=true`, {
-      credentials: 'include',
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { items?: Record<string, unknown>[] };
-    return Array.isArray(json.items) ? json.items : [];
-  } catch {
-    return null;
-  }
+  await syncRecordToPostgresApi('wardrobe-wishlist', mapWardrobeWishlistToPgPayload(wish));
 }
 
 export async function hydrateWardrobeFromPostgres(): Promise<void> {
   if (!canSyncWithServer()) return;
   const [pgItems, pgOutfits, pgWearLogs, pgWishlist] = await Promise.all([
-    fetchPgCollection('wardrobe'),
-    fetchPgCollection('wardrobe-outfits'),
-    fetchPgCollection('wardrobe-wear-logs'),
-    fetchPgCollection('wardrobe-wishlist'),
+    fetchCollectionFromPostgresApi('wardrobe'),
+    fetchCollectionFromPostgresApi('wardrobe-outfits'),
+    fetchCollectionFromPostgresApi('wardrobe-wear-logs'),
+    fetchCollectionFromPostgresApi('wardrobe-wishlist'),
   ]);
 
-  if (pgItems && pgItems.length > 0) {
-    await db.wardrobeItems.bulkPut(pgItems.map(mapPgRowToWardrobeItem));
-  }
-  if (pgOutfits && pgOutfits.length > 0) {
-    await db.wardrobeOutfits.bulkPut(pgOutfits.map(mapPgRowToOutfit));
-  }
-  if (pgWearLogs && pgWearLogs.length > 0) {
-    await db.wardrobeWearLogs.bulkPut(pgWearLogs.map(mapPgRowToWearLog));
-  }
-  if (pgWishlist && pgWishlist.length > 0) {
-    await db.wardrobeWishlist.bulkPut(pgWishlist.map(mapPgRowToWardrobeWishlist));
+  if (pgItems) await replaceDexieCache(db.wardrobeItems, pgItems.map(mapPgRowToWardrobeItem));
+  if (pgOutfits) await replaceDexieCache(db.wardrobeOutfits, pgOutfits.map(mapPgRowToOutfit));
+  if (pgWearLogs) await replaceDexieCache(db.wardrobeWearLogs, pgWearLogs.map(mapPgRowToWearLog));
+  if (pgWishlist) {
+    await replaceDexieCache(db.wardrobeWishlist, pgWishlist.map(mapPgRowToWardrobeWishlist));
   }
 }

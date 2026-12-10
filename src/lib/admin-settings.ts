@@ -96,6 +96,20 @@ import {
 } from './admin-types';
 
 export const SETTING_DEFINITIONS: Record<string, SettingDefinition> = {
+  'app.site_name': {
+    key: 'app.site_name',
+    envVar: 'SITE_NAME',
+    defaultValue: 'Personal Hub',
+    isSecret: false,
+    description: 'Sidebar and gate display name (replaces any hardcoded domain label)',
+  },
+  'app.site_domain': {
+    key: 'app.site_domain',
+    envVar: 'SITE_DOMAIN',
+    defaultValue: '',
+    isSecret: false,
+    description: 'Optional domain name used for calendar UIDs and alert headers (defaults to request host / APP_URL)',
+  },
   'alerts.provider': {
     key: 'alerts.provider',
     envVar: 'ALERT_PROVIDER',
@@ -155,7 +169,7 @@ export const SETTING_DEFINITIONS: Record<string, SettingDefinition> = {
   'alerts.email_from': {
     key: 'alerts.email_from',
     envVar: 'ALERT_EMAIL_FROM',
-    defaultValue: 'alerts@personal.jyotirmoyb.com',
+    defaultValue: '',
     isSecret: false,
     description: 'Sender From email address',
   },
@@ -540,6 +554,49 @@ export async function getResolvedSetting(key: string): Promise<ResolvedSettingVa
     });
   }
   return resolveSettingWithPrecedence(key, dbValues);
+}
+
+/**
+ * Resolves configurable UI site branding (`app.site_name`, `app.site_domain`)
+ * from Postgres settings with env / request-host fallback and no hardcoded personal domain.
+ */
+export async function getResolvedSiteBranding(requestHeaders?: Headers): Promise<{
+  siteName: string;
+  siteDomain: string;
+}> {
+  let dbSiteName = '';
+  let dbSiteDomain = '';
+  try {
+    const [nameSetting, domainSetting] = await Promise.all([
+      getResolvedSetting('app.site_name'),
+      getResolvedSetting('app.site_domain'),
+    ]);
+    dbSiteName = nameSetting?.value?.trim() || '';
+    dbSiteDomain = domainSetting?.value?.trim() || '';
+  } catch {
+    // Fallback strictly to env/request host if branding query runs pre-migration
+  }
+
+  let hostFromReq = '';
+  const forwardedHost = requestHeaders?.get('x-forwarded-host') || requestHeaders?.get('host') || '';
+  if (forwardedHost) {
+    hostFromReq = forwardedHost.split(',')[0].trim().split(':')[0];
+  }
+  let hostFromAppUrl = '';
+  if (process.env.APP_URL?.trim()) {
+    try {
+      hostFromAppUrl = new URL(process.env.APP_URL.trim()).hostname;
+    } catch {
+      hostFromAppUrl = '';
+    }
+  }
+
+  const siteDomain = dbSiteDomain || hostFromAppUrl || hostFromReq || 'localhost';
+  const siteName =
+    dbSiteName && dbSiteName !== 'Personal Hub'
+      ? dbSiteName
+      : process.env.SITE_NAME?.trim() || (dbSiteDomain || 'Personal Hub');
+  return { siteName, siteDomain };
 }
 
 export const EmailAlertsWriteSchema = z.object({

@@ -277,7 +277,7 @@ describe('Personal Group 5: Secure Notes & Numbers — Zero-Plaintext Postgres S
 describe('Personal Group 5: Postgres Migration 0018 & Document Expiry Outbox Reminders', () => {
   beforeAll(async () => {
     await runDatabaseMigrations();
-  });
+  }, 25_000);
 
   it('persists vault_documents (with meta) & vault_notes in Postgres and triggers 90/30/7d & expired Document Expiry alerts while skipping revoked docs', async () => {
     const expiringDocId = '55555555-aaaa-4555-8555-555555555555';

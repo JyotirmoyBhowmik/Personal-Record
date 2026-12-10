@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { PackageCheck, Plus, Search, Sparkles } from 'lucide-react';
+import { PackageCheck, Plus, Search } from 'lucide-react';
 import { Button, Card, EmptyState, Input, Select } from '../../../components/ui/primitives';
 import { normalizeItemNameKey } from '../../shopping/engine';
 import { filterKitchenItems } from '../engine';
@@ -23,7 +23,6 @@ interface InventoryViewProps {
   onEdit: (item: KitchenItem) => void;
   onRestore: (item: KitchenItem) => void;
   onOpenQuickAdd: () => void;
-  onOpenStarterPack: () => void;
 }
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
@@ -36,7 +35,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onEdit,
   onRestore,
   onOpenQuickAdd,
-  onOpenStarterPack,
 }) => {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
@@ -185,10 +183,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 Reset filters
               </button>
             )}
-            <Button variant="outline" size="sm" onClick={onOpenStarterPack}>
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              Starter Pack
-            </Button>
           </div>
         </div>
       </Card>
@@ -207,7 +201,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       {items.length === 0 ? (
         <EmptyState
           title="No kitchen items yet"
-          description="Add your pantry, fridge, spice rack, gas, cleaning supplies, and utensils — or load the Indian starter pack."
+          description="Add your pantry, fridge, spice rack, gas, cleaning supplies, and utensils."
           actionLabel="Add First Item"
           onAction={onOpenQuickAdd}
         />

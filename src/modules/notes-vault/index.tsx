@@ -7,7 +7,6 @@ import {
   Pin,
   Plus,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -21,7 +20,6 @@ import {
   type NoteEntryType,
 } from './types';
 import { isWordDueForReview, scheduleLeitnerReview } from './engine';
-import { importRawJsonEntries } from './storage';
 import { VaultLockBar } from './components/VaultLockBar';
 import { QuickCaptureBar } from './components/QuickCaptureBar';
 import { NoteCard } from './components/NoteCard';
@@ -87,8 +85,8 @@ export const NotesVaultModule: React.FC = () => {
     deleteWithUndo,
     restoreEntry,
     purgeEntry,
+    importJson,
     addCategory,
-    loadSampleEntries,
     copyToClipboard,
   } = useNotesVault();
 
@@ -263,7 +261,7 @@ export const NotesVaultModule: React.FC = () => {
       moduleId="notes-vault"
       exportData={rawEntries}
       onImportData={async (parsed) => {
-        const count = await importRawJsonEntries(JSON.stringify(parsed));
+        const count = await importJson(JSON.stringify(parsed));
         toast.success(`Imported ${count} entries.`);
       }}
       actions={
@@ -546,14 +544,6 @@ export const NotesVaultModule: React.FC = () => {
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   Create First Entry
                 </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void loadSampleEntries()}
-                >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  Add 4 Example Entries
-                </Button>
               </div>
             </div>
           ) : (
@@ -676,7 +666,7 @@ export const NotesVaultModule: React.FC = () => {
             await createEntry(d);
           }
         }}
-        onImportJson={importRawJsonEntries}
+        onImportJson={importJson}
         onClose={() => setImportExportOpen(false)}
       />
 

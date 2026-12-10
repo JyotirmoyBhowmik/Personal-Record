@@ -4,6 +4,7 @@ import {
   SESSION_COOKIE_NAME,
 } from './src/lib/auth-token';
 import {
+  getSitePasswordHint,
   isDatabaseIpBlocked,
   isDatabaseSessionActive,
   isPublicBookingExceptionEnabled,
@@ -11,15 +12,17 @@ import {
 import {
   checkGateEnvironmentConfig,
   evaluateGateDecision,
+  getRuntimeGateEnv,
   isLocalDevNoGateAllowed,
   renderServiceNotConfigured503Html,
 } from './src/lib/gate-decision';
 import { getTrustedClientIp } from './src/lib/ip-subnet';
-import { resolveLegacyRedirect } from './src/core/redirects';
+import { resolveLegacyRedirect, resolvePostAuthRedirect } from './src/core/redirects';
 
 export {
   checkGateEnvironmentConfig,
   evaluateGateDecision,
+  getRuntimeGateEnv,
   isLocalDevNoGateAllowed,
 };
 
@@ -29,7 +32,7 @@ export {
  * may relax it.
  */
 export function isPasswordGateEnforced(): boolean {
-  return !isLocalDevNoGateAllowed(process.env);
+  return !isLocalDevNoGateAllowed(getRuntimeGateEnv());
 }
 
 const MINIMAL_403_HTML =
@@ -53,11 +56,12 @@ export async function proxy(request: NextRequest) {
         cookieToken,
       },
       {
-        env: process.env,
+        env: getRuntimeGateEnv(),
         getClientIp: getTrustedClientIp,
         isIpBlockedInDb: isDatabaseIpBlocked,
         isSessionActiveInDb: isDatabaseSessionActive,
         isPublicBookingEnabledInDb: isPublicBookingExceptionEnabled,
+        getSitePasswordHint,
       },
     );
 
@@ -161,7 +165,11 @@ export async function proxy(request: NextRequest) {
         });
 
       case 'allow': {
-        // Only check legacy 301 route redirects AFTER authentication succeeds
+        // Only check legacy 301 / post-auth redirects AFTER authentication succeeds
+        const postAuthTarget = resolvePostAuthRedirect(pathname, search);
+        if (postAuthTarget) {
+          return NextResponse.redirect(new URL(postAuthTarget, request.url), 307);
+        }
         const legacyRedirectTarget = resolveLegacyRedirect(pathname, search);
         if (legacyRedirectTarget) {
           const redirectUrl = new URL(legacyRedirectTarget, request.url);

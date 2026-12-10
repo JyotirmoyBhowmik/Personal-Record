@@ -1,31 +1,28 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { getNextClientIp } from '../../../../src/lib/api-guard';
+import { requireApiAccess } from '../../../../src/lib/api-guard';
 import {
   elevateSessionToAdmin,
   revokeAdminElevation,
   verifyAdminElevation,
-  verifyDatabaseSession,
-  verifySameOriginRequest,
 } from '../../../../src/lib/auth-server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
-  const ip = getNextClientIp(request);
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Authentication required.' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 1,
+    requireCsrf: false,
+    routeKey: 'admin-elevate-status',
+    maxPerMinute: 60,
+  });
+  if (!guard.ok) return guard.response;
 
-  const elevation = await verifyAdminElevation(session.id, { touchActivity: true });
+  const elevation = await verifyAdminElevation(guard.session.sid, { touchActivity: false });
   return NextResponse.json(
     {
       ok: true,
-      sessionId: session.id,
+      sessionId: guard.session.sid,
       ...elevation,
     },
     { headers: { 'Cache-Control': 'no-store' } },
@@ -33,21 +30,13 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      { error: 'Cross-origin request blocked.' },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const ip = getNextClientIp(request);
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Site session required before admin elevation.' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 1,
+    requireCsrf: true,
+    routeKey: 'admin-elevate-post',
+    maxPerMinute: 20,
+  });
+  if (!guard.ok) return guard.response;
 
   let body: { password?: string };
   try {
@@ -61,9 +50,9 @@ export async function POST(request: NextRequest) {
 
   const password = typeof body.password === 'string' ? body.password : '';
   const result = await elevateSessionToAdmin({
-    sessionId: session.id,
+    sessionId: guard.session.sid,
     password,
-    rawIp: ip,
+    rawIp: guard.ip,
     userAgent: request.headers.get('user-agent'),
   });
 
@@ -94,23 +83,15 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      { error: 'Cross-origin request blocked.' },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 1,
+    requireCsrf: true,
+    routeKey: 'admin-elevate-delete',
+    maxPerMinute: 30,
+  });
+  if (!guard.ok) return guard.response;
 
-  const ip = getNextClientIp(request);
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Authentication required.' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  await revokeAdminElevation(session.id, ip);
+  await revokeAdminElevation(guard.session.sid, guard.ip);
   return NextResponse.json(
     { ok: true, elevated: false },
     { headers: { 'Cache-Control': 'no-store' } },

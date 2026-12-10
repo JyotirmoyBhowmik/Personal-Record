@@ -36,40 +36,6 @@ import {
 } from '../../lib/engines/configLogEngine';
 import { downloadTextFile, generateId } from '../../lib/utils';
 
-const SAMPLE_LOG = `Dec 09 02:14:01 core-sw-01 %BGP-3-NOTIFICATION: sent to neighbor 203.0.113.2 4/0 (hold time expired) 0 bytes
-Dec 09 02:14:02 core-sw-01 %BGP-5-ADJCHANGE: neighbor 203.0.113.2 Down BGP Notification sent
-Dec 09 02:14:05 core-sw-01 %LINEPROTO-5-UPDOWN: Line protocol on Interface TenGigabitEthernet1/0/1, changed state to down
-Dec 09 02:14:19 core-sw-01 %OSPF-5-ADJCHG: Process 10, Nbr 10.255.0.2 on Vlan100 from FULL to DOWN, Neighbor Down: Dead timer expired
-Dec 09 02:15:02 edge-fw-01 %SEC-3-LOGIN_FAILED: brute-force SSH login failed from 198.51.100.77 to 10.10.2.5
-Dec 09 02:15:04 edge-fw-01 %SEC-3-LOGIN_FAILED: brute-force SSH login failed from 198.51.100.88 to 10.10.2.5
-Dec 09 02:15:08 edge-fw-01 %SEC-3-LOGIN_FAILED: brute-force SSH login failed from 198.51.100.99 to 10.10.2.5
-Dec 09 02:15:11 edge-fw-01 %SEC-3-LOGIN_FAILED: brute-force SSH login failed from 198.51.100.41 to 10.10.2.5
-Dec 09 02:15:14 edge-fw-01 %SEC-3-LOGIN_FAILED: brute-force SSH login failed from 198.51.100.55 to 10.10.2.5`;
-
-const SAMPLE_BASELINE_CFG = `! Last configuration change at 01:12:04 IST Mon Dec 8 2026
-hostname CORE-SW-01
-service password-encryption
-ip ssh version 2
-ntp server 10.10.0.10
-logging host 10.10.0.50
-interface TenGigabitEthernet1/0/1
- description Uplink to DC-FW01
- switchport trunk allowed vlan 10,20,30
-line vty 0 4
- transport input ssh`;
-
-const SAMPLE_TARGET_CFG = `! Last configuration change at 02:18:45 IST Tue Dec 9 2026
-hostname CORE-SW-01
-no service password-encryption
-snmp-server community public RO
-ip http server
-ip ssh version 1
-interface TenGigabitEthernet1/0/1
- description Uplink to DC-FW01
- switchport trunk allowed vlan 10,20,30,240
-line vty 0 4
- transport input telnet ssh`;
-
 export interface SavedLogAnalysisRecord {
   id: string;
   title: string;
@@ -147,17 +113,17 @@ export const ConfigLogAnalyzerModule: React.FC = () => {
   });
 
   const [tab, setTab] = useState<'logs' | 'diff' | 'lint' | 'history'>('logs');
-  const [analysisTitle, setAnalysisTitle] = useState('Core Switch BGP & SSH Incident');
-  const [logs, setLogs] = useState(SAMPLE_LOG);
+  const [analysisTitle, setAnalysisTitle] = useState('');
+  const [logs, setLogs] = useState('');
   const [redactBeforeAi, setRedactBeforeAi] = useState(true);
   const [aiAnalysis, setAiAnalysis] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
 
-  const [baselineCfg, setBaselineCfg] = useState(SAMPLE_BASELINE_CFG);
-  const [targetCfg, setTargetCfg] = useState(SAMPLE_TARGET_CFG);
+  const [baselineCfg, setBaselineCfg] = useState('');
+  const [targetCfg, setTargetCfg] = useState('');
   const [diffChangesOnly, setDiffChangesOnly] = useState(false);
 
-  const [lintCfg, setLintCfg] = useState(SAMPLE_TARGET_CFG);
+  const [lintCfg, setLintCfg] = useState('');
 
   const logFileRef = useRef<HTMLInputElement>(null);
   const csvImportRef = useRef<HTMLInputElement>(null);

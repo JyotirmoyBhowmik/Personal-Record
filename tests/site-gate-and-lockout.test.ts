@@ -85,6 +85,7 @@ describe('Site-Wide Password Gate, Subnet Lockout & Security Exceptions', () => 
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: 'https://personal.jyotirmoyb.com',
           'x-requested-with': 'fetch',
           'x-vercel-forwarded-for': ip,
         },
@@ -171,6 +172,7 @@ describe('Site-Wide Password Gate, Subnet Lockout & Security Exceptions', () => 
           method: 'POST',
           headers: {
             'content-type': 'application/json',
+            origin: 'https://personal.jyotirmoyb.com',
             'x-requested-with': 'fetch',
             'x-vercel-forwarded-for': '203.0.113.5',
           },
@@ -196,6 +198,7 @@ describe('Site-Wide Password Gate, Subnet Lockout & Security Exceptions', () => 
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: 'https://personal.jyotirmoyb.com',
           'x-requested-with': 'fetch',
           'x-forwarded-for': '198.51.100.1',
           'x-vercel-forwarded-for': '203.0.113.5',
@@ -313,10 +316,31 @@ describe('Site-Wide Password Gate, Subnet Lockout & Security Exceptions', () => 
        on conflict (key) do update set value = excluded.value`,
     );
 
+    const crossOriginBookPost = await bookPost(
+      new NextRequest('https://personal.jyotirmoyb.com/api/book/consultation', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://evil.example',
+        },
+        body: JSON.stringify({
+          clientName: 'Aarav Mehta',
+          clientEmail: 'aarav@example.com',
+          startsAt: '2026-12-15T10:00:00.000Z',
+          captchaToken: 'turnstile_valid_test_token_12345',
+        }),
+      }),
+      { params: Promise.resolve({ slug: 'consultation' }) },
+    );
+    expect(crossOriginBookPost.status).toBe(403);
+
     const enabledBookPost = await bookPost(
       new NextRequest('https://personal.jyotirmoyb.com/api/book/consultation', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://personal.jyotirmoyb.com',
+        },
         body: JSON.stringify({
           clientName: 'Aarav Mehta',
           clientEmail: 'aarav@example.com',

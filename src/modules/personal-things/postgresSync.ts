@@ -1,4 +1,11 @@
 import { db } from '../../lib/db';
+import {
+  canSyncWithServer,
+  deleteRecordFromPostgresApi,
+  fetchCollectionFromPostgresApi,
+  replaceDexieCache,
+  syncRecordToPostgresApi,
+} from '../../lib/postgres-sync-helper';
 import { notesEncryptedEnvelopeSchema, type NotesEncryptedEnvelope } from '../notes-vault/types';
 import {
   PERSONAL_THING_CONDITIONS,
@@ -16,10 +23,6 @@ import {
 } from './types';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function canSyncWithServer(): boolean {
-  return typeof window !== 'undefined' && typeof fetch === 'function';
-}
 
 function asUuidOrNull(val?: string): string | null {
   if (!val) return null;
@@ -386,101 +389,50 @@ export function mapPgRowToPersonalThingWishlist(
   };
 }
 
-async function upsertPgRecord(slug: string, payload: Record<string, unknown>): Promise<void> {
-  if (!canSyncWithServer()) return;
-  try {
-    const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
-    if (id) {
-      const patchRes = await fetch(`/api/${slug}/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-      if (patchRes.ok) return;
-      if (patchRes.status !== 404) return;
-    }
-    await fetch(`/api/${slug}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    // Offline-safe non-blocking sync
-  }
-}
-
-async function deletePgRecord(slug: string, id: string): Promise<void> {
-  if (!canSyncWithServer() || !UUID_RE.test(id)) return;
-  try {
-    await fetch(`/api/${slug}/${encodeURIComponent(id)}?hard=true`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-  } catch {
-    // Offline-safe
-  }
-}
-
 export async function syncPersonalThingToPostgres(thing: PersonalThing): Promise<void> {
-  await upsertPgRecord('personal-things', mapPersonalThingToPgPayload(thing));
+  await syncRecordToPostgresApi('personal-things', mapPersonalThingToPgPayload(thing));
 }
 
 export async function deletePersonalThingFromPostgres(id: string): Promise<void> {
-  await deletePgRecord('personal-things', id);
+  await deleteRecordFromPostgresApi('personal-things', id, true);
 }
 
 export async function syncLendRecordToPostgres(
   record: LendRecord,
   thingName?: string,
 ): Promise<void> {
-  await upsertPgRecord('personal-thing-lends', mapLendRecordToPgPayload(record, thingName));
+  await syncRecordToPostgresApi('personal-thing-lends', mapLendRecordToPgPayload(record, thingName));
 }
 
 export async function syncCarryChecklistToPostgres(checklist: CarryChecklist): Promise<void> {
-  await upsertPgRecord('personal-thing-checklists', mapCarryChecklistToPgPayload(checklist));
+  await syncRecordToPostgresApi('personal-thing-checklists', mapCarryChecklistToPgPayload(checklist));
 }
 
 export async function syncPersonalThingWishlistToPostgres(
   wish: PersonalThingWishlistItem,
 ): Promise<void> {
-  await upsertPgRecord('personal-thing-wishlist', mapPersonalThingWishlistToPgPayload(wish));
-}
-
-async function fetchPgCollection(slug: string): Promise<Record<string, unknown>[] | null> {
-  if (!canSyncWithServer()) return null;
-  try {
-    const res = await fetch(`/api/${slug}?limit=500&includeArchived=true`, {
-      credentials: 'include',
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { items?: Record<string, unknown>[] };
-    return Array.isArray(json.items) ? json.items : [];
-  } catch {
-    return null;
-  }
+  await syncRecordToPostgresApi('personal-thing-wishlist', mapPersonalThingWishlistToPgPayload(wish));
 }
 
 export async function hydratePersonalThingsFromPostgres(): Promise<void> {
   if (!canSyncWithServer()) return;
   const [pgThings, pgLends, pgChecklists, pgWishlist] = await Promise.all([
-    fetchPgCollection('personal-things'),
-    fetchPgCollection('personal-thing-lends'),
-    fetchPgCollection('personal-thing-checklists'),
-    fetchPgCollection('personal-thing-wishlist'),
+    fetchCollectionFromPostgresApi('personal-things'),
+    fetchCollectionFromPostgresApi('personal-thing-lends'),
+    fetchCollectionFromPostgresApi('personal-thing-checklists'),
+    fetchCollectionFromPostgresApi('personal-thing-wishlist'),
   ]);
 
-  if (pgThings && pgThings.length > 0) {
-    await db.personalThings.bulkPut(pgThings.map(mapPgRowToPersonalThing));
+  if (pgThings) {
+    await replaceDexieCache(db.personalThings, pgThings.map(mapPgRowToPersonalThing));
   }
-  if (pgLends && pgLends.length > 0) {
-    await db.personalThingLends.bulkPut(pgLends.map(mapPgRowToLendRecord));
+  if (pgLends) {
+    await replaceDexieCache(db.personalThingLends, pgLends.map(mapPgRowToLendRecord));
   }
-  if (pgChecklists && pgChecklists.length > 0) {
-    await db.personalThingChecklists.bulkPut(pgChecklists.map(mapPgRowToCarryChecklist));
+  if (pgChecklists) {
+    await replaceDexieCache(db.personalThingChecklists, pgChecklists.map(mapPgRowToCarryChecklist));
   }
-  if (pgWishlist && pgWishlist.length > 0) {
-    await db.personalThingWishlist.bulkPut(pgWishlist.map(mapPgRowToPersonalThingWishlist));
+  if (pgWishlist) {
+    await replaceDexieCache(db.personalThingWishlist, pgWishlist.map(mapPgRowToPersonalThingWishlist));
   }
 }

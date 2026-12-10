@@ -2,14 +2,13 @@ import crypto from 'node:crypto';
 import { put } from '@vercel/blob';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { checkRateLimit } from '../../../../api/_lib/security';
 import { executeSql } from '../../../../src/db/index';
 import { ensureDatabaseMigrated } from '../../../../src/db/migrate';
 import { buildApiError } from '../../../../src/db/validation';
-import { getNextClientIp } from '../../../../src/lib/api-guard';
+import { requireApiAccess } from '../../../../src/lib/api-guard';
 import {
-  verifyDatabaseSession,
-  verifySameOriginRequest,
+  isModuleSensitiveOnServer,
+  verifyLevel2Access,
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
 import { getSessionSigningSecret } from '../../../../src/lib/auth-token';
@@ -69,22 +68,15 @@ type RouteContext = {
 };
 
 export async function GET(request: NextRequest, context: RouteContext) {
-  const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'attachment-read', 60, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      buildApiError('RATE_LIMITED', 'Rate limit exceeded.'),
-      { status: 429, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 1,
+    requireCsrf: false,
+    routeKey: 'attachment-read',
+    maxPerMinute: 60,
+  });
+  if (!guard.ok) return guard.response;
 
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      buildApiError('UNAUTHORIZED', 'Valid active session required.'),
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const { ip, session } = guard;
 
   const { id: idParts = [] } = await context.params;
   const attachmentId = idParts[0];
@@ -125,6 +117,28 @@ export async function GET(request: NextRequest, context: RouteContext) {
     );
   }
 
+  const isSensitiveAttachment = await isModuleSensitiveOnServer(row.module_id || 'document-vault');
+  if (isSensitiveAttachment) {
+    const level2 = await verifyLevel2Access(session.sid, { touchActivity: true });
+    if (!level2.unlocked) {
+      await writeDatabaseAuditLog({
+        actor: 'user',
+        action: 'level2.attachment_denied',
+        target: row.id,
+        meta: { moduleId: row.module_id, sessionId: session.sid },
+        ip,
+      });
+      return NextResponse.json(
+        {
+          error: 'Sensitive module unlock code required for this attachment.',
+          code: level2.expired ? 'SENSITIVE_UNLOCK_EXPIRED' : 'SENSITIVE_UNLOCK_REQUIRED',
+          requiresLevel2: true,
+        },
+        { status: 403, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
+
   // If ?tokenOnly=true is passed, issue a fresh short-lived signed access URL
   if (request.nextUrl.searchParams.get('tokenOnly') === 'true') {
     const signed = buildSignedAttachmentUrl(row.id);
@@ -156,9 +170,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
   await writeDatabaseAuditLog({
     actor: session.role,
-    action: 'attachments.download',
+    action: isSensitiveAttachment ? 'level2.attachments.download' : 'attachments.download',
     target: row.id,
-    meta: { moduleId: row.module_id, fileName: row.file_name, sessionId: session.id },
+    meta: { moduleId: row.module_id, fileName: row.file_name, sessionId: session.sid },
     ip,
   });
 
@@ -206,29 +220,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      buildApiError('FORBIDDEN_ORIGIN', 'Cross-origin upload blocked.'),
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 1,
+    requireCsrf: true,
+    routeKey: 'attachment-write',
+    maxPerMinute: 25,
+  });
+  if (!guard.ok) return guard.response;
 
-  const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'attachment-write', 25, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      buildApiError('RATE_LIMITED', 'Upload rate limit exceeded.'),
-      { status: 429, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      buildApiError('UNAUTHORIZED', 'Valid active session required.'),
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const { ip, session } = guard;
 
   let body: unknown;
   try {
@@ -253,6 +253,28 @@ export async function POST(request: NextRequest) {
   }
 
   const data = parsed.data;
+  const isSensitiveAttachment = await isModuleSensitiveOnServer(data.moduleId);
+  if (isSensitiveAttachment) {
+    const level2 = await verifyLevel2Access(session.sid, { touchActivity: true });
+    if (!level2.unlocked) {
+      await writeDatabaseAuditLog({
+        actor: 'user',
+        action: 'level2.attachment_upload_denied',
+        target: data.moduleId,
+        meta: { fileName: data.fileName, sessionId: session.sid },
+        ip,
+      });
+      return NextResponse.json(
+        {
+          error: 'Sensitive module unlock code required before uploading sensitive attachments.',
+          code: level2.expired ? 'SENSITIVE_UNLOCK_EXPIRED' : 'SENSITIVE_UNLOCK_REQUIRED',
+          requiresLevel2: true,
+        },
+        { status: 403, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
+
   if (
     (data.moduleId === 'document-vault' || data.moduleId === 'notes-vault') &&
     (!data.isClientEncrypted || !data.encryptionIv || !data.encryptionSalt)
@@ -340,7 +362,7 @@ export async function POST(request: NextRequest) {
 
   await writeDatabaseAuditLog({
     actor: session.role,
-    action: 'attachments.create',
+    action: isSensitiveAttachment ? 'level2.attachments.create' : 'attachments.create',
     target: attachmentId,
     meta: {
       moduleId: data.moduleId,
@@ -348,7 +370,7 @@ export async function POST(request: NextRequest) {
       byteSize: buffer.byteLength,
       isClientEncrypted: data.isClientEncrypted,
       storageProvider,
-      sessionId: session.id,
+      sessionId: session.sid,
     },
     ip,
   });

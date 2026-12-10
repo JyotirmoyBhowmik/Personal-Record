@@ -1,3 +1,5 @@
+import { apiFetch } from '../csrf-client';
+
 export type LangCode = 'hi' | 'bn';
 
 export const PHRASE_TOPICS = [
@@ -34,6 +36,7 @@ export interface LanguageFlashcard {
   reviewCount: number;
   correctStreak: number;
   status: 'learning' | 'mastered' | 'suspended';
+  archived?: boolean;
   tags: string[];
   createdAt: string;
   updatedAt: string;
@@ -315,10 +318,12 @@ export function mapFlashcardToPgPayload(card: LanguageFlashcard): Record<string,
     correctStreak: Math.max(0, Number(card.correctStreak) || 0),
     status:
       card.status === 'mastered' || card.status === 'suspended' ? card.status : 'learning',
+    archivedAt: card.archived ? new Date().toISOString() : null,
     tags: card.tags ?? [],
     meta: {
       legacyId: card.id,
       topic: card.topic || 'Daily',
+      archived: Boolean(card.archived),
     },
   };
   if (UUID_RE.test(card.id)) payload.id = card.id;
@@ -368,6 +373,7 @@ export function mapPgRowToFlashcard(row: Record<string, unknown>): LanguageFlash
     reviewCount: Number(row.reviewCount ?? row.review_count ?? 0) || 0,
     correctStreak: Number(row.correctStreak ?? row.correct_streak ?? 0) || 0,
     status,
+    archived: Boolean(row.archivedAt ?? row.archived_at ?? meta.archived ?? false),
     tags: Array.isArray(row.tags) ? row.tags.map(String) : [],
     createdAt: toTsStr(row.createdAt ?? row.created_at),
     updatedAt: toTsStr(row.updatedAt ?? row.updated_at),
@@ -376,53 +382,52 @@ export function mapPgRowToFlashcard(row: Record<string, unknown>): LanguageFlash
 
 export async function syncFlashcardToPostgres(card: LanguageFlashcard): Promise<void> {
   if (!canSyncWithServer()) return;
-  try {
-    const payload = mapFlashcardToPgPayload(card);
-    const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
-    if (id) {
-      const patchRes = await fetch(`/api/language-companion/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-      if (patchRes.ok) return;
-      if (patchRes.status !== 404) return;
-    }
-    await fetch('/api/language-companion', {
-      method: 'POST',
+  const payload = mapFlashcardToPgPayload(card);
+  const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
+  if (id) {
+    const patchRes = await apiFetch(`/api/language-companion/${id}`, {
+      method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
       body: JSON.stringify(payload),
     });
-  } catch {
-    // Offline-safe
+    if (patchRes.ok) return;
+    if (patchRes.status !== 404) {
+      const err = (await patchRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to update flashcard (${patchRes.status}).`);
+    }
+  }
+  const createRes = await apiFetch('/api/language-companion', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!createRes.ok) {
+    const err = (await createRes.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to save flashcard (${createRes.status}).`);
   }
 }
 
 export async function deleteFlashcardFromPostgres(id: string): Promise<void> {
   if (!canSyncWithServer() || !UUID_RE.test(id)) return;
-  try {
-    await fetch(`/api/language-companion/${encodeURIComponent(id)}?hard=true`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-  } catch {
-    // Offline-safe
+  const res = await apiFetch(`/api/language-companion/${encodeURIComponent(id)}?hard=true`, {
+    method: 'DELETE',
+  });
+  if (!res.ok && res.status !== 404) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to delete flashcard (${res.status}).`);
   }
 }
 
-export async function fetchFlashcardsFromPostgres(): Promise<LanguageFlashcard[] | null> {
-  if (!canSyncWithServer()) return null;
-  try {
-    const res = await fetch('/api/language-companion?limit=500', { credentials: 'include' });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { items?: Record<string, unknown>[] };
-    if (!Array.isArray(json.items)) return null;
-    return json.items.map(mapPgRowToFlashcard).filter((c) => Boolean(c.frontText && c.backText));
-  } catch {
-    return null;
+export async function fetchFlashcardsFromPostgres(): Promise<LanguageFlashcard[]> {
+  if (!canSyncWithServer()) return [];
+  const res = await apiFetch('/api/language-companion?includeArchived=true&limit=500');
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to load flashcards (${res.status}).`);
   }
+  const json = (await res.json()) as { items?: Record<string, unknown>[] };
+  if (!Array.isArray(json.items)) return [];
+  return json.items.map(mapPgRowToFlashcard).filter((c) => Boolean(c.frontText && c.backText));
 }
 
 // ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { apiFetch } from '../../lib/csrf-client';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
   Badge,
@@ -143,16 +144,6 @@ function mapInspectionToApi(rec: PhishingInspectionRecord): Record<string, unkno
   };
 }
 
-const SAMPLE_PHISH_HEADERS = `Return-Path: <bounce-981@alerts-secure-kyc.xyz>
-Received: from dynamic-203-110-44-12.broadband.isp.net (unknown [203.110.44.12])
-  by mx.personal.jyotirmoyb.com with ESMTP id x91k2; Tue, 09 Dec 2026 08:12:00 +0530
-Authentication-Results: mx.personal.jyotirmoyb.com; spf=fail smtp.mailfrom=alerts-secure-kyc.xyz; dkim=fail; dmarc=fail
-From: "HDFC Bank Security" <alerts@hdfcbank.com>
-Reply-To: verify-kyc@hdfc-update-account.xyz
-Subject: URGENT: Account suspended — complete KYC update immediately
-
-Please verify your account within 2 hours: https://hdfcbank-kyc.alerts-secure-kyc.xyz/login`;
-
 export const PhishingCheckerModule: React.FC = () => {
   const {
     items: history,
@@ -190,9 +181,9 @@ export const PhishingCheckerModule: React.FC = () => {
       const target = /^https?:\/\//i.test(urlInput.trim())
         ? urlInput.trim()
         : `https://${urlInput.trim()}`;
-      const res = await fetch('/api/analyze-url', {
+      const res = await apiFetch('/api/analyze-url', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: target, checkReputation }),
       });
       const json = await res.json();
@@ -481,13 +472,6 @@ export const PhishingCheckerModule: React.FC = () => {
                 100% in-browser analysis of SPF/DKIM/DMARC, From vs Reply-To/Return-Path mismatches, Received chain anomalies, and embedded links.
               </p>
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setMessageInput(SAMPLE_PHISH_HEADERS)}
-            >
-              Load Sample
-            </Button>
           </div>
 
           <div>

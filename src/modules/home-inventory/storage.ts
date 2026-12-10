@@ -57,9 +57,12 @@ const AUDIT_STATE_KEY = 'homeInventoryRoomAudits';
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
 
 function newId(prefix: string): string {
-  return typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  return `${prefix}-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function normalizeTags(tags?: string[]): string[] {
@@ -320,9 +323,9 @@ export async function createHomeRoom(
     updatedAt: now,
   };
 
+  await syncHomeRoomToPostgres(room);
   await db.homeRooms.put(room);
   await setSetting(SEEDED_KEY, true);
-  void syncHomeRoomToPostgres(room);
   return room;
 }
 
@@ -371,8 +374,8 @@ export async function updateHomeRoom(
     updatedAt: new Date().toISOString(),
   };
 
+  await syncHomeRoomToPostgres(updated);
   await db.homeRooms.put(updated);
-  void syncHomeRoomToPostgres(updated);
   return updated;
 }
 
@@ -480,6 +483,7 @@ export async function createHomeItem(
     updatedAt: now,
   };
 
+  await syncHomeItemToPostgres(item);
   await db.homeItems.put(item);
   await addHomeCategory(item.category);
 
@@ -501,7 +505,6 @@ export async function createHomeItem(
 
   const room = await db.homeRooms.get(item.roomId);
   await trackRecentHomeItem(item.id, item.name, `${room?.name ?? 'Home'} · ${item.category}`);
-  void syncHomeItemToPostgres(item);
   return item;
 }
 
@@ -540,9 +543,9 @@ export async function updateHomeItem(
     updatedAt: new Date().toISOString(),
   };
 
+  await syncHomeItemToPostgres(merged);
   await db.homeItems.put(merged);
   if (patch.category) await addHomeCategory(merged.category);
-  void syncHomeItemToPostgres(merged);
   return merged;
 }
 
@@ -675,13 +678,13 @@ export async function moveHomeItemToRoom(params: {
     updatedAt: now,
   };
 
+  await syncHomeItemToPostgres(updated);
   await db.transaction('rw', [db.homeItems, db.homeMoveLogs], async () => {
     await db.homeItems.put(updated);
     await db.homeMoveLogs.put(log);
   });
 
   await trackRecentHomeItem(updated.id, updated.name, `Moved to ${toRoom.name}`);
-  void syncHomeItemToPostgres(updated);
   return { item: updated, log };
 }
 
@@ -708,8 +711,8 @@ export async function createHomeMaintenanceTask(
     createdAt: now,
     updatedAt: now,
   };
+  await syncHomeTaskToPostgres(task);
   await db.homeMaintenanceTasks.put(task);
-  void syncHomeTaskToPostgres(task);
   return task;
 }
 
@@ -728,27 +731,33 @@ export async function completeHomeMaintenanceTask(
     history: transition.history,
     updatedAt: new Date().toISOString(),
   };
+  await syncHomeTaskToPostgres(updated);
   await db.homeMaintenanceTasks.put(updated);
-  void syncHomeTaskToPostgres(updated);
   return updated;
 }
 
 export async function archiveHomeMaintenanceTask(taskId: string): Promise<void> {
-  await db.homeMaintenanceTasks.update(taskId, {
+  const current = await db.homeMaintenanceTasks.get(taskId);
+  if (!current) return;
+  const updated: HomeMaintenanceTask = {
+    ...current,
     archived: true,
     updatedAt: new Date().toISOString(),
-  });
-  const updated = await db.homeMaintenanceTasks.get(taskId);
-  if (updated) void syncHomeTaskToPostgres(updated);
+  };
+  await syncHomeTaskToPostgres(updated);
+  await db.homeMaintenanceTasks.put(updated);
 }
 
 export async function restoreHomeMaintenanceTask(taskId: string): Promise<void> {
-  await db.homeMaintenanceTasks.update(taskId, {
+  const current = await db.homeMaintenanceTasks.get(taskId);
+  if (!current) return;
+  const updated: HomeMaintenanceTask = {
+    ...current,
     archived: false,
     updatedAt: new Date().toISOString(),
-  });
-  const updated = await db.homeMaintenanceTasks.get(taskId);
-  if (updated) void syncHomeTaskToPostgres(updated);
+  };
+  await syncHomeTaskToPostgres(updated);
+  await db.homeMaintenanceTasks.put(updated);
 }
 
 export async function applyStudyDefaultsToItem(itemId: string): Promise<HomeMaintenanceTask[]> {
@@ -816,21 +825,25 @@ export async function createHomeWishlistItem(draft: HomeWishlistDraft): Promise<
     createdAt: now,
     updatedAt: now,
   };
+  await syncHomeWishlistToPostgres(wish);
   await db.homeWishlists.put(wish);
-  void syncHomeWishlistToPostgres(wish);
   return wish;
 }
 
 export async function archiveHomeWishlistItem(id: string): Promise<void> {
-  await db.homeWishlists.update(id, { archived: true, updatedAt: new Date().toISOString() });
-  const updated = await db.homeWishlists.get(id);
-  if (updated) void syncHomeWishlistToPostgres(updated);
+  const existing = await db.homeWishlists.get(id);
+  if (!existing) return;
+  const updated = { ...existing, archived: true, updatedAt: new Date().toISOString() };
+  await syncHomeWishlistToPostgres(updated);
+  await db.homeWishlists.put(updated);
 }
 
 export async function restoreHomeWishlistItem(id: string): Promise<void> {
-  await db.homeWishlists.update(id, { archived: false, updatedAt: new Date().toISOString() });
-  const updated = await db.homeWishlists.get(id);
-  if (updated) void syncHomeWishlistToPostgres(updated);
+  const existing = await db.homeWishlists.get(id);
+  if (!existing) return;
+  const updated = { ...existing, archived: false, updatedAt: new Date().toISOString() };
+  await syncHomeWishlistToPostgres(updated);
+  await db.homeWishlists.put(updated);
 }
 
 function mapHomeCategoryToShopping(category: string): string {

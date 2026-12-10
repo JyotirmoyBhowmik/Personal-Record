@@ -1,19 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  BookOpen,
+  Archive,
+  ArchiveRestore,
   Check,
   Download,
   Flame,
   GraduationCap,
   MessageSquare,
+  Pencil,
   Plus,
   RotateCcw,
+  Search,
   Send,
   Sparkles,
   Trash2,
   Upload,
   Volume2,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
@@ -36,7 +40,6 @@ import {
   PHRASE_TOPICS,
   computeFlashcardProgress,
   computeStudyStreak,
-  createStarterFlashcards,
   deleteFlashcardFromPostgres,
   exportLanguageFlashcardsCsv,
   fetchFlashcardsFromPostgres,
@@ -68,9 +71,14 @@ export const LanguageCompanionModule: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [aiWarning, setAiWarning] = useState<string | null>(null);
 
-  // Flashcard review & add form state
+  // Flashcard review, search, edit, archive & add form state
   const [showAnswer, setShowAnswer] = useState(false);
   const [addingCard, setAddingCard] = useState(false);
+  const [cardSearch, setCardSearch] = useState('');
+  const [showArchivedCards, setShowArchivedCards] = useState(false);
+  const [editingCardId, setEditingCardId] = useState<string | null>(null);
+  const [editFront, setEditFront] = useState('');
+  const [editBack, setEditBack] = useState('');
   const [newFront, setNewFront] = useState('');
   const [newBack, setNewBack] = useState('');
   const [newPhonetic, setNewPhonetic] = useState('');
@@ -86,25 +94,20 @@ export const LanguageCompanionModule: React.FC = () => {
   const chat = data.history?.[lang] || [];
   const todayIso = todayIsoDate();
 
-  // Hydrate flashcards from Postgres on mount
+  // Hydrate flashcards strictly from Postgres on mount
   useEffect(() => {
     let active = true;
-    void fetchFlashcardsFromPostgres().then((pgCards) => {
-      if (!active || !pgCards || pgCards.length === 0) return;
-      setData((prev) => {
-        const localMap = new Map((prev.flashcards ?? []).map((c) => [c.id, c]));
-        for (const c of pgCards) {
-          const existing = localMap.get(c.id);
-          if (!existing || c.updatedAt >= existing.updatedAt) {
-            localMap.set(c.id, c);
-          }
-        }
-        return {
+    void fetchFlashcardsFromPostgres()
+      .then((pgCards) => {
+        if (!active) return;
+        setData((prev) => ({
           ...prev,
-          flashcards: Array.from(localMap.values()),
-        };
+          flashcards: pgCards,
+        }));
+      })
+      .catch((err) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load flashcards from database.');
       });
-    });
     return () => {
       active = false;
     };
@@ -112,15 +115,30 @@ export const LanguageCompanionModule: React.FC = () => {
 
   const phraseOfDay = useMemo(() => getPhraseOfTheDay(lang, todayIso), [lang, todayIso]);
   const streak = useMemo(() => computeStudyStreak(studyDates, todayIso), [studyDates, todayIso]);
+  const activeFlashcards = useMemo(() => flashcards.filter((c) => !c.archived), [flashcards]);
   const progress = useMemo(
-    () => computeFlashcardProgress(flashcards, lang, todayIso),
-    [flashcards, lang, todayIso],
+    () => computeFlashcardProgress(activeFlashcards, lang, todayIso),
+    [activeFlashcards, lang, todayIso],
   );
 
   const langCards = useMemo(
-    () => flashcards.filter((c) => c.languageCode === lang),
+    () => flashcards.filter((c) => c.languageCode === lang && !c.archived),
     [flashcards, lang],
   );
+  const filteredLangCards = useMemo(() => {
+    const q = cardSearch.trim().toLowerCase();
+    return flashcards.filter((c) => {
+      if (c.languageCode !== lang) return false;
+      if (showArchivedCards ? !c.archived : c.archived) return false;
+      if (!q) return true;
+      return (
+        c.frontText.toLowerCase().includes(q) ||
+        c.backText.toLowerCase().includes(q) ||
+        c.phonetic.toLowerCase().includes(q) ||
+        c.topic.toLowerCase().includes(q)
+      );
+    });
+  }, [flashcards, lang, showArchivedCards, cardSearch]);
   const dueCards = useMemo(
     () =>
       langCards
@@ -161,7 +179,7 @@ export const LanguageCompanionModule: React.FC = () => {
     window.speechSynthesis.speak(u);
   };
 
-  const addPhraseToFlashcards = (p: PhraseItem) => {
+  const addPhraseToFlashcards = async (p: PhraseItem) => {
     const exists = flashcards.some(
       (c) => c.languageCode === p.lang && c.frontText.trim() === p.native.trim(),
     );
@@ -186,19 +204,24 @@ export const LanguageCompanionModule: React.FC = () => {
       reviewCount: 0,
       correctStreak: 0,
       status: 'learning',
+      archived: false,
       tags: [p.lang, p.topic.toLowerCase()],
       createdAt: now,
       updatedAt: now,
     };
-    setData((prev) => ({
-      ...prev,
-      flashcards: [card, ...(prev.flashcards ?? [])],
-    }));
-    void syncFlashcardToPostgres(card);
-    toast.success('Added to your Leitner flashcard deck.');
+    try {
+      await syncFlashcardToPostgres(card);
+      await setData((prev) => ({
+        ...prev,
+        flashcards: [card, ...(prev.flashcards ?? [])],
+      }));
+      toast.success('Added to your Leitner flashcard deck.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused adding flashcard.');
+    }
   };
 
-  const handleAddCustomCard = (e: React.FormEvent) => {
+  const handleAddCustomCard = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newFront.trim() || !newBack.trim()) return;
     const now = new Date().toISOString();
@@ -218,65 +241,101 @@ export const LanguageCompanionModule: React.FC = () => {
       reviewCount: 0,
       correctStreak: 0,
       status: 'learning',
+      archived: false,
       tags: [lang, (newTopic.trim() || 'daily').toLowerCase()],
       createdAt: now,
       updatedAt: now,
     };
-    setData((prev) => ({
-      ...prev,
-      flashcards: [card, ...(prev.flashcards ?? [])],
-    }));
-    void syncFlashcardToPostgres(card);
-    setNewFront('');
-    setNewBack('');
-    setNewPhonetic('');
-    setNewExample('');
-    setAddingCard(false);
-    toast.success('Flashcard saved.');
-  };
-
-  const handleLoadStarterDeck = () => {
-    const starters = createStarterFlashcards(lang, todayIso);
-    const existingFronts = new Set(
-      flashcards.filter((c) => c.languageCode === lang).map((c) => c.frontText.trim()),
-    );
-    const fresh = starters.filter((s) => !existingFronts.has(s.frontText.trim()));
-    if (fresh.length === 0) {
-      toast.info('Starter flashcards are already in your deck.');
-      return;
+    try {
+      await syncFlashcardToPostgres(card);
+      await setData((prev) => ({
+        ...prev,
+        flashcards: [card, ...(prev.flashcards ?? [])],
+      }));
+      setNewFront('');
+      setNewBack('');
+      setNewPhonetic('');
+      setNewExample('');
+      setAddingCard(false);
+      toast.success('Flashcard saved.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused saving flashcard.');
     }
-    setData((prev) => ({
-      ...prev,
-      flashcards: [...fresh, ...(prev.flashcards ?? [])],
-    }));
-    for (const c of fresh) void syncFlashcardToPostgres(c);
-    toast.success(`Added ${fresh.length} starter ${lang === 'hi' ? 'Hindi' : 'Bengali'} flashcards.`);
   };
 
-  const handleGradeCard = (knewIt: boolean) => {
+  const handleSaveCardEdit = async (card: LanguageFlashcard) => {
+    const f = editFront.trim();
+    const b = editBack.trim();
+    if (!f || !b) return;
+    const updated: LanguageFlashcard = {
+      ...card,
+      frontText: f,
+      backText: b,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await syncFlashcardToPostgres(updated);
+      await setData((prev) => ({
+        ...prev,
+        flashcards: (prev.flashcards ?? []).map((c) => (c.id === card.id ? updated : c)),
+      }));
+      setEditingCardId(null);
+      toast.success('Updated flashcard.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused flashcard edit.');
+    }
+  };
+
+  const handleToggleCardArchive = async (card: LanguageFlashcard) => {
+    const updated: LanguageFlashcard = {
+      ...card,
+      archived: !card.archived,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await syncFlashcardToPostgres(updated);
+      await setData((prev) => ({
+        ...prev,
+        flashcards: (prev.flashcards ?? []).map((c) => (c.id === card.id ? updated : c)),
+      }));
+      toast.success(updated.archived ? 'Archived flashcard.' : 'Restored flashcard.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused archive/restore.');
+    }
+  };
+
+  const handleGradeCard = async (knewIt: boolean) => {
     if (!activeReviewCard) return;
     const updated = reviewLanguageFlashcard(activeReviewCard, knewIt, todayIso);
-    setData((prev) => ({
-      ...prev,
-      studyDates: markStudiedToday(prev.studyDates ?? []),
-      flashcards: (prev.flashcards ?? []).map((c) => (c.id === updated.id ? updated : c)),
-    }));
-    void syncFlashcardToPostgres(updated);
-    setShowAnswer(false);
-    toast.success(
-      knewIt
-        ? `Moved to Box ${updated.leitnerBox} · Next review ${updated.nextReviewDate}`
-        : `Reset to Box 1 · Review tomorrow (${updated.nextReviewDate})`,
-    );
+    try {
+      await syncFlashcardToPostgres(updated);
+      await setData((prev) => ({
+        ...prev,
+        studyDates: markStudiedToday(prev.studyDates ?? []),
+        flashcards: (prev.flashcards ?? []).map((c) => (c.id === updated.id ? updated : c)),
+      }));
+      setShowAnswer(false);
+      toast.success(
+        knewIt
+          ? `Moved to Box ${updated.leitnerBox} · Next review ${updated.nextReviewDate}`
+          : `Reset to Box 1 · Review tomorrow (${updated.nextReviewDate})`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused saving card review.');
+    }
   };
 
-  const handleDeleteCard = (id: string) => {
-    setData((prev) => ({
-      ...prev,
-      flashcards: (prev.flashcards ?? []).filter((c) => c.id !== id),
-    }));
-    void deleteFlashcardFromPostgres(id);
-    toast.success('Flashcard removed.');
+  const handleDeleteCard = async (id: string) => {
+    try {
+      await deleteFlashcardFromPostgres(id);
+      await setData((prev) => ({
+        ...prev,
+        flashcards: (prev.flashcards ?? []).filter((c) => c.id !== id),
+      }));
+      toast.success('Flashcard removed.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Database refused deleting flashcard.');
+    }
   };
 
   const handleSend = async (e: React.FormEvent, overridePrompt?: string) => {
@@ -343,12 +402,14 @@ export const LanguageCompanionModule: React.FC = () => {
         toast.error('No valid flashcards found in CSV.');
         return;
       }
-      setData((prev) => {
+      for (const c of imported) {
+        await syncFlashcardToPostgres(c);
+      }
+      await setData((prev) => {
         const map = new Map((prev.flashcards ?? []).map((c) => [c.id, c]));
         for (const c of imported) map.set(c.id, c);
         return { ...prev, flashcards: Array.from(map.values()) };
       });
-      for (const c of imported) void syncFlashcardToPostgres(c);
       toast.success(`Imported ${imported.length} flashcard(s).`);
     } catch {
       toast.error('Failed to import CSV file.');
@@ -361,11 +422,13 @@ export const LanguageCompanionModule: React.FC = () => {
     <ModuleShell
       moduleId="language-companion"
       exportData={data}
-      onImportData={(inc) => {
+      onImportData={async (inc) => {
         if (inc && typeof inc === 'object' && ('history' in inc || 'flashcards' in inc)) {
           const parsed = { ...DEFAULT_LANGUAGE_STATE, ...(inc as Partial<LanguageCompanionState>) };
-          void replace(parsed);
-          for (const c of parsed.flashcards ?? []) void syncFlashcardToPostgres(c);
+          for (const c of parsed.flashcards ?? []) {
+            await syncFlashcardToPostgres(c);
+          }
+          await replace(parsed);
         }
       }}
       actions={
@@ -664,17 +727,13 @@ export const LanguageCompanionModule: React.FC = () => {
               <Card className="p-8 text-center space-y-3">
                 <GraduationCap className="h-8 w-8 text-muted-foreground mx-auto" />
                 <h3 className="text-sm font-semibold text-foreground">
-                  No {lang === 'hi' ? 'Hindi' : 'Bengali'} flashcards yet
+                  No data yet
                 </h3>
                 <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                  Start with our curated 6-card Indian daily starter deck, or promote phrases from the Topic Phrases tab.
+                  Create a custom {lang === 'hi' ? 'Hindi' : 'Bengali'} flashcard or promote phrases from the Topic Phrases tab.
                 </p>
                 <div className="flex items-center justify-center gap-2 pt-1">
-                  <Button size="sm" onClick={handleLoadStarterDeck}>
-                    <BookOpen className="h-3.5 w-3.5" />
-                    Load Starter Deck
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setAddingCard(true)}>
+                  <Button size="sm" onClick={() => setAddingCard(true)}>
                     <Plus className="h-3.5 w-3.5" />
                     Create Custom Card
                   </Button>
@@ -756,58 +815,148 @@ export const LanguageCompanionModule: React.FC = () => {
             )}
 
             {/* Deck Table */}
-            {langCards.length > 0 && (
+            {flashcards.some((c) => c.languageCode === lang) && (
               <Card className="p-4 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-foreground">
-                    Saved {lang === 'hi' ? 'Hindi' : 'Bengali'} Cards ({langCards.length})
+                    Saved {lang === 'hi' ? 'Hindi' : 'Bengali'} Cards ({filteredLangCards.length})
                   </h3>
-                  <Button variant="ghost" size="sm" onClick={handleLoadStarterDeck}>
-                    + Add Missing Starters
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Input
+                        aria-label="Search flashcards"
+                        value={cardSearch}
+                        onChange={(e) => setCardSearch(e.target.value)}
+                        placeholder="Search flashcards..."
+                        className="pl-7 h-8 w-44 text-xs"
+                      />
+                    </div>
+                    <Button
+                      variant={showArchivedCards ? 'default' : 'outline'}
+                      size="sm"
+                      onClick={() => setShowArchivedCards((v) => !v)}
+                    >
+                      {showArchivedCards ? 'Viewing Archived' : 'Show Archived'}
+                    </Button>
+                  </div>
                 </div>
-                <div className="divide-y divide-border">
-                  {langCards.map((c) => {
-                    const due = isFlashcardDue(c, todayIso);
-                    return (
-                      <div
-                        key={c.id}
-                        className="py-2.5 flex items-center justify-between gap-3 text-sm"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="font-medium text-foreground truncate">{c.frontText}</div>
-                          {showTranslit && c.phonetic && (
-                            <div className="text-xs font-mono text-primary truncate">{c.phonetic}</div>
-                          )}
-                          <div className="text-xs text-muted-foreground truncate">
-                            {c.backText} · {c.topic}
+                {filteredLangCards.length === 0 ? (
+                  <p className="text-xs text-muted-foreground py-3">
+                    No matching flashcards in this view.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-border">
+                    {filteredLangCards.map((c) => {
+                      const due = isFlashcardDue(c, todayIso);
+                      const isEditing = editingCardId === c.id;
+                      return (
+                        <div
+                          key={c.id}
+                          className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                        >
+                          <div className="min-w-0 space-y-0.5 flex-1">
+                            {isEditing ? (
+                              <div className="flex flex-wrap gap-2">
+                                <Input
+                                  aria-label={`Edit front for ${c.frontText}`}
+                                  value={editFront}
+                                  onChange={(e) => setEditFront(e.target.value)}
+                                  className="h-7 text-xs w-44"
+                                />
+                                <Input
+                                  aria-label={`Edit meaning for ${c.frontText}`}
+                                  value={editBack}
+                                  onChange={(e) => setEditBack(e.target.value)}
+                                  className="h-7 text-xs w-44"
+                                />
+                              </div>
+                            ) : (
+                              <>
+                                <div className="font-medium text-foreground truncate">{c.frontText}</div>
+                                {showTranslit && c.phonetic && (
+                                  <div className="text-xs font-mono text-primary truncate">{c.phonetic}</div>
+                                )}
+                                <div className="text-xs text-muted-foreground truncate">
+                                  {c.backText} · {c.topic}
+                                  {c.archived ? ' · Archived' : ''}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isEditing ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSaveCardEdit(c)}
+                                  aria-label={`Save card ${c.frontText}`}
+                                  className="rounded p-1.5 text-emerald-600 hover:bg-muted cursor-pointer"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCardId(null)}
+                                  aria-label="Cancel card edit"
+                                  className="rounded p-1.5 text-muted-foreground hover:bg-muted cursor-pointer"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <Badge tone={due ? 'warn' : 'neutral'}>
+                                  Box {c.leitnerBox} · {due ? 'Due' : c.nextReviewDate}
+                                </Badge>
+                                <button
+                                  type="button"
+                                  onClick={() => speak(c.frontText)}
+                                  aria-label="Pronounce card"
+                                  className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                                >
+                                  <Volume2 className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCardId(c.id);
+                                    setEditFront(c.frontText);
+                                    setEditBack(c.backText);
+                                  }}
+                                  aria-label={`Edit card ${c.frontText}`}
+                                  className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleCardArchive(c)}
+                                  aria-label={c.archived ? `Restore card ${c.frontText}` : `Archive card ${c.frontText}`}
+                                  className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                                >
+                                  {c.archived ? (
+                                    <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
+                                  ) : (
+                                    <Archive className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteCard(c.id)}
+                                  aria-label="Delete flashcard"
+                                  className="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Badge tone={due ? 'warn' : 'neutral'}>
-                            Box {c.leitnerBox} · {due ? 'Due' : c.nextReviewDate}
-                          </Badge>
-                          <button
-                            type="button"
-                            onClick={() => speak(c.frontText)}
-                            aria-label="Pronounce card"
-                            className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
-                          >
-                            <Volume2 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteCard(c.id)}
-                            aria-label="Delete flashcard"
-                            className="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </Card>
             )}
           </div>

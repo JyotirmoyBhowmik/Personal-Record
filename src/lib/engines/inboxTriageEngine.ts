@@ -1,3 +1,5 @@
+import { apiFetch } from '../csrf-client';
+
 export type TriageUrgency = 'low' | 'medium' | 'high' | 'critical';
 export type TriageQuadrant = 'do_first' | 'schedule' | 'delegate' | 'eliminate';
 export type TriageStatus = 'untriaged' | 'action_needed' | 'waiting' | 'replied' | 'done';
@@ -89,43 +91,6 @@ export const TRIAGE_TONES = [
   'Firm Boundary / Decline',
 ] as const;
 
-export const STARTER_WRITING_SAMPLES: Array<{ title: string; tone: string; sampleText: string }> = [
-  {
-    title: 'Concise Architecture Update',
-    tone: 'Direct & Architectural',
-    sampleText:
-      'Hi team,\n\nReviewed the rollout checklist. Two blockers before sign-off:\n1. Confirm rollback script timing on staging.\n2. Share updated latency baselines by Thursday 4 PM IST.\n\nOnce confirmed, we are good for the Friday window.\n\nRegards,\nJyotirmoy',
-  },
-  {
-    title: 'Polite Schedule Reschedule',
-    tone: 'Warm & Diplomatic',
-    sampleText:
-      'Hi,\n\nThanks for reaching out. I am tied up with a production review during the proposed slot — could we move this to tomorrow at 11:30 AM IST instead?\n\nAppreciate your flexibility.\n\nBest,\nJyotirmoy',
-  },
-  {
-    title: 'Clear Vendor / Billing Follow-up',
-    tone: 'Executive Brief',
-    sampleText:
-      'Hello,\n\nFollowing up on the revised GST invoice shared last week. Please confirm the corrected HSN code and updated total so we can clear payment before Friday.\n\nThanks,\nJyotirmoy',
-  },
-];
-
-export const EXAMPLE_EMAIL_THREAD = `From: Rohan Deshmukh <rohan.deshmukh@acme-infra.in>
-To: jyotirmoy@example.com
-Subject: Urgent: Firewall Change Window & Vendor AMC Renewal by 2026-12-14
-
-Hi Jyotirmoy,
-
-Quick update before the weekend maintenance window:
-1. Can you approve the updated NAT rule set by 2026-12-12 so Ops can stage it?
-2. Our DC vendor sent the annual AMC renewal quote (INR 1,85,000 + GST) and asked for confirmation by 2026-12-14.
-3. If you need to coordinate directly with the vendor engineer, reach him at +91 98450 11223 or support.india@netvendor.co.in.
-
-Please let me know if we should proceed or defer to next Tuesday.
-
-Thanks,
-Rohan`;
-
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function canSyncWithServer(): boolean {
@@ -136,7 +101,9 @@ function makeUuid(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return `${prefix}-${Date.now()}-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -454,7 +421,7 @@ export function buildLocalTriageFallback(
   const closing =
     sampleLines.length >= 2 && sampleLines[sampleLines.length - 2].length <= 24
       ? `${sampleLines[sampleLines.length - 2]}\n${sampleLines[sampleLines.length - 1]}`
-      : 'Best regards,\nJyotirmoy';
+      : 'Best regards,';
 
   const toneLine =
     tone === 'Executive Brief'
@@ -610,104 +577,102 @@ export function mapPgRowToWritingSample(row: Record<string, unknown>): WritingSa
 
 export async function syncTriageItemToPostgres(item: SavedInboxTriageItem): Promise<void> {
   if (!canSyncWithServer()) return;
-  try {
-    const payload = mapTriageItemToPgPayload(item);
-    const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
-    if (id) {
-      const patchRes = await fetch(`/api/inbox-triage/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-      if (patchRes.ok) return;
-      if (patchRes.status !== 404) return;
-    }
-    await fetch('/api/inbox-triage', {
-      method: 'POST',
+  const payload = mapTriageItemToPgPayload(item);
+  const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
+  if (id) {
+    const patchRes = await apiFetch(`/api/inbox-triage/${id}`, {
+      method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
       body: JSON.stringify(payload),
     });
-  } catch {
-    // Offline-safe
+    if (patchRes.ok) return;
+    if (patchRes.status !== 404) {
+      const err = (await patchRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to update triage record (${patchRes.status}).`);
+    }
+  }
+  const createRes = await apiFetch('/api/inbox-triage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!createRes.ok) {
+    const err = (await createRes.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to save triage record (${createRes.status}).`);
   }
 }
 
 export async function deleteTriageItemFromPostgres(id: string): Promise<void> {
   if (!canSyncWithServer() || !UUID_RE.test(id)) return;
-  try {
-    await fetch(`/api/inbox-triage/${encodeURIComponent(id)}?hard=true`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-  } catch {
-    // Offline-safe
+  const res = await apiFetch(`/api/inbox-triage/${encodeURIComponent(id)}?hard=true`, {
+    method: 'DELETE',
+  });
+  if (!res.ok && res.status !== 404) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to delete triage record (${res.status}).`);
   }
 }
 
-export async function fetchTriageItemsFromPostgres(): Promise<SavedInboxTriageItem[] | null> {
-  if (!canSyncWithServer()) return null;
-  try {
-    const res = await fetch('/api/inbox-triage?limit=300', { credentials: 'include' });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { items?: Record<string, unknown>[] };
-    if (!Array.isArray(json.items)) return null;
-    return json.items.map(mapPgRowToTriageItem);
-  } catch {
-    return null;
+export async function fetchTriageItemsFromPostgres(): Promise<SavedInboxTriageItem[]> {
+  if (!canSyncWithServer()) return [];
+  const res = await apiFetch('/api/inbox-triage?limit=300');
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to load triage records (${res.status}).`);
   }
+  const json = (await res.json()) as { items?: Record<string, unknown>[] };
+  if (!Array.isArray(json.items)) return [];
+  return json.items.map(mapPgRowToTriageItem);
 }
 
 export async function syncWritingSampleToPostgres(sample: WritingSample): Promise<void> {
   if (!canSyncWithServer()) return;
-  try {
-    const payload = mapWritingSampleToPgPayload(sample);
-    const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
-    if (id) {
-      const patchRes = await fetch(`/api/inbox-writing-samples/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-      });
-      if (patchRes.ok) return;
-      if (patchRes.status !== 404) return;
-    }
-    await fetch('/api/inbox-writing-samples', {
-      method: 'POST',
+  const payload = mapWritingSampleToPgPayload(sample);
+  const id = payload.id ? encodeURIComponent(String(payload.id)) : '';
+  if (id) {
+    const patchRes = await apiFetch(`/api/inbox-writing-samples/${id}`, {
+      method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
       body: JSON.stringify(payload),
     });
-  } catch {
-    // Offline-safe
+    if (patchRes.ok) return;
+    if (patchRes.status !== 404) {
+      const err = (await patchRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to update writing sample (${patchRes.status}).`);
+    }
+  }
+  const createRes = await apiFetch('/api/inbox-writing-samples', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!createRes.ok) {
+    const err = (await createRes.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to save writing sample (${createRes.status}).`);
   }
 }
 
 export async function deleteWritingSampleFromPostgres(id: string): Promise<void> {
   if (!canSyncWithServer() || !UUID_RE.test(id)) return;
-  try {
-    await fetch(`/api/inbox-writing-samples/${encodeURIComponent(id)}?hard=true`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-  } catch {
-    // Offline-safe
+  const res = await apiFetch(`/api/inbox-writing-samples/${encodeURIComponent(id)}?hard=true`, {
+    method: 'DELETE',
+  });
+  if (!res.ok && res.status !== 404) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to delete writing sample (${res.status}).`);
   }
 }
 
-export async function fetchWritingSamplesFromPostgres(): Promise<WritingSample[] | null> {
-  if (!canSyncWithServer()) return null;
-  try {
-    const res = await fetch('/api/inbox-writing-samples?limit=20', { credentials: 'include' });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { items?: Record<string, unknown>[] };
-    if (!Array.isArray(json.items)) return null;
-    return json.items.map(mapPgRowToWritingSample);
-  } catch {
-    return null;
+export async function fetchWritingSamplesFromPostgres(): Promise<WritingSample[]> {
+  if (!canSyncWithServer()) return [];
+  const res = await apiFetch('/api/inbox-writing-samples?limit=20');
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Failed to load writing samples (${res.status}).`);
   }
+  const json = (await res.json()) as { items?: Record<string, unknown>[] };
+  if (!Array.isArray(json.items)) return [];
+  return json.items.map(mapPgRowToWritingSample);
 }
 
 // ---------------------------------------------------------------------------

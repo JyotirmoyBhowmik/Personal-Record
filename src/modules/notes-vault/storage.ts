@@ -1,4 +1,6 @@
 import { db, getSetting, setSetting } from '../../lib/db';
+import { apiFetch } from '../../lib/csrf-client';
+import { canSyncWithServer } from '../../lib/postgres-sync-helper';
 import { recordRecentRecord } from '../../core/moduleRegistry';
 import {
   checkPassphraseVerifier,
@@ -8,6 +10,7 @@ import {
 } from './crypto';
 import {
   deleteNoteEntryFromPostgres,
+  fetchNotesVaultFromPostgres,
   syncNoteEntryToPostgres,
 } from './postgresSync';
 import {
@@ -62,7 +65,36 @@ async function trackNoteRecent(entry: NoteEntry) {
 // Vault Passphrase Verifier (NEVER stores the passphrase itself)
 // ---------------------------------------------------------------------------
 
+interface NotesVaultMetaState {
+  verifier?: NotesEncryptedEnvelope | null;
+  categories?: string[];
+}
+
+async function readRemoteNotesMeta(): Promise<NotesVaultMetaState> {
+  const res = await apiFetch('/api/module-state/notes-vault-meta', { method: 'GET' });
+  if (!res.ok) return {};
+  const json = (await res.json()) as { hasState?: boolean; data?: NotesVaultMetaState };
+  return json.hasState && json.data ? json.data : {};
+}
+
+async function writeRemoteNotesMeta(patch: Partial<NotesVaultMetaState>): Promise<void> {
+  const current = await readRemoteNotesMeta().catch(() => ({} as NotesVaultMetaState));
+  const next = { ...current, ...patch };
+  const res = await apiFetch('/api/module-state/notes-vault-meta', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data: next }),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to save Notes Vault metadata (${res.status}).`);
+  }
+}
+
 export async function hasVaultPassphrase(): Promise<boolean> {
+  if (canSyncWithServer()) {
+    const meta = await readRemoteNotesMeta();
+    return Boolean(meta.verifier && meta.verifier.ciphertext);
+  }
   const v = await getSetting<NotesEncryptedEnvelope | null>(VAULT_VERIFIER_KEY, null);
   return Boolean(v && v.ciphertext);
 }
@@ -76,11 +108,17 @@ export async function setupVaultPassphrase(passphrase: string): Promise<void> {
     throw new Error('Vault passphrase is already configured.');
   }
   const verifier = await createPassphraseVerifier(passphrase);
+  if (canSyncWithServer()) {
+    await writeRemoteNotesMeta({ verifier });
+    return;
+  }
   await setSetting(VAULT_VERIFIER_KEY, verifier);
 }
 
 export async function verifyVaultPassphrase(passphrase: string): Promise<boolean> {
-  const verifier = await getSetting<NotesEncryptedEnvelope | null>(VAULT_VERIFIER_KEY, null);
+  const verifier = canSyncWithServer()
+    ? (await readRemoteNotesMeta()).verifier ?? null
+    : await getSetting<NotesEncryptedEnvelope | null>(VAULT_VERIFIER_KEY, null);
   if (!verifier) return false;
   return checkPassphraseVerifier(verifier, passphrase);
 }
@@ -90,7 +128,10 @@ export async function verifyVaultPassphrase(passphrase: string): Promise<boolean
 // ---------------------------------------------------------------------------
 
 export async function getNoteCategories(): Promise<string[]> {
-  const saved = await getSetting<string[]>(CATEGORIES_KEY, DEFAULT_CATEGORIES);
+  const saved = canSyncWithServer()
+    ? (await readRemoteNotesMeta().catch(() => ({} as NotesVaultMetaState))).categories ??
+      DEFAULT_CATEGORIES
+    : await getSetting<string[]>(CATEGORIES_KEY, DEFAULT_CATEGORIES);
   return Array.from(new Set([...DEFAULT_CATEGORIES, ...(Array.isArray(saved) ? saved : [])]));
 }
 
@@ -100,6 +141,10 @@ export async function addNoteCategory(name: string): Promise<string[]> {
   const current = await getNoteCategories();
   if (current.some((c) => c.toLowerCase() === clean.toLowerCase())) return current;
   const next = [...current, clean];
+  if (canSyncWithServer()) {
+    await writeRemoteNotesMeta({ categories: next });
+    return next;
+  }
   await setSetting(CATEGORIES_KEY, next);
   return next;
 }
@@ -181,9 +226,9 @@ export async function createNoteEntry(
 ): Promise<NoteEntry> {
   const parsed = noteDraftSchema.parse(draft);
   const now = new Date().toISOString();
-  const id = typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `note-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const id = typeof globalThis.crypto !== 'undefined' && globalThis.crypto.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now()}`;
 
   const fullEntry: NoteEntry = {
     id,
@@ -207,8 +252,13 @@ export async function createNoteEntry(
   };
 
   const toStore = await prepareForStorage(fullEntry, passphrase);
+  if (canSyncWithServer()) {
+    const saved = await syncNoteEntryToPostgres(toStore);
+    await addNoteCategory(toStore.category).catch(() => {});
+    await trackNoteRecent(saved);
+    return toStore.sensitive ? fullEntry : saved;
+  }
   await db.notesEntries.put(toStore);
-  void syncNoteEntryToPostgres(toStore);
   await addNoteCategory(toStore.category);
   await trackNoteRecent(toStore);
   return fullEntry;
@@ -219,7 +269,9 @@ export async function updateNoteEntry(
   patch: Partial<NoteEntryDraft> & { archived?: boolean; deletedAt?: string | null },
   passphrase?: string,
 ): Promise<NoteEntry> {
-  const existing = await db.notesEntries.get(id);
+  const existing = canSyncWithServer()
+    ? (await fetchNotesVaultFromPostgres()).find((e) => e.id === id)
+    : await db.notesEntries.get(id);
   if (!existing) throw new Error('Note entry not found.');
 
   // If updating a sensitive entry while preserving encrypted fields, decrypt first when passphrase is provided
@@ -259,8 +311,12 @@ export async function updateNoteEntry(
       ...(patch.tags !== undefined ? { tags: normalizeTags(patch.tags) } : {}),
       updatedAt: merged.updatedAt,
     };
+    if (canSyncWithServer()) {
+      const saved = await syncNoteEntryToPostgres(metadataOnly);
+      await trackNoteRecent(saved);
+      return saved;
+    }
     await db.notesEntries.put(metadataOnly);
-    void syncNoteEntryToPostgres(metadataOnly);
     await trackNoteRecent(metadataOnly);
     return metadataOnly;
   }
@@ -282,28 +338,39 @@ export async function updateNoteEntry(
   });
 
   const toStore = await prepareForStorage(merged, passphrase);
+  if (canSyncWithServer()) {
+    const saved = await syncNoteEntryToPostgres(toStore);
+    await addNoteCategory(toStore.category).catch(() => {});
+    await trackNoteRecent(saved);
+    return toStore.sensitive ? merged : saved;
+  }
   await db.notesEntries.put(toStore);
-  void syncNoteEntryToPostgres(toStore);
   await addNoteCategory(toStore.category);
   await trackNoteRecent(toStore);
   return merged;
 }
 
 export async function archiveNoteEntry(id: string): Promise<NoteEntry> {
-  const existing = await db.notesEntries.get(id);
+  const existing = canSyncWithServer()
+    ? (await fetchNotesVaultFromPostgres()).find((e) => e.id === id)
+    : await db.notesEntries.get(id);
   if (!existing) throw new Error('Note entry not found.');
   const updated: NoteEntry = {
     ...existing,
     archived: true,
     updatedAt: new Date().toISOString(),
   };
+  if (canSyncWithServer()) {
+    return syncNoteEntryToPostgres(updated);
+  }
   await db.notesEntries.put(updated);
-  void syncNoteEntryToPostgres(updated);
   return updated;
 }
 
 export async function restoreNoteEntry(id: string): Promise<NoteEntry> {
-  const existing = await db.notesEntries.get(id);
+  const existing = canSyncWithServer()
+    ? (await fetchNotesVaultFromPostgres()).find((e) => e.id === id)
+    : await db.notesEntries.get(id);
   if (!existing) throw new Error('Note entry not found.');
   const updated: NoteEntry = {
     ...existing,
@@ -311,34 +378,48 @@ export async function restoreNoteEntry(id: string): Promise<NoteEntry> {
     deletedAt: null,
     updatedAt: new Date().toISOString(),
   };
+  if (canSyncWithServer()) {
+    return syncNoteEntryToPostgres(updated);
+  }
   await db.notesEntries.put(updated);
-  void syncNoteEntryToPostgres(updated);
   return updated;
 }
 
 /** Soft-deletes into Trash (undoable and restorable from Trash view). */
 export async function deleteNoteEntry(id: string): Promise<NoteEntry> {
-  const existing = await db.notesEntries.get(id);
+  const existing = canSyncWithServer()
+    ? (await fetchNotesVaultFromPostgres()).find((e) => e.id === id)
+    : await db.notesEntries.get(id);
   if (!existing) throw new Error('Note entry not found.');
   const updated: NoteEntry = {
     ...existing,
     deletedAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
+  if (canSyncWithServer()) {
+    return syncNoteEntryToPostgres(updated);
+  }
   await db.notesEntries.put(updated);
-  void syncNoteEntryToPostgres(updated);
   return updated;
 }
 
 export async function permanentlyDeleteNoteEntry(id: string): Promise<void> {
+  if (canSyncWithServer()) {
+    await deleteNoteEntryFromPostgres(id);
+    return;
+  }
   await db.notesEntries.delete(id);
-  void deleteNoteEntryFromPostgres(id);
 }
 
 export async function queryNoteEntries(options: NotesQueryOptions = {}): Promise<NoteEntry[]> {
-  let rows = options.type && options.type !== 'all'
-    ? await db.notesEntries.where('type').equals(options.type).toArray()
-    : await db.notesEntries.toArray();
+  let rows = canSyncWithServer()
+    ? await fetchNotesVaultFromPostgres()
+    : options.type && options.type !== 'all'
+      ? await db.notesEntries.where('type').equals(options.type).toArray()
+      : await db.notesEntries.toArray();
+  if (canSyncWithServer() && options.type && options.type !== 'all') {
+    rows = rows.filter((r) => r.type === options.type);
+  }
 
   const scope = options.scope ?? 'active';
   rows = rows.filter((r) => {
@@ -435,8 +516,11 @@ export async function importRawJsonEntries(rawJson: string): Promise<number> {
     const res = storedNoteEntrySchema.safeParse(item);
     if (res.success) {
       const entry = res.data as NoteEntry;
-      await db.notesEntries.put(entry);
-      void syncNoteEntryToPostgres(entry);
+      if (canSyncWithServer()) {
+        await syncNoteEntryToPostgres(entry);
+      } else {
+        await db.notesEntries.put(entry);
+      }
       count += 1;
     }
   }

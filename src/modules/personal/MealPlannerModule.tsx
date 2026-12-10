@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Calendar,
   CheckCircle2,
@@ -12,7 +11,6 @@ import {
   Repeat,
   RotateCcw,
   ShoppingCart,
-  Sparkles,
   Star,
   Trash2,
   UtensilsCrossed,
@@ -32,7 +30,6 @@ import {
 } from '../../components/ui/primitives';
 import { addToShopping } from '../../core/shoppingIntegration';
 import { useDbModuleCollection } from '../../hooks/useDbModuleCollection';
-import { db } from '../../lib/db';
 import {
   buildMealPlanCsvRows,
   buildRepeatWeekSlots,
@@ -44,7 +41,6 @@ import {
   parseIngredientLine,
   parseMealPlanCsvRow,
   shiftWeekStart,
-  STARTER_INDIAN_MEAL_RECIPES,
   type MealDayOfWeek,
   type MealPlanSlotRecord,
   type MealRecipeIngredient,
@@ -140,7 +136,6 @@ export const MealPlannerModule: React.FC = () => {
     moduleId: 'kitchen',
     apiSlug: 'kitchen',
   });
-  const dexiePantryItems = useLiveQuery(() => db.kitchenItems.toArray(), [], []) ?? [];
 
   const [activeTab, setActiveTab] = useState<MealTab>('planner');
   const [selectedWeek, setSelectedWeek] = useState<string>(() => getMondayOfWeek());
@@ -189,19 +184,9 @@ export const MealPlannerModule: React.FC = () => {
     [allSlots, previousWeekDate],
   );
 
-  // Combine Postgres kitchen items with Dexie kitchen items (preferring Postgres when present)
+  // Read pantry stock strictly from Postgres (/api/kitchen)
   const pantrySnapshots: PantryStockSnapshot[] = useMemo(() => {
     const byKey = new Map<string, PantryStockSnapshot>();
-    for (const d of dexiePantryItems) {
-      if (d.archived) continue;
-      byKey.set(d.name.toLowerCase(), {
-        id: d.id,
-        name: d.name,
-        quantity: d.currentQuantity,
-        unit: d.unit,
-        archived: d.archived,
-      });
-    }
     for (const pg of pantryPgCollection.items) {
       if (pg.archived || pg.archivedAt || pg.archived_at) continue;
       const name = String(pg.name ?? '').trim();
@@ -215,7 +200,7 @@ export const MealPlannerModule: React.FC = () => {
       });
     }
     return Array.from(byKey.values());
-  }, [dexiePantryItems, pantryPgCollection.items]);
+  }, [pantryPgCollection.items]);
 
   const grocerySummary = useMemo(
     () => computePantrySubtractedGroceryList(weekSlots, recipes, pantrySnapshots),
@@ -287,27 +272,6 @@ export const MealPlannerModule: React.FC = () => {
     } finally {
       setRepeatingWeek(false);
     }
-  };
-
-  const handleSeedStarters = async () => {
-    const existingTitles = new Set(recipes.map((r) => r.title.toLowerCase()));
-    let added = 0;
-    for (const starter of STARTER_INDIAN_MEAL_RECIPES) {
-      if (existingTitles.has(starter.title.toLowerCase())) continue;
-      await recipeCollection.createItem({
-        title: starter.title,
-        cuisine: starter.cuisine,
-        prepMinutes: starter.prepMinutes,
-        servings: starter.servings,
-        isFavourite: starter.isFavourite,
-        instructions: starter.instructions ?? '',
-        ingredients: starter.ingredients,
-        tags: starter.tags ?? [],
-      });
-      added += 1;
-    }
-    if (added > 0) toast.success(`Loaded ${added} Indian starter recipes.`);
-    else toast.info('All starter recipes are already in your library.');
   };
 
   const handleAddRecipe = async (e: React.FormEvent) => {
@@ -568,13 +532,6 @@ export const MealPlannerModule: React.FC = () => {
               <Repeat className="h-3.5 w-3.5" />
               {repeatingWeek ? 'Repeating...' : 'Repeat Last Week'}
             </Button>
-
-            {recipes.length === 0 && (
-              <Button size="sm" onClick={() => void handleSeedStarters()}>
-                <Sparkles className="h-3.5 w-3.5" />
-                Load Indian Starters
-              </Button>
-            )}
           </div>
         </div>
 
@@ -585,18 +542,12 @@ export const MealPlannerModule: React.FC = () => {
               {recipes.length === 0 ? (
                 <EmptyState
                   title="No recipes in your meal library yet"
-                  description="Load the Indian starter pack (Poha, Dal Tadka, Paneer Bhurji, Macher Jhol, Khichdi) or add your own recipes with ingredient quantities."
+                  description="No data yet. Add your first recipe with ingredients to start planning meals against Neon Postgres."
                   action={
-                    <div className="flex flex-wrap gap-2">
-                      <Button size="sm" onClick={() => void handleSeedStarters()}>
-                        <Sparkles className="h-3.5 w-3.5" />
-                        Load Indian Starter Recipes
-                      </Button>
-                      <Button variant="outline" size="sm" onClick={() => setActiveTab('recipes')}>
-                        <Plus className="h-3.5 w-3.5" />
-                        Add Custom Recipe
-                      </Button>
-                    </div>
+                    <Button size="sm" onClick={() => setActiveTab('recipes')}>
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Recipe
+                    </Button>
                   }
                 />
               ) : (
@@ -780,10 +731,6 @@ export const MealPlannerModule: React.FC = () => {
               <Card className="p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-semibold text-foreground">Add Recipe</h2>
-                  <Button variant="outline" size="sm" onClick={() => void handleSeedStarters()}>
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Starter Pack
-                  </Button>
                 </div>
                 <form onSubmit={(e) => void handleAddRecipe(e)} className="space-y-3">
                   <div>
@@ -883,14 +830,8 @@ export const MealPlannerModule: React.FC = () => {
             <div className="lg:col-span-7 space-y-3">
               {recipes.length === 0 ? (
                 <EmptyState
-                  title="No recipes saved yet"
-                  description="Save your regular home meals with ingredient quantities so the weekly grocery generator can subtract what's already in your Pantry."
-                  action={
-                    <Button size="sm" onClick={() => void handleSeedStarters()}>
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Load Indian Starter Recipes
-                    </Button>
-                  }
+                  title="No data yet"
+                  description="Save your regular home meals above with ingredient quantities so the weekly grocery generator can subtract what is already in your Pantry."
                 />
               ) : (
                 recipes.map((recipe) => (

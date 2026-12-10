@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { apiFetch } from '../../lib/csrf-client';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
   Button,
@@ -187,9 +188,9 @@ export const CertDomainTrackerModule: React.FC = () => {
   const checkLive = async (item: MonitoredAsset) => {
     setCheckingId(item.id);
     try {
-      const res = await fetch('/api/check-cert', {
+      const res = await apiFetch('/api/check-cert', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           hostname: item.hostname,
           port: item.port || 443,
@@ -283,9 +284,9 @@ export const CertDomainTrackerModule: React.FC = () => {
       return;
     }
     try {
-      const res = await fetch('/api/notify', {
+      const res = await apiFetch('/api/notify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           channel: 'telegram',
           chatId: notificationPrefs.telegramChatId,
@@ -298,28 +299,6 @@ export const CertDomainTrackerModule: React.FC = () => {
     } catch {
       toast.error('Failed to call /api/notify.');
     }
-  };
-
-  const seedExample = async () => {
-    await createItem({
-      hostname: 'personal.jyotirmoyb.com',
-      port: 443,
-      domainExpiry: '2027-08-15',
-      sslExpiry: '',
-      issuer: 'Pending live check',
-      subjectCn: '',
-      protocol: '',
-      cipher: '',
-      sans: [],
-      chain: [],
-      registrar: '',
-      dnsSummary: 'Click Check Live',
-      history: [],
-      alertThresholdDays: 30,
-      status: 'healthy',
-      lastChecked: '',
-    });
-    toast.success('Added personal.jyotirmoyb.com — click Check Live to inspect.');
   };
 
   const expiringCount = assets.filter((a) => {
@@ -412,7 +391,7 @@ export const CertDomainTrackerModule: React.FC = () => {
               id="cd-host"
               value={hostInput}
               onChange={(e) => setHostInput(e.target.value)}
-              placeholder="e.g. personal.jyotirmoyb.com or api.example.com:8443"
+              placeholder="e.g. app.example.com or api.example.com:8443"
               required
             />
           </div>
@@ -450,13 +429,8 @@ export const CertDomainTrackerModule: React.FC = () => {
 
       {assets.length === 0 ? (
         <EmptyState
-          title="No domains or TLS endpoints tracked"
+          title="No data yet"
           description="Add a public host:port above or import a CSV list to inspect TLS chains, RDAP expiry, and DNS snapshots."
-          action={
-            <Button size="sm" onClick={() => void seedExample()}>
-              Add Sample (personal.jyotirmoyb.com)
-            </Button>
-          }
         />
       ) : (
         <div className="space-y-3">

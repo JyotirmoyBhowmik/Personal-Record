@@ -23,7 +23,6 @@ import {
 } from './engine';
 import {
   DEFAULT_PERSONAL_THING_CATEGORIES,
-  STARTER_CHECKLIST_PRESETS,
   carryChecklistDraftSchema,
   lendRecordDraftSchema,
   maintenanceTaskSchema,
@@ -58,9 +57,10 @@ const SERIAL_VERIFIER_KEY = 'personalThingsSerialVerifier';
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB local IndexedDB limit for invoices
 
 function newId(prefix: string): string {
-  return typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `${prefix}-${Date.now()}-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function normalizeTags(tags?: string[]): string[] {
@@ -272,8 +272,8 @@ export async function addPhotoToPersonalThing(
     photoIds: [...existing.photoIds, attachment.id],
     updatedAt: new Date().toISOString(),
   };
+  await syncPersonalThingToPostgres(updated);
   await db.personalThings.put(updated);
-  void syncPersonalThingToPostgres(updated);
   return { thing: updated, attachment };
 }
 
@@ -288,11 +288,11 @@ export async function removePhotoFromPersonalThing(
     photoIds: existing.photoIds.filter((id) => id !== attachmentId),
     updatedAt: new Date().toISOString(),
   };
+  await syncPersonalThingToPostgres(updated);
   await db.transaction('rw', [db.personalThings, db.personalThingAttachments], async () => {
     await db.personalThings.put(updated);
     await db.personalThingAttachments.delete(attachmentId);
   });
-  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -319,13 +319,13 @@ export async function setInvoiceForPersonalThing(
     updatedAt: new Date().toISOString(),
   };
 
+  await syncPersonalThingToPostgres(updated);
   await db.transaction('rw', [db.personalThings, db.personalThingAttachments], async () => {
     await db.personalThings.put(updated);
     if (prevInvoiceId && prevInvoiceId !== attachment.id) {
       await db.personalThingAttachments.delete(prevInvoiceId);
     }
   });
-  void syncPersonalThingToPostgres(updated);
 
   return { thing: updated, attachment };
 }
@@ -339,11 +339,11 @@ export async function removeInvoiceFromPersonalThing(thingId: string): Promise<P
     invoiceAttachmentId: undefined,
     updatedAt: new Date().toISOString(),
   };
+  await syncPersonalThingToPostgres(updated);
   await db.transaction('rw', [db.personalThings, db.personalThingAttachments], async () => {
     await db.personalThings.put(updated);
     if (prevInvoiceId) await db.personalThingAttachments.delete(prevInvoiceId);
   });
-  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -432,8 +432,8 @@ export async function createPersonalThing(
     updatedAt: now,
   };
 
+  await syncPersonalThingToPostgres(thing);
   await db.personalThings.put(thing);
-  void syncPersonalThingToPostgres(thing);
   await addPersonalThingCategory(thing.category);
   await trackRecentThing(thing.id, thing.name, `${thing.currentLocation} · ${thing.category}`);
   return thing;
@@ -519,8 +519,8 @@ export async function updatePersonalThing(
     updatedAt: new Date().toISOString(),
   };
 
+  await syncPersonalThingToPostgres(merged);
   await db.personalThings.put(merged);
-  void syncPersonalThingToPostgres(merged);
   if (patch.category) await addPersonalThingCategory(merged.category);
   return merged;
 }
@@ -534,6 +534,7 @@ export async function restorePersonalThing(id: string): Promise<PersonalThing> {
 }
 
 export async function permanentlyDeletePersonalThing(id: string): Promise<void> {
+  await deletePersonalThingFromPostgres(id);
   await db.transaction(
     'rw',
     [db.personalThings, db.personalThingAttachments, db.personalThingLends],
@@ -543,7 +544,6 @@ export async function permanentlyDeletePersonalThing(id: string): Promise<void> 
       await db.personalThingLends.where('thingId').equals(id).delete();
     },
   );
-  void deletePersonalThingFromPostgres(id);
 }
 
 // ---------------------------------------------------------------------------
@@ -574,8 +574,8 @@ export async function addMaintenanceTask(
     maintenanceTasks: [...(existing.maintenanceTasks ?? []), task],
     updatedAt: new Date().toISOString(),
   };
+  await syncPersonalThingToPostgres(updated);
   await db.personalThings.put(updated);
-  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -615,8 +615,8 @@ export async function completeMaintenanceTask(
     maintenanceLogs: [log, ...(existing.maintenanceLogs ?? [])].slice(0, 100),
     updatedAt: new Date().toISOString(),
   };
+  await syncPersonalThingToPostgres(updated);
   await db.personalThings.put(updated);
-  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -631,8 +631,8 @@ export async function removeMaintenanceTask(
     maintenanceTasks: existing.maintenanceTasks.filter((t) => t.id !== taskId),
     updatedAt: new Date().toISOString(),
   };
+  await syncPersonalThingToPostgres(updated);
   await db.personalThings.put(updated);
-  void syncPersonalThingToPostgres(updated);
   return updated;
 }
 
@@ -670,12 +670,10 @@ export async function createLendRecord(draft: LendRecordDraft): Promise<LendReco
     updatedAt: now,
   };
 
-  await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
-    await db.personalThingLends.put(record);
-    await db.personalThings.put(updatedThing);
-  });
-  void syncLendRecordToPostgres(record, thing.name);
-  void syncPersonalThingToPostgres(updatedThing);
+  await syncLendRecordToPostgres(record, thing.name);
+  await db.personalThingLends.put(record);
+  await syncPersonalThingToPostgres(updatedThing);
+  await db.personalThings.put(updatedThing);
 
   await trackRecentThing(
     thing.id,
@@ -700,21 +698,23 @@ export async function markLendReturned(
     updatedAt: now,
   };
 
+  const thing = await db.personalThings.get(record.thingId);
   let restoredThing: PersonalThing | undefined;
+  if (thing && (thing.status === 'Lent out' || thing.status === 'Borrowed')) {
+    restoredThing = {
+      ...thing,
+      status: restoredStatus,
+      updatedAt: now,
+    };
+  }
+  await syncLendRecordToPostgres(updated, restoredThing?.name);
+  if (restoredThing) await syncPersonalThingToPostgres(restoredThing);
   await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
     await db.personalThingLends.put(updated);
-    const thing = await db.personalThings.get(record.thingId);
-    if (thing && (thing.status === 'Lent out' || thing.status === 'Borrowed')) {
-      restoredThing = {
-        ...thing,
-        status: restoredStatus,
-        updatedAt: now,
-      };
+    if (restoredThing) {
       await db.personalThings.put(restoredThing);
     }
   });
-  void syncLendRecordToPostgres(updated, restoredThing?.name);
-  if (restoredThing) void syncPersonalThingToPostgres(restoredThing);
 
   return updated;
 }
@@ -725,38 +725,33 @@ export async function undoMarkLendReturned(lendId: string): Promise<LendRecord> 
   const now = new Date().toISOString();
   const updated: LendRecord = { ...record, returnedOn: null, updatedAt: now };
   const status: PersonalThingStatus = record.direction === 'lent-out' ? 'Lent out' : 'Borrowed';
-  let syncedThing: PersonalThing | undefined;
+  const thing = await db.personalThings.get(record.thingId);
+  const syncedThing: PersonalThing | undefined = thing ? { ...thing, status, updatedAt: now } : undefined;
+  await syncLendRecordToPostgres(updated, syncedThing?.name);
+  if (syncedThing) await syncPersonalThingToPostgres(syncedThing);
   await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
     await db.personalThingLends.put(updated);
-    const thing = await db.personalThings.get(record.thingId);
-    if (thing) {
-      syncedThing = { ...thing, status, updatedAt: now };
+    if (syncedThing) {
       await db.personalThings.put(syncedThing);
     }
   });
-  void syncLendRecordToPostgres(updated, syncedThing?.name);
-  if (syncedThing) void syncPersonalThingToPostgres(syncedThing);
   return updated;
 }
 
 export async function archiveLendRecord(lendId: string): Promise<void> {
-  const updatedAt = new Date().toISOString();
-  await db.personalThingLends.update(lendId, {
-    archived: true,
-    updatedAt,
-  });
-  const updated = await db.personalThingLends.get(lendId);
-  if (updated) void syncLendRecordToPostgres(updated);
+  const existing = await db.personalThingLends.get(lendId);
+  if (!existing) return;
+  const updated: LendRecord = { ...existing, archived: true, updatedAt: new Date().toISOString() };
+  await syncLendRecordToPostgres(updated);
+  await db.personalThingLends.put(updated);
 }
 
 export async function restoreLendRecord(lendId: string): Promise<void> {
-  const updatedAt = new Date().toISOString();
-  await db.personalThingLends.update(lendId, {
-    archived: false,
-    updatedAt,
-  });
-  const updated = await db.personalThingLends.get(lendId);
-  if (updated) void syncLendRecordToPostgres(updated);
+  const existing = await db.personalThingLends.get(lendId);
+  if (!existing) return;
+  const updated: LendRecord = { ...existing, archived: false, updatedAt: new Date().toISOString() };
+  await syncLendRecordToPostgres(updated);
+  await db.personalThingLends.put(updated);
 }
 
 // ---------------------------------------------------------------------------
@@ -776,8 +771,8 @@ export async function createCarryChecklist(draft: CarryChecklistDraft): Promise<
     createdAt: now,
     updatedAt: now,
   };
+  await syncCarryChecklistToPostgres(checklist);
   await db.personalThingChecklists.put(checklist);
-  void syncCarryChecklistToPostgres(checklist);
   return checklist;
 }
 
@@ -797,8 +792,8 @@ export async function updateCarryChecklist(
     lastResetAt: patch.lastResetAt !== undefined ? patch.lastResetAt : existing.lastResetAt,
     updatedAt: new Date().toISOString(),
   };
+  await syncCarryChecklistToPostgres(updated);
   await db.personalThingChecklists.put(updated);
-  void syncCarryChecklistToPostgres(updated);
   return updated;
 }
 
@@ -833,25 +828,6 @@ export async function duplicateCarryChecklist(
   return createCarryChecklist(draft);
 }
 
-export async function addStarterCarryChecklists(): Promise<CarryChecklist[]> {
-  const created: CarryChecklist[] = [];
-  for (const preset of STARTER_CHECKLIST_PRESETS) {
-    const chk = await createCarryChecklist({
-      name: preset.name,
-      notes: preset.notes,
-      tags: ['carry', 'checklist'],
-      items: preset.items.map((label, idx) => ({
-        id: newId(`chki-${idx}`),
-        kind: 'text',
-        label,
-        checked: false,
-      })),
-    });
-    created.push(chk);
-  }
-  return created;
-}
-
 // ---------------------------------------------------------------------------
 // Wishlist + One-Tap Send to Shopping
 // ---------------------------------------------------------------------------
@@ -873,29 +849,33 @@ export async function createPersonalThingWishlistItem(
     createdAt: now,
     updatedAt: now,
   };
+  await syncPersonalThingWishlistToPostgres(wish);
   await db.personalThingWishlist.put(wish);
-  void syncPersonalThingWishlistToPostgres(wish);
   return wish;
 }
 
 export async function archivePersonalThingWishlistItem(id: string): Promise<void> {
-  const updatedAt = new Date().toISOString();
-  await db.personalThingWishlist.update(id, {
+  const existing = await db.personalThingWishlist.get(id);
+  if (!existing) return;
+  const updated: PersonalThingWishlistItem = {
+    ...existing,
     archived: true,
-    updatedAt,
-  });
-  const updated = await db.personalThingWishlist.get(id);
-  if (updated) void syncPersonalThingWishlistToPostgres(updated);
+    updatedAt: new Date().toISOString(),
+  };
+  await syncPersonalThingWishlistToPostgres(updated);
+  await db.personalThingWishlist.put(updated);
 }
 
 export async function restorePersonalThingWishlistItem(id: string): Promise<void> {
-  const updatedAt = new Date().toISOString();
-  await db.personalThingWishlist.update(id, {
+  const existing = await db.personalThingWishlist.get(id);
+  if (!existing) return;
+  const updated: PersonalThingWishlistItem = {
+    ...existing,
     archived: false,
-    updatedAt,
-  });
-  const updated = await db.personalThingWishlist.get(id);
-  if (updated) void syncPersonalThingWishlistToPostgres(updated);
+    updatedAt: new Date().toISOString(),
+  };
+  await syncPersonalThingWishlistToPostgres(updated);
+  await db.personalThingWishlist.put(updated);
 }
 
 function mapPersonalThingCategoryToShopping(category: string): string {
@@ -929,12 +909,13 @@ export async function sendPersonalThingWishToShopping(
   });
 
   const now = new Date().toISOString();
-  await db.personalThingWishlist.update(wishId, {
+  const updated: PersonalThingWishlistItem = {
+    ...wish,
     addedToShoppingAt: now,
     updatedAt: now,
-  });
-  const updated = await db.personalThingWishlist.get(wishId);
-  if (updated) void syncPersonalThingWishlistToPostgres(updated);
+  };
+  await syncPersonalThingWishlistToPostgres(updated);
+  await db.personalThingWishlist.put(updated);
 
   return result;
 }
@@ -970,6 +951,11 @@ export async function importPersonalThingsJson(rawJson: string): Promise<{
 }> {
   const parsed = parsePersonalThingsBundle(rawJson);
 
+  for (const t of parsed.things) await syncPersonalThingToPostgres(t);
+  for (const l of parsed.lends) await syncLendRecordToPostgres(l);
+  for (const c of parsed.checklists) await syncCarryChecklistToPostgres(c);
+  for (const w of parsed.wishlist) await syncPersonalThingWishlistToPostgres(w);
+
   await db.transaction(
     'rw',
     [
@@ -985,11 +971,6 @@ export async function importPersonalThingsJson(rawJson: string): Promise<{
       if (parsed.wishlist.length) await db.personalThingWishlist.bulkPut(parsed.wishlist);
     },
   );
-
-  for (const t of parsed.things) void syncPersonalThingToPostgres(t);
-  for (const l of parsed.lends) void syncLendRecordToPostgres(l);
-  for (const c of parsed.checklists) void syncCarryChecklistToPostgres(c);
-  for (const w of parsed.wishlist) void syncPersonalThingWishlistToPostgres(w);
 
   if (parsed.categories?.length) {
     const existing = await getPersonalThingCategories();
@@ -1098,6 +1079,11 @@ export async function importPersonalThingsZip(
     }
   }
 
+  for (const t of parsed.things) await syncPersonalThingToPostgres(t);
+  for (const l of parsed.lends) await syncLendRecordToPostgres(l);
+  for (const c of parsed.checklists) await syncCarryChecklistToPostgres(c);
+  for (const w of parsed.wishlist) await syncPersonalThingWishlistToPostgres(w);
+
   await db.transaction(
     'rw',
     [
@@ -1117,11 +1103,6 @@ export async function importPersonalThingsZip(
       }
     },
   );
-
-  for (const t of parsed.things) void syncPersonalThingToPostgres(t);
-  for (const l of parsed.lends) void syncLendRecordToPostgres(l);
-  for (const c of parsed.checklists) void syncCarryChecklistToPostgres(c);
-  for (const w of parsed.wishlist) void syncPersonalThingWishlistToPostgres(w);
 
   if (parsed.categories?.length) {
     const existing = await getPersonalThingCategories();
@@ -1311,8 +1292,8 @@ export async function importPersonalThingsCsv(rawCsv: string): Promise<{ things:
   }
 
   if (imported.length > 0) {
+    for (const thing of imported) await syncPersonalThingToPostgres(thing);
     await db.personalThings.bulkPut(imported);
-    for (const thing of imported) void syncPersonalThingToPostgres(thing);
   }
 
   return { things: imported.length };

@@ -6,7 +6,6 @@ import { toast } from 'sonner';
 import { db } from '../../../lib/db';
 import {
   createHomeItem,
-  ensureDefaultHomeRooms,
   getHomeCategories,
 } from '../storage';
 import {
@@ -55,7 +54,6 @@ export const QuickAddHomeItemSheet: React.FC<QuickAddHomeItemSheetProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    void ensureDefaultHomeRooms().catch(() => {});
     void getHomeCategories().then(setCategories).catch(() => {});
     setName('');
     setBrand('');

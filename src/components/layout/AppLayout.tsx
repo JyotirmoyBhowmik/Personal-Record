@@ -12,7 +12,6 @@ import {
   Moon,
   Plus,
   Search,
-  Settings,
   Sun,
   WifiOff,
   X,
@@ -121,9 +120,11 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const {
     theme,
     toggleTheme,
-    pinConfig,
-    pinUnlocked,
-    lockSession,
+    siteName,
+    dbError,
+    refreshAuthSession,
+    level2Status,
+    lockSensitiveModules,
     collapsedGroups,
     toggleGroupCollapsed,
     searchOpen,
@@ -180,7 +181,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         navigate('/');
       } else if (e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        navigate('/settings');
+        navigate('/admin/settings');
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -253,20 +254,6 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           >
             <Home className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Home</span>
-          </NavLink>
-          <NavLink
-            to="/settings"
-            className={({ isActive }) =>
-              cn(
-                'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors',
-                isActive
-                  ? 'bg-primary/10 text-primary'
-                  : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-              )
-            }
-          >
-            <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Settings &amp; Backup</span>
           </NavLink>
         </div>
 
@@ -345,11 +332,11 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       </nav>
 
       <div className="border-t border-border p-3 flex items-center justify-between text-xs text-muted-foreground shrink-0">
-        <span>personal.jyotirmoyb.com</span>
+        <span className="truncate">{siteName}</span>
         <Link
-          to="/admin/modules"
+          to="/admin"
           className="inline-flex items-center gap-1 hover:text-foreground transition-colors"
-          title="Admin Module Registry"
+          title="Admin Console (requires Level 3 elevation)"
         >
           <Boxes className="h-3.5 w-3.5" />
           <span>Admin</span>
@@ -427,7 +414,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               to="/"
               className="lg:hidden font-display text-sm font-bold tracking-tight text-foreground whitespace-nowrap shrink-0"
             >
-              Personal Record
+              {siteName}
             </Link>
             <div className="hidden lg:flex items-center gap-2 text-sm min-w-0">
               <Link
@@ -459,13 +446,13 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                   </span>
                 </>
               )}
-              {location.pathname === '/settings' && (
+              {(location.pathname === '/admin' || location.pathname.startsWith('/admin/')) && (
                 <>
                   <span className="text-muted-foreground" aria-hidden="true">
                     /
                   </span>
                   <span className="font-medium text-muted-foreground whitespace-nowrap">
-                    Settings
+                    Admin
                   </span>
                 </>
               )}
@@ -495,16 +482,16 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               <PWAInstallButton />
             </div>
 
-            {pinConfig?.enabled && pinUnlocked && (
+            {level2Status.unlocked && (
               <Button
                 variant="outline"
                 size="sm"
-                onClick={lockSession}
-                title="Lock sensitive modules"
+                onClick={() => void lockSensitiveModules()}
+                title="Lock Level 2 sensitive modules"
                 aria-label="Lock sensitive modules"
               >
                 <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden md:inline">Lock</span>
+                <span className="hidden md:inline">Lock Vault</span>
               </Button>
             )}
 
@@ -520,21 +507,24 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                 <Moon className="h-4 w-4" aria-hidden="true" />
               )}
             </button>
-
-            <Link
-              to="/settings"
-              aria-label="Settings and backup"
-              className={cn(
-                'inline-flex h-10 w-10 items-center justify-center rounded-md border border-border bg-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                location.pathname === '/settings'
-                  ? 'text-primary border-primary/40 bg-primary/5'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              <Settings className="h-4 w-4" aria-hidden="true" />
-            </Link>
           </div>
         </header>
+
+        {dbError && (
+          <div
+            role="alert"
+            className="no-print border-b border-destructive/40 bg-destructive/15 px-4 py-2.5 text-xs font-medium text-destructive flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>{dbError}</span>
+            <button
+              type="button"
+              onClick={() => void refreshAuthSession()}
+              className="underline font-semibold hover:opacity-80 cursor-pointer"
+            >
+              Retry Connection
+            </button>
+          </div>
+        )}
 
         <main
           id="main-content"

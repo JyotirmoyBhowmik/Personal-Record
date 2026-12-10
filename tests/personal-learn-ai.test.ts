@@ -14,9 +14,44 @@ import {
   reviewLanguageFlashcard,
   type LanguageFlashcard,
 } from '../src/lib/engines/languageCompanionEngine';
+const EXAMPLE_EMAIL_THREAD = `From: Rohan Deshmukh <rohan.deshmukh@acme-infra.in>
+To: jyotirmoy@example.com
+Subject: Urgent: Firewall Change Window & Vendor AMC Renewal by 2026-12-14
+
+Hi Jyotirmoy,
+
+Quick update before the weekend maintenance window:
+1. Can you approve the updated NAT rule set by 2026-12-12 so Ops can stage it?
+2. Our DC vendor sent the annual AMC renewal quote (INR 1,85,000 + GST) and asked for confirmation by 2026-12-14.
+3. If you need to coordinate directly with the vendor engineer, reach him at +91 98450 11223 or support.india@netvendor.co.in.
+
+Please let me know if we should proceed or defer to next Tuesday.
+
+Thanks,
+Rohan`;
+
+const STARTER_WRITING_SAMPLES: Array<{ title: string; tone: string; sampleText: string }> = [
+  {
+    title: 'Concise Architecture Update',
+    tone: 'Direct & Architectural',
+    sampleText:
+      'Hi team,\n\nReviewed the rollout checklist. Two blockers before sign-off:\n1. Confirm rollback script timing on staging.\n2. Share updated latency baselines by Thursday 4 PM IST.\n\nOnce confirmed, we are good for the Friday window.\n\nRegards,\nJyotirmoy',
+  },
+  {
+    title: 'Polite Schedule Reschedule',
+    tone: 'Warm & Diplomatic',
+    sampleText:
+      'Hi,\n\nThanks for reaching out. I am tied up with a production review during the proposed slot — could we move this to tomorrow at 11:30 AM IST instead?\n\nAppreciate your flexibility.\n\nBest,\nJyotirmoy',
+  },
+  {
+    title: 'Clear Vendor / Billing Follow-up',
+    tone: 'Executive Brief',
+    sampleText:
+      'Hello,\n\nFollowing up on the revised GST invoice shared last week. Please confirm the corrected HSN code and updated total so we can clear payment before Friday.\n\nThanks,\nJyotirmoy',
+  },
+];
+
 import {
-  EXAMPLE_EMAIL_THREAD,
-  STARTER_WRITING_SAMPLES,
   buildLocalTriageFallback,
   exportInboxTriageCsv,
   formatWritingSamplesForPrompt,

@@ -38,10 +38,11 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
     findRegistryEntryByRouteOrId(moduleId) ?? findRegistryEntryByRouteOrId(location.pathname);
   const targetGroup = registryEntry ? TARGET_GROUPS_BY_ID[registryEntry.group] : undefined;
 
-  const { pinConfig, pinUnlocked, unlockWithPin, pinnedIds, togglePinModule } = useApp();
+  const { level2Status, unlockSensitiveModules, pinnedIds, togglePinModule } = useApp();
   const [showHelp, setShowHelp] = useState(false);
-  const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState('');
+  const [unlockCodeInput, setUnlockCodeInput] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const canonicalId = registryEntry?.id ?? moduleId;
@@ -56,21 +57,28 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
   const title = registryEntry?.title ?? mod?.title ?? moduleId;
   const description = registryEntry?.description ?? mod?.shortDesc ?? '';
   const sensitive = Boolean(registryEntry?.sensitive ?? mod?.sensitive);
-  const locked = Boolean(sensitive && pinConfig?.enabled && !pinUnlocked);
+  const locked = Boolean(sensitive && !level2Status.unlocked);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPinError('');
-    const ok = await unlockWithPin(pinInput);
-    if (!ok) {
-      setPinError('Incorrect PIN. Please try again.');
+    setUnlockError('');
+    setUnlocking(true);
+    const res = await unlockSensitiveModules(unlockCodeInput);
+    setUnlocking(false);
+    if (!res.ok) {
+      setUnlockError(res.error || 'Incorrect sensitive module unlock code.');
     } else {
-      setPinInput('');
+      setUnlockCodeInput('');
+      toast.success('Sensitive modules unlocked (5-minute idle window).');
     }
   };
 
   const handleExport = () => {
     if (exportData === undefined) return;
+    if (sensitive) {
+      toast.error('Plain JSON export is disabled for sensitive modules. Use encrypted export in Admin -> Backup.');
+      return;
+    }
     const filename = `${moduleId}-${new Date().toISOString().slice(0, 10)}.json`;
     downloadTextFile(
       filename,
@@ -166,7 +174,7 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1 text-violet-600 dark:text-violet-400">
                     <Lock className="h-3 w-3" />
-                    <span>PIN-Protectable</span>
+                    <span>Level 2 Protected (5m idle)</span>
                   </span>
                 </>
               )}
@@ -287,31 +295,54 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
         </Card>
       )}
 
-      {/* PIN lock gate for sensitive modules */}
+      {/* Server-enforced Level 2 unlock gate for sensitive modules */}
       {locked ? (
-        <Card className="max-w-md mx-auto p-6 mt-8">
+        <Card className="max-w-md mx-auto p-6 mt-8 space-y-4">
           <div className="flex items-center gap-2.5">
             <Lock className="h-5 w-5 text-primary" />
-            <h2 className="text-base font-semibold text-foreground">Module Locked</h2>
+            <h2 className="text-base font-semibold text-foreground">
+              Level 2 Unlock Required · {title}
+            </h2>
           </div>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Enter your security PIN to access <strong>{title}</strong>. You can lock the session again anytime from the top bar.
-          </p>
-          <form onSubmit={(e) => void handleUnlock(e)} className="mt-4 space-y-3">
-            <Input
-              type="password"
-              inputMode="numeric"
-              autoFocus
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              placeholder="Enter 4–8 digit PIN"
-              aria-label="Security PIN"
-            />
-            {pinError && <p className="text-xs text-red-600 dark:text-red-400">{pinError}</p>}
-            <Button type="submit" className="w-full">
-              Unlock Module
-            </Button>
-          </form>
+          {!level2Status.loaded ? (
+            <p className="text-sm text-muted-foreground">Verifying Level 2 session status...</p>
+          ) : !level2Status.configured ? (
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                No sensitive module unlock code is configured in Postgres yet. Set it inside{' '}
+                <strong>Admin → Security</strong> after Level 3 elevation and step-up authentication.
+              </p>
+              <Link to="/admin/security">
+                <Button className="w-full" variant="outline">
+                  Go to Admin → Security
+                </Button>
+              </Link>
+            </div>
+          ) : (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {level2Status.expired
+                  ? 'Sensitive access re-locked automatically after 5 minutes idle. Enter your Level 2 unlock code to continue.'
+                  : 'Enter your server-verified Level 2 unlock code (separate from site password) to access sensitive modules for 5 minutes idle.'}
+              </p>
+              <form onSubmit={(e) => void handleUnlock(e)} className="space-y-3">
+                <Input
+                  type="password"
+                  autoFocus
+                  value={unlockCodeInput}
+                  onChange={(e) => setUnlockCodeInput(e.target.value)}
+                  placeholder="Enter Level 2 sensitive unlock code"
+                  aria-label="Sensitive module unlock code"
+                />
+                {unlockError && (
+                  <p className="text-xs text-red-600 dark:text-red-400">{unlockError}</p>
+                )}
+                <Button type="submit" className="w-full" disabled={unlocking || !unlockCodeInput.trim()}>
+                  {unlocking ? 'Verifying on server...' : 'Unlock Sensitive Modules (5m)'}
+                </Button>
+              </form>
+            </>
+          )}
         </Card>
       ) : (
         children

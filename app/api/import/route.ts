@@ -1,14 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { checkRateLimit } from '../../../api/_lib/security';
 import { previewOrCommitLegacyImport } from '../../../src/db/import-tool';
 import { buildApiError } from '../../../src/db/validation';
-import { getNextClientIp } from '../../../src/lib/api-guard';
-import {
-  verifyDatabaseSession,
-  verifySameOriginRequest,
-  writeDatabaseAuditLog,
-} from '../../../src/lib/auth-server';
+import { requireApiAccess } from '../../../src/lib/api-guard';
+import { verifyAdminStepUp, writeDatabaseAuditLog } from '../../../src/lib/auth-server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -16,33 +11,18 @@ export const dynamic = 'force-dynamic';
 const ImportRequestSchema = z.object({
   mode: z.enum(['preview', 'commit']).default('preview'),
   strategy: z.enum(['skip_existing', 'update_existing']).default('skip_existing'),
+  stepUpPassword: z.string().optional(),
   data: z.record(z.string(), z.unknown()),
 });
 
 export async function POST(request: NextRequest) {
-  if (!verifySameOriginRequest(request.headers)) {
-    return NextResponse.json(
-      buildApiError('FORBIDDEN_ORIGIN', 'Cross-origin import request blocked.'),
-      { status: 403, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'database-import', 20, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      buildApiError('RATE_LIMITED', 'Import rate limit exceeded.'),
-      { status: 429, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const session = await verifyDatabaseSession(request.headers, ip);
-  if (!session) {
-    return NextResponse.json(
-      buildApiError('UNAUTHORIZED', 'Valid active session required.'),
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
+  const guard = await requireApiAccess(request, {
+    level: 3,
+    requireCsrf: true,
+    routeKey: 'database-import',
+    maxPerMinute: 20,
+  });
+  if (!guard.ok) return guard.response;
 
   let body: unknown;
   try {
@@ -66,6 +46,29 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (parsed.data.mode === 'commit') {
+    const stepUp = await verifyAdminStepUp({
+      sessionId: guard.session.sid,
+      password: parsed.data.stepUpPassword ?? '',
+      rawIp: guard.ip,
+      userAgent: request.headers.get('user-agent'),
+      action: 'admin.import_commit',
+      target: 'all_modules',
+    });
+    if (!stepUp.ok) {
+      return NextResponse.json(
+        {
+          error: stepUp.error || 'Step-up re-authentication required for import restore.',
+          code: stepUp.code || 'STEP_UP_REQUIRED',
+          requiresStepUp: true,
+          isLocked: stepUp.isLocked,
+          attemptsLeft: stepUp.attemptsLeft,
+        },
+        { status: stepUp.status ?? 403, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
+
   try {
     const report = await previewOrCommitLegacyImport({
       rawExport: parsed.data.data,
@@ -73,20 +76,18 @@ export async function POST(request: NextRequest) {
       strategy: parsed.data.strategy,
     });
 
-    if (parsed.data.mode === 'commit') {
-      await writeDatabaseAuditLog({
-        actor: session.role,
-        action: 'database.import',
-        target: 'all_modules',
-        meta: {
-          strategy: report.strategy,
-          totals: report.totals,
-          modulesCount: report.byModule.length,
-          sessionId: session.id,
-        },
-        ip,
-      });
-    }
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: parsed.data.mode === 'commit' ? 'database.import_commit' : 'database.import_preview',
+      target: 'all_modules',
+      meta: {
+        strategy: report.strategy,
+        totals: report.totals,
+        modulesCount: report.byModule.length,
+        sessionId: guard.session.sid,
+      },
+      ip: guard.ip,
+    });
 
     return NextResponse.json(
       {

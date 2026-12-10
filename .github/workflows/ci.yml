@@ -1,4 +1,4 @@
-name: CI — Security, Migrations, Tests & Build
+name: CI — Security, Migrations, Tests, Build & Deploy
 
 on:
   push:
@@ -32,18 +32,126 @@ jobs:
       - name: TypeScript type-check & lint
         run: npm run lint
 
-      - name: Database migration dry-run (Neon branch or embedded PostgreSQL 16)
+      - name: Database migration dry-run (embedded test PostgreSQL or preview branch)
         env:
-          DATABASE_URL: ${{ secrets.NEON_BRANCH_DATABASE_URL || '' }}
+          PR_ALLOW_PGLITE: ${{ secrets.NEON_BRANCH_DATABASE_URL == '' && '1' || '' }}
+          MIGRATION_DATABASE_URL: ${{ secrets.NEON_BRANCH_DATABASE_URL || '' }}
         run: npm run db:migrate
 
       - name: Run unit, security & Postgres integration tests
         run: npm test
 
-      - name: Build production PWA bundle (source maps disabled)
+      - name: Build production PWA bundle & scan built client output for secret leaks
         run: |
           npm run build
-          if find .next dist -name "*.map" 2>/dev/null | grep -q .; then
-            echo "ERROR: Production source map (.map) files were emitted!"
+          if find .next/static dist/static -name "*.map" 2>/dev/null | grep -q .; then
+            echo "ERROR: Production client source map (.map) files were emitted!"
             exit 1
           fi
+
+  e2e-preview:
+    name: Playwright E2E against Neon Preview Branch
+    needs: [verify]
+    if: ${{ secrets.NEON_API_KEY != '' && vars.NEON_PROJECT_ID != '' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Create Neon Preview Branch
+        id: create-branch
+        uses: neondatabase/create-branch-action@v6
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          branch_name: ci-e2e-${{ github.run_id }}
+          api_key: ${{ secrets.NEON_API_KEY }}
+
+      - name: Install dependencies & Chromium
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install chromium
+
+      - name: Run migrations & Playwright E2E suite on Neon Preview Branch
+        env:
+          NEON_PREVIEW_DATABASE_URL: ${{ steps.create-branch.outputs.db_url }}
+          MIGRATION_DATABASE_URL: ${{ steps.create-branch.outputs.db_url }}
+          DATABASE_URL: ${{ steps.create-branch.outputs.db_url }}
+          SESSION_SECRET: ${{ secrets.CI_TEST_SESSION_SECRET || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' }}
+          CONFIG_ENCRYPTION_KEY: ${{ secrets.CI_TEST_CONFIG_KEY || 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210' }}
+        run: |
+          npm run db:migrate
+          npm run build
+          npx playwright test
+
+      - name: Delete Neon Preview Branch
+        if: always()
+        uses: neondatabase/delete-branch-action@v5
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          branch_id: ${{ steps.create-branch.outputs.branch_id }}
+          api_key: ${{ secrets.NEON_API_KEY }}
+
+  migrate-production:
+    name: Production DB Migration (Pre-Deploy)
+    needs: [verify]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install migration dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run production database migrations using migration-only/direct URL
+        env:
+          MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+          NEON_MIGRATION_DATABASE_URL: ${{ secrets.NEON_MIGRATION_DATABASE_URL }}
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run db:migrate
+
+  deploy-production:
+    name: Production Deploy (After Migrations)
+    needs: [verify, migrate-production]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.VERCEL_TOKEN != ''
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies & Vercel CLI
+        run: |
+          npm ci --no-audit --no-fund
+          npm i -g vercel
+
+      - name: Deploy to Vercel Production
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+          vercel build --prod --token="$VERCEL_TOKEN"
+          vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"

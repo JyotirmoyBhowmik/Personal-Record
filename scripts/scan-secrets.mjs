@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const ROOT_DIR = process.cwd();
 
@@ -12,6 +14,11 @@ const IGNORED_DIRS = new Set([
   'coverage',
   '.git',
   '.aistudio',
+  '.antigravity',
+  '.vscode',
+  'test-results',
+  'playwright-report',
+  'blob-report',
 ]);
 
 // Synthetic test fixture files that intentionally contain fake scanner sample strings
@@ -70,6 +77,32 @@ function walkFiles(dir, fileList = []) {
   return fileList;
 }
 
+function isLocalGitignoredEnvFile(rootDir, relPath) {
+  if (process.env.CI) return false;
+  if (relPath !== '.env' && relPath !== '.env.local') return false;
+  if (!fs.existsSync(path.join(rootDir, '.git'))) return true;
+
+  try {
+    execFileSync('git', ['ls-files', '--error-unmatch', relPath], {
+      cwd: rootDir,
+      stdio: 'ignore',
+    });
+    // Tracked by Git -> violation!
+    return false;
+  } catch {
+    // Not tracked; confirm it is ignored by .gitignore
+    try {
+      execFileSync('git', ['check-ignore', '-q', relPath], {
+        cwd: rootDir,
+        stdio: 'ignore',
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export function runSecretScan(rootDir = ROOT_DIR) {
   const files = walkFiles(rootDir);
   const violations = [];
@@ -78,8 +111,11 @@ export function runSecretScan(rootDir = ROOT_DIR) {
     const relPath = path.relative(rootDir, fullPath).replace(/\\/g, '/');
     const baseName = path.basename(relPath);
 
-    // 1. Fail if any .env file other than .env.example exists in the workspace
+    // 1. Fail if any .env file other than .env.example is tracked or present in CI
     if (baseName.startsWith('.env') && baseName !== '.env.example') {
+      if (isLocalGitignoredEnvFile(rootDir, relPath)) {
+        continue;
+      }
       violations.push({
         file: relPath,
         rule: 'tracked-env-file',
@@ -115,7 +151,7 @@ export function runSecretScan(rootDir = ROOT_DIR) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const result = runSecretScan();
   if (result.violations.length > 0) {
     console.error(`[scan:secrets] FAILED — ${result.violations.length} secret violation(s) found:`);

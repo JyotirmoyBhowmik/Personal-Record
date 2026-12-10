@@ -437,14 +437,13 @@ describe('Final Integration Pass — Cross-Module Coverage', () => {
 
     const before = await snapshotDb();
 
-    // Verify encrypted secrets NEVER exist in plaintext in IndexedDB, plain backup export, or search index
-    const plainExport = await exportVersionedBackup();
+    // Verify encrypted secrets NEVER exist in plaintext in IndexedDB, plain export is blocked, and search index stays clean
+    await expect(exportVersionedBackup()).rejects.toThrow(/passphrase/i);
     const encryptedExport = await exportVersionedBackup('backup-outer-pass-2026');
     const serializedDb = JSON.stringify(before);
 
     for (const secret of [NOTE_SECRET, VAULT_SECRET, SERIAL_SECRET, ROUTER_SECRET]) {
       expect(serializedDb).not.toContain(secret);
-      expect(plainExport).not.toContain(secret);
       expect(encryptedExport).not.toContain(secret);
     }
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import { Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
 import {
@@ -31,70 +31,7 @@ const CATEGORIES: CardSpendCategory[] = [
   'General',
 ];
 
-const SAMPLE_CARDS: CreditCardRecord[] = [
-  {
-    id: 'cc1',
-    name: 'Infinia / Diners Metal',
-    issuer: 'HDFC Bank',
-    network: 'Visa',
-    last4: '4821',
-    billingDay: 1,
-    dueDay: 18,
-    annualFee: 12_500,
-    feeWaiverTarget: 1_000_000,
-    ytdSpend: 680_000,
-    currentBill: 34_200,
-    pointsBalance: 42_500,
-    pointValueInr: 1.0,
-    rates: { Online: 3.3, Dining: 3.3, Travel: 16.5, Utilities: 3.3, UPI: 0, Fuel: 0, Groceries: 3.3, General: 3.3 },
-    rules: {
-      Travel: { ratePct: 16.5, monthlyCapInr: 15_000 },
-      Fuel: { ratePct: 0, excluded: true },
-      UPI: { ratePct: 0, excluded: true },
-    },
-  },
-  {
-    id: 'cc2',
-    name: 'Amazon Pay ICICI',
-    issuer: 'ICICI Bank',
-    network: 'Visa',
-    last4: '9034',
-    billingDay: 18,
-    dueDay: 5,
-    annualFee: 0,
-    feeWaiverTarget: 0,
-    ytdSpend: 145_000,
-    currentBill: 11_850,
-    pointsBalance: 1_940,
-    pointValueInr: 1.0,
-    rates: { Online: 5.0, Dining: 2.0, Travel: 2.0, Utilities: 2.0, UPI: 0, Fuel: 1.0, Groceries: 2.0, General: 1.0 },
-    rules: {
-      Online: { ratePct: 5.0, monthlyCapInr: null },
-      UPI: { ratePct: 0, excluded: true },
-    },
-  },
-  {
-    id: 'cc3',
-    name: 'Tata Neu Infinity RuPay',
-    issuer: 'HDFC Bank',
-    network: 'RuPay',
-    last4: '1176',
-    billingDay: 6,
-    dueDay: 24,
-    annualFee: 1_499,
-    feeWaiverTarget: 300_000,
-    ytdSpend: 215_000,
-    currentBill: 8_600,
-    pointsBalance: 3_400,
-    pointValueInr: 1.0,
-    rates: { Online: 5.0, Dining: 1.5, Travel: 5.0, Utilities: 5.0, UPI: 1.5, Fuel: 0, Groceries: 5.0, General: 1.5 },
-    rules: {
-      UPI: { ratePct: 1.5, monthlyCapInr: 500 },
-      Utilities: { ratePct: 5.0, monthlyCapInr: 2_000 },
-      Fuel: { ratePct: 0, excluded: true },
-    },
-  },
-];
+const EMPTY_CARDS: CreditCardRecord[] = [];
 
 function normalizeCard(raw: Record<string, unknown>): CreditCardRecord {
   const { last4 } = sanitizeLast4Digits(String(raw.last4 || ''));
@@ -130,7 +67,7 @@ function normalizeCard(raw: Record<string, unknown>): CreditCardRecord {
 export const CardOptimizerModule: React.FC = () => {
   const { data: rawCards, setData, replace } = useModuleState<CreditCardRecord[]>(
     'card-optimizer',
-    SAMPLE_CARDS,
+    EMPTY_CARDS,
   );
   const cards = useMemo(
     () => (Array.isArray(rawCards) ? rawCards.map((c) => normalizeCard(c as unknown as Record<string, unknown>)) : []),
@@ -268,14 +205,6 @@ export const CardOptimizerModule: React.FC = () => {
           );
         if (imported.length > 0) void replace([...cards, ...imported]);
       }}
-      actions={
-        cards.length === 0 ? (
-          <Button variant="outline" size="sm" onClick={() => void replace(SAMPLE_CARDS)}>
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Load Sample</span>
-          </Button>
-        ) : undefined
-      }
     >
       {/* Privacy & Security Guarantee */}
       <Card className="p-3 bg-emerald-500/5 border-emerald-500/30 flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-300">
@@ -380,14 +309,8 @@ export const CardOptimizerModule: React.FC = () => {
       {/* Card Register */}
       {cards.length === 0 ? (
         <EmptyState
-          title="No credit cards saved"
-          description="Add your Indian credit cards (last 4 digits only) to track due dates, fee waivers, and reward optimization."
-          action={
-            <Button onClick={() => void replace(SAMPLE_CARDS)}>
-              <Sparkles className="h-4 w-4" />
-              Load Sample Cards
-            </Button>
-          }
+          title="No data yet"
+          description="Add your credit cards below (last 4 digits only) to track due dates, fee waivers, and reward optimization."
         />
       ) : (
         <Card className="overflow-hidden">

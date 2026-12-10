@@ -72,7 +72,6 @@ export default function PersonalThingsModule() {
     handleResetChecklist,
     handleDuplicateChecklist,
     handleArchiveChecklist,
-    handleAddStarterChecklists,
     handleCreateWishlistItem,
     handleArchiveWishlistItem,
     handleSendWishToShopping,
@@ -384,7 +383,6 @@ export default function PersonalThingsModule() {
             onResetChecklist={handleResetChecklist}
             onDuplicateChecklist={handleDuplicateChecklist}
             onArchiveChecklist={handleArchiveChecklist}
-            onAddStarterChecklists={handleAddStarterChecklists}
           />
         ) : (
           <ValueInsuranceView

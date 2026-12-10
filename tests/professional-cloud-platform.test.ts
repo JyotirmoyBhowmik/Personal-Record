@@ -304,6 +304,7 @@ describe('Professional Cloud & Platform — Engines', () => {
 
   it('calculates homelab power cost, rolling uptime, heartbeat freshness, incident auto-resolution, and agent scripts', () => {
     expect(computeMonthlyPowerCostInr(100, 8.5)).toBe(612);
+    expect(computeRollingUptimePct([], 30)).toBeNull();
 
     const nowMs = new Date('2026-06-01T12:00:00Z').getTime();
     const uptime = computeRollingUptimePct(

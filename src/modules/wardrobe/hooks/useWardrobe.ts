@@ -38,7 +38,9 @@ import {
 
 export function useWardrobe() {
   useEffect(() => {
-    void hydrateWardrobeFromPostgres();
+    void hydrateWardrobeFromPostgres().catch((err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to load Wardrobe from database.');
+    });
   }, []);
 
   const items = useLiveQuery(() => db.wardrobeItems.toArray(), [], []);

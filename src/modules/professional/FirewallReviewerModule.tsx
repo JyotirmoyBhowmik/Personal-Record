@@ -1,13 +1,19 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
+  Check,
   Download,
   FileUp,
   History,
+  Pencil,
   Play,
   Printer,
   Save,
+  Search,
   ShieldAlert,
   Trash2,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
@@ -49,193 +55,41 @@ interface SavedFirewallReview extends DbCollectionItem {
   createdAt?: string;
 }
 
-const SAMPLES: Record<string, { label: string; config: string }> = {
-  'Palo Alto XML': {
-    label: 'Palo Alto XML',
-    config: `<rules>
-  <entry name="Allow-Internet-SSH">
-    <from><member>untrust</member></from>
-    <source><member>0.0.0.0/0</member></source>
-    <destination><member>10.10.20.15</member></destination>
-    <service><member>22</member></service>
-    <action>allow</action>
-    <log-end>no</log-end>
-  </entry>
-  <entry name="Allow-Any-Temporary">
-    <from><member>untrust</member></from>
-    <source><member>any</member></source>
-    <destination><member>any</member></destination>
-    <service><member>any</member></service>
-    <action>allow</action>
-    <description>Temp migration rule 2023</description>
-    <log-end>yes</log-end>
-  </entry>
-  <entry name="Deny-Bad-Host">
-    <from><member>untrust</member></from>
-    <source><member>203.0.113.45</member></source>
-    <destination><member>10.10.20.15</member></destination>
-    <service><member>443</member></service>
-    <action>deny</action>
-    <log-end>yes</log-end>
-    <description>CHG-4102 block scanner</description>
-  </entry>
-</rules>`,
-  },
-  'Palo Alto Set': {
-    label: 'Palo Alto set-format',
-    config: `set rulebase security rules "Allow-Corp-Broad" from untrust
-set rulebase security rules "Allow-Corp-Broad" source [ 10.0.0.0/8 ]
-set rulebase security rules "Allow-Corp-Broad" destination [ 10.20.5.0/24 ]
-set rulebase security rules "Allow-Corp-Broad" service [ 443 5432 ]
-set rulebase security rules "Allow-Corp-Broad" action allow
-set rulebase security rules "Allow-Corp-Broad" log-end yes
-set rulebase security rules "Allow-Corp-Broad" description "CHG-2201 App to DB"
-set rulebase security rules "Shadowed-Deny-DB" from untrust
-set rulebase security rules "Shadowed-Deny-DB" source [ 10.1.2.0/24 ]
-set rulebase security rules "Shadowed-Deny-DB" destination [ 10.20.5.10 ]
-set rulebase security rules "Shadowed-Deny-DB" service [ 5432 ]
-set rulebase security rules "Shadowed-Deny-DB" action deny
-set rulebase security rules "Shadowed-Deny-DB" log-end no`,
-  },
-  FortiGate: {
-    label: 'FortiGate CLI',
-    config: `config firewall policy
-  edit 1
-    set name "Allow-Internet-RDP"
-    set srcintf "wan1"
-    set srcaddr "0.0.0.0/0"
-    set dstaddr "10.50.2.10"
-    set action accept
-    set service "RDP"
-    set logtraffic disable
-  next
-  edit 2
-    set name "Legacy-Telnet"
-    set srcaddr "10.50.0.0/16"
-    set dstaddr "10.50.9.4"
-    set action accept
-    set service "TELNET"
-    set comments "Temporary switch migration"
-    set logtraffic all
-  next
-  edit 3
-    set name "Disabled-Rule"
-    set srcaddr "all"
-    set dstaddr "all"
-    set action accept
-    set status disable
-    set service "ALL"
-  next
-end`,
-  },
-  'Azure NSG': {
-    label: 'Azure NSG JSON',
-    config: JSON.stringify(
-      {
-        name: 'prod-web-nsg',
-        properties: {
-          securityRules: [
-            {
-              name: 'Allow-SSH-From-Anywhere',
-              properties: {
-                priority: 100,
-                direction: 'Inbound',
-                access: 'Allow',
-                protocol: 'Tcp',
-                sourceAddressPrefix: '0.0.0.0/0',
-                destinationAddressPrefix: '10.20.1.0/24',
-                destinationPortRange: '22',
-              },
-            },
-            {
-              name: 'Allow-All-Internal',
-              properties: {
-                priority: 200,
-                direction: 'Inbound',
-                access: 'Allow',
-                protocol: '*',
-                sourceAddressPrefix: '*',
-                destinationAddressPrefix: '*',
-                destinationPortRange: '*',
-                description: 'Broad catch-all',
-              },
-            },
-            {
-              name: 'Deny-RDP-Later',
-              properties: {
-                priority: 300,
-                direction: 'Inbound',
-                access: 'Deny',
-                protocol: 'Tcp',
-                sourceAddressPrefix: '0.0.0.0/0',
-                destinationAddressPrefix: '10.20.1.10',
-                destinationPortRange: '3389',
-                description: 'CHG-1102 block RDP',
-              },
-            },
-          ],
-        },
-      },
-      null,
-      2,
-    ),
-  },
-  'AWS SG': {
-    label: 'AWS SG JSON',
-    config: JSON.stringify(
-      {
-        SecurityGroups: [
-          {
-            GroupId: 'sg-0a1b2c3d',
-            GroupName: 'prod-db-sg',
-            IpPermissions: [
-              {
-                IpProtocol: 'tcp',
-                FromPort: 5432,
-                ToPort: 5432,
-                IpRanges: [{ CidrIp: '0.0.0.0/0', Description: '' }],
-              },
-              {
-                IpProtocol: 'tcp',
-                FromPort: 443,
-                ToPort: 443,
-                IpRanges: [{ CidrIp: '10.0.0.0/8', Description: 'Internal HTTPS' }],
-              },
-            ],
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-  },
-};
-
 function mapRowToReview(row: Record<string, unknown>): SavedFirewallReview {
   const findings = Array.isArray(row.findings) ? (row.findings as FirewallFinding[]) : [];
+  const meta =
+    row.meta && typeof row.meta === 'object' ? (row.meta as Record<string, unknown>) : {};
   const mediumCount =
     typeof row.mediumCount === 'number'
       ? row.mediumCount
-      : findings.filter((f) => f.severity === 'Medium').length;
+      : typeof meta.mediumCount === 'number'
+        ? meta.mediumCount
+        : findings.filter((f) => f.severity === 'Medium').length;
   const lowCount =
     typeof row.lowCount === 'number'
       ? row.lowCount
-      : findings.filter((f) => f.severity === 'Low').length;
+      : typeof meta.lowCount === 'number'
+        ? meta.lowCount
+        : findings.filter((f) => f.severity === 'Low').length;
   return {
     id: String(row.id || generateId()),
     rulesetName: String(row.rulesetName || row.ruleset_name || 'Untitled Ruleset'),
     platform: String(row.platform || 'generic'),
-    detectedFormat: String(row.detectedFormat || row.platform || 'generic'),
+    detectedFormat: String(row.detectedFormat || meta.detectedFormat || row.platform || 'generic'),
     ruleCount: Number(row.ruleCount ?? row.rule_count ?? 0),
     criticalCount: Number(row.criticalCount ?? row.critical_count ?? 0),
     highCount: Number(row.highCount ?? row.high_count ?? 0),
     mediumCount,
     lowCount,
     riskScore: Number(row.riskScore ?? row.risk_score ?? 0),
-    status: (String(row.status || 'open') as SavedFirewallReview['status']),
-    savedRawConfig: Boolean(row.rawRules || row.raw_rules),
-    rawRules: typeof (row.rawRules ?? row.raw_rules) === 'string' ? String(row.rawRules ?? row.raw_rules) : undefined,
+    status: String(row.status || 'open') as SavedFirewallReview['status'],
+    savedRawConfig: Boolean(row.rawRules || row.raw_rules || meta.savedRawConfig),
+    rawRules:
+      typeof (row.rawRules ?? row.raw_rules) === 'string'
+        ? String(row.rawRules ?? row.raw_rules)
+        : undefined,
     findings,
+    archived: Boolean(row.archivedAt ?? row.archived_at ?? row.archived),
     createdAt: String(row.createdAt || row.created_at || new Date().toISOString()),
   };
 }
@@ -262,16 +116,35 @@ function mapReviewToPayload(item: SavedFirewallReview): Record<string, unknown> 
 }
 
 export const FirewallReviewerModule: React.FC = () => {
-  const { items: history, createItem, updateItem, deleteItem, importItems } =
+  const [historySearch, setHistorySearch] = useState('');
+  const [showArchivedHistory, setShowArchivedHistory] = useState(false);
+  const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
+  const [editReviewName, setEditReviewName] = useState('');
+
+  const { items: history, createItem, updateItem, archiveItem, deleteItem, importItems, reload } =
     useDbModuleCollection<SavedFirewallReview>({
       moduleId: 'firewall-reviewer',
       apiSlug: 'firewall-reviewer',
       fromApiRow: mapRowToReview,
       toApiPayload: mapReviewToPayload,
+      includeArchived: showArchivedHistory,
     });
 
-  const [rulesetName, setRulesetName] = useState('prod-web-nsg');
-  const [rawConfig, setRawConfig] = useState(SAMPLES['Azure NSG'].config);
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return history.filter((r) => {
+      if (showArchivedHistory ? !r.archived : r.archived) return false;
+      if (!q) return true;
+      return (
+        r.rulesetName.toLowerCase().includes(q) ||
+        r.detectedFormat.toLowerCase().includes(q) ||
+        r.status.toLowerCase().includes(q)
+      );
+    });
+  }, [history, showArchivedHistory, historySearch]);
+
+  const [rulesetName, setRulesetName] = useState('');
+  const [rawConfig, setRawConfig] = useState('');
   const [format, setFormat] = useState<FirewallFormat>('auto');
   const [saveRawConfig, setSaveRawConfig] = useState(false);
   const [severityFilter, setSeverityFilter] = useState<'All' | 'Critical' | 'High' | 'Medium' | 'Low'>('All');
@@ -429,24 +302,11 @@ export const FirewallReviewerModule: React.FC = () => {
         </Card>
       </div>
 
-      {/* Input & Vendor Sample Loader */}
+      {/* Firewall Config Input & Upload */}
       <Card className="no-print p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {Object.entries(SAMPLES).map(([key, sample]) => (
-              <Button
-                key={key}
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setFormat('auto');
-                  setRulesetName(key.toLowerCase().replace(/\s+/g, '-'));
-                  setRawConfig(sample.config);
-                }}
-              >
-                {sample.label}
-              </Button>
-            ))}
+          <div className="text-xs text-muted-foreground">
+            Upload or paste Palo Alto XML/set/CSV, FortiGate CLI, Azure NSG JSON, or AWS Security Group JSON.
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Select
@@ -641,80 +501,167 @@ export const FirewallReviewerModule: React.FC = () => {
 
       {/* Saved Review History (Postgres-backed) */}
       <Card className="overflow-hidden">
-        <div className="border-b border-border px-5 py-3.5 flex items-center justify-between">
+        <div className="border-b border-border px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-primary" />
             <h2 className="text-sm font-semibold text-foreground">
-              Saved Review History ({history.length})
+              Saved Review History ({filteredHistory.length})
             </h2>
           </div>
-          <span className="text-xs text-muted-foreground">Stored in Postgres · Raw config omitted unless opted-in</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                aria-label="Search firewall reviews"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Search reviews..."
+                className="pl-7 h-8 w-44 text-xs"
+              />
+            </div>
+            <Button
+              size="sm"
+              variant={showArchivedHistory ? 'default' : 'outline'}
+              onClick={() => {
+                const next = !showArchivedHistory;
+                setShowArchivedHistory(next);
+                void reload({ includeArchived: next });
+              }}
+            >
+              {showArchivedHistory ? 'Viewing Archived' : 'Show Archived'}
+            </Button>
+          </div>
         </div>
-        {history.length === 0 ? (
+        {filteredHistory.length === 0 ? (
           <div className="p-6 text-center text-xs text-muted-foreground">
-            No saved reviews yet. Click &ldquo;Save Review to History&rdquo; above to keep an audit trail.
+            {history.length === 0
+              ? 'No data yet. Parse a firewall ruleset above and click "Save Review to History" to persist it.'
+              : 'No matching reviews in this view.'}
           </div>
         ) : (
           <div className="divide-y divide-border">
-            {history.map((rev) => (
-              <div
-                key={rev.id}
-                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-              >
-                <div className="space-y-0.5">
-                  <div className="font-semibold text-foreground flex flex-wrap items-center gap-2">
-                    <span>{rev.rulesetName}</span>
-                    <span className="font-mono text-[11px] text-muted-foreground">{rev.detectedFormat}</span>
-                    <StatusText tone={rev.riskScore >= 60 ? 'danger' : rev.riskScore >= 25 ? 'warn' : 'ok'}>
-                      Score {rev.riskScore}/100
-                    </StatusText>
+            {filteredHistory.map((rev) => {
+              const isEditing = editingReviewId === rev.id;
+              return (
+                <div
+                  key={rev.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-foreground flex flex-wrap items-center gap-2">
+                      {isEditing ? (
+                        <Input
+                          aria-label={`Edit ruleset name for ${rev.rulesetName}`}
+                          value={editReviewName}
+                          onChange={(e) => setEditReviewName(e.target.value)}
+                          className="h-7 text-xs w-44"
+                        />
+                      ) : (
+                        <span>{rev.rulesetName}</span>
+                      )}
+                      <span className="font-mono text-[11px] text-muted-foreground">{rev.detectedFormat}</span>
+                      <StatusText tone={rev.riskScore >= 60 ? 'danger' : rev.riskScore >= 25 ? 'warn' : 'ok'}>
+                        Score {rev.riskScore}/100
+                      </StatusText>
+                    </div>
+                    <div className="text-muted-foreground">
+                      {rev.ruleCount} rules · {rev.criticalCount} Crit · {rev.highCount} High · {rev.findings.length} findings ·{' '}
+                      {rev.savedRawConfig ? 'Raw config saved' : 'Summary only'} ·{' '}
+                      {rev.createdAt ? formatDate(rev.createdAt.slice(0, 10)) : 'Today'}
+                    </div>
                   </div>
-                  <div className="text-muted-foreground">
-                    {rev.ruleCount} rules · {rev.criticalCount} Crit · {rev.highCount} High · {rev.findings.length} findings ·{' '}
-                    {rev.savedRawConfig ? 'Raw config saved' : 'Summary only'} ·{' '}
-                    {rev.createdAt ? formatDate(rev.createdAt.slice(0, 10)) : 'Today'}
+                  <div className="flex items-center gap-1.5">
+                    {isEditing ? (
+                      <>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={async () => {
+                            if (!editReviewName.trim()) return;
+                            await updateItem(rev.id, { rulesetName: editReviewName.trim() });
+                            setEditingReviewId(null);
+                            toast.success('Updated firewall review.');
+                          }}
+                          aria-label={`Save review ${rev.rulesetName}`}
+                        >
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setEditingReviewId(null)}
+                          aria-label="Cancel review edit"
+                        >
+                          <X className="h-3.5 w-3.5 text-muted-foreground" />
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Select
+                          aria-label={`Status for ${rev.rulesetName}`}
+                          value={rev.status}
+                          onChange={(e) =>
+                            void updateItem(rev.id, {
+                              status: e.target.value as SavedFirewallReview['status'],
+                            })
+                          }
+                          className="h-8 w-36 text-xs"
+                        >
+                          <option value="open">Open</option>
+                          <option value="remediated">Remediated</option>
+                          <option value="accepted_risk">Accepted Risk</option>
+                        </Select>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setEditingReviewId(rev.id);
+                            setEditReviewName(rev.rulesetName);
+                          }}
+                          aria-label={`Edit review ${rev.rulesetName}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void archiveItem(rev.id, !rev.archived)}
+                          aria-label={rev.archived ? `Restore review ${rev.rulesetName}` : `Archive review ${rev.rulesetName}`}
+                        >
+                          {rev.archived ? (
+                            <ArchiveRestore className="h-3.5 w-3.5 text-primary" />
+                          ) : (
+                            <Archive className="h-3.5 w-3.5 text-muted-foreground" />
+                          )}
+                        </Button>
+                        {rev.rawRules && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setRulesetName(rev.rulesetName);
+                              setRawConfig(rev.rawRules || '');
+                              setFormat('auto');
+                              toast.info('Loaded saved raw config into editor.');
+                            }}
+                          >
+                            Load
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void deleteItem(rev.id)}
+                          aria-label={`Delete review ${rev.rulesetName}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Select
-                    aria-label={`Status for ${rev.rulesetName}`}
-                    value={rev.status}
-                    onChange={(e) =>
-                      void updateItem(rev.id, {
-                        status: e.target.value as SavedFirewallReview['status'],
-                      })
-                    }
-                    className="h-8 w-36 text-xs"
-                  >
-                    <option value="open">Open</option>
-                    <option value="remediated">Remediated</option>
-                    <option value="accepted_risk">Accepted Risk</option>
-                  </Select>
-                  {rev.rawRules && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setRulesetName(rev.rulesetName);
-                        setRawConfig(rev.rawRules || '');
-                        setFormat('auto');
-                        toast.info('Loaded saved raw config into editor.');
-                      }}
-                    >
-                      Load
-                    </Button>
-                  )}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void deleteItem(rev.id)}
-                    aria-label={`Delete review ${rev.rulesetName}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
-                  </Button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>

@@ -1,8 +1,12 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { isDatabaseUnavailableError } from '../../../../src/db/index';
+import { getResolvedSiteBranding } from '../../../../src/lib/admin-settings';
 import { getNextClientIp } from '../../../../src/lib/api-guard';
 import {
   getPasswordGateStatus,
+  verifyAdminElevation,
   verifyDatabaseSession,
+  verifyLevel2Access,
 } from '../../../../src/lib/auth-server';
 
 export const runtime = 'nodejs';
@@ -10,35 +14,71 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
   const ip = getNextClientIp(request);
-  const [session, gate] = await Promise.all([
-    verifyDatabaseSession(request.headers, ip),
-    getPasswordGateStatus(),
-  ]);
 
-  if (!session && gate.gateConfigured) {
+  try {
+    const [session, gate, branding] = await Promise.all([
+      verifyDatabaseSession(request.headers, ip),
+      getPasswordGateStatus(),
+      getResolvedSiteBranding(request.headers),
+    ]);
+
+    if (!session && gate.gateConfigured) {
+      return NextResponse.json(
+        {
+          authenticated: false,
+          dbConnected: true,
+          role: null,
+          siteName: branding.siteName,
+          siteDomain: branding.siteDomain,
+          gateConfigured: gate.gateConfigured,
+          needsFirstRunSetup: gate.needsFirstRunSetup,
+          envConfigured: gate.envConfigured,
+          source: gate.envConfigured ? 'vercel-env' : gate.claimedConfigured ? 'claimed-db' : 'none',
+        },
+        { status: 401, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
+    let level2 = null;
+    let level3 = null;
+    if (session?.id) {
+      [level2, level3] = await Promise.all([
+        verifyLevel2Access(session.id, { touchActivity: false }),
+        verifyAdminElevation(session.id, { touchActivity: false }),
+      ]);
+    }
+
     return NextResponse.json(
       {
-        authenticated: false,
-        role: null,
+        authenticated: Boolean(session),
+        dbConnected: true,
+        role: session?.role ?? null,
+        sessionId: session?.id ?? null,
+        csrfToken: session?.csrfToken ?? null,
+        siteName: branding.siteName,
+        siteDomain: branding.siteDomain,
+        level: level3?.elevated ? 3 : level2?.unlocked ? 2 : session ? 1 : 0,
+        level2,
+        level3,
         gateConfigured: gate.gateConfigured,
         needsFirstRunSetup: gate.needsFirstRunSetup,
         envConfigured: gate.envConfigured,
         source: gate.envConfigured ? 'vercel-env' : gate.claimedConfigured ? 'claimed-db' : 'none',
       },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  } catch (err) {
+    const unavailable = isDatabaseUnavailableError(err);
+    return NextResponse.json(
+      {
+        authenticated: false,
+        dbConnected: false,
+        code: unavailable ? 'DB_UNAVAILABLE' : 'SESSION_CHECK_FAILED',
+        error: unavailable
+          ? 'Database unavailable or DATABASE_URL missing. Writes are disabled.'
+          : 'Failed to verify session state.',
+      },
+      { status: unavailable ? 503 : 500, headers: { 'Cache-Control': 'no-store' } },
     );
   }
-
-  return NextResponse.json(
-    {
-      authenticated: Boolean(session),
-      role: session?.role ?? null,
-      sessionId: session?.id ?? null,
-      gateConfigured: gate.gateConfigured,
-      needsFirstRunSetup: gate.needsFirstRunSetup,
-      envConfigured: gate.envConfigured,
-      source: gate.envConfigured ? 'vercel-env' : gate.claimedConfigured ? 'claimed-db' : 'none',
-    },
-    { headers: { 'Cache-Control': 'no-store' } },
-  );
 }

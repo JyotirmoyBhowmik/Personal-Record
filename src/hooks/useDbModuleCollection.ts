@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { db, saveModuleData } from '../lib/db';
+import { apiFetch, reportClientDbError } from '../lib/csrf-client';
+import { isSensitiveModuleSlug } from '../lib/sensitive-modules';
 import { MODULE_REGISTRY_BY_ID, recordRecentRecord } from '../core/moduleRegistry';
 import { generateId } from '../lib/utils';
 
 export interface DbCollectionItem {
   id: string;
+  archived?: boolean;
+  archivedAt?: string | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -16,6 +21,7 @@ interface UseDbModuleCollectionOptions<T extends DbCollectionItem> {
   fromApiRow?: (row: Record<string, unknown>) => T;
   initialFallback?: T[];
   mirrorToDexie?: boolean;
+  includeArchived?: boolean;
 }
 
 function trackRecent(moduleId: string, items: unknown[]) {
@@ -39,9 +45,9 @@ function trackRecent(moduleId: string, items: unknown[]) {
 }
 
 /**
- * Postgres-backed collection hook for Personal-Record modules.
- * Reads from /api/<slug> (Neon Postgres) on mount with Dexie read-through cache,
- * writes every create/update/delete directly to Postgres so data survives page reloads.
+ * Strict Postgres-backed collection hook for Personal-Record modules.
+ * Reads from `/api/<slug>` (Neon Postgres); awaits Postgres response on every create/update/archive/restore/delete.
+ * Never silently saves local writes when DB is unreachable; exposes `dbError` and refuses writes cleanly.
  */
 export function useDbModuleCollection<T extends DbCollectionItem>({
   moduleId,
@@ -50,56 +56,81 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
   fromApiRow,
   initialFallback = [],
   mirrorToDexie = true,
+  includeArchived = false,
 }: UseDbModuleCollectionOptions<T>) {
   const slug = apiSlug || moduleId;
+  const isSensitive = isSensitiveModuleSlug(slug) || isSensitiveModuleSlug(moduleId);
+  const allowCache = mirrorToDexie && !isSensitive;
+
   const [items, setItems] = useState<T[]>(initialFallback);
   const [loaded, setLoaded] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
 
   const persistLocal = useCallback(
     (next: T[]) => {
-      if (mirrorToDexie) {
+      if (allowCache) {
         void saveModuleData(moduleId, next);
       }
       trackRecent(moduleId, next);
     },
-    [mirrorToDexie, moduleId],
+    [allowCache, moduleId],
   );
 
-  const reload = useCallback(async () => {
-    setSyncing(true);
-    try {
-      const res = await fetch(`/api/${encodeURIComponent(slug)}?pageSize=200`, {
-        headers: { 'X-Requested-With': 'fetch' },
-      });
-      if (res.ok) {
-        const json = (await res.json()) as { items?: Record<string, unknown>[] };
-        if (Array.isArray(json.items)) {
-          const mapped = fromApiRow
-            ? json.items.map((r) => fromApiRow(r))
-            : (json.items as unknown as T[]);
-          setItems(mapped);
-          persistLocal(mapped);
+  const reload = useCallback(
+    async (opts?: { includeArchived?: boolean; q?: string }) => {
+      setSyncing(true);
+      const wantArchived = opts?.includeArchived ?? includeArchived;
+      const qs = new URLSearchParams({ pageSize: '200' });
+      if (wantArchived) qs.set('includeArchived', 'true');
+      if (opts?.q?.trim()) qs.set('q', opts.q.trim());
+
+      try {
+        const res = await apiFetch(`/api/${encodeURIComponent(slug)}?${qs.toString()}`);
+        if (res.ok) {
+          const json = (await res.json()) as { items?: Record<string, unknown>[] };
+          setDbError(null);
+          if (Array.isArray(json.items)) {
+            const mapped = fromApiRow
+              ? json.items.map((r) => fromApiRow(r))
+              : (json.items as unknown as T[]);
+            setItems(mapped);
+            persistLocal(mapped);
+            setLoaded(true);
+            setSyncing(false);
+            return;
+          }
+        } else {
+          const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+          const msg = errBody.error || `Database query failed (${res.status}).`;
+          if (res.status === 503) {
+            reportClientDbError(msg);
+          }
+          setDbError(msg);
           setLoaded(true);
           setSyncing(false);
           return;
         }
+      } catch {
+        const msg = 'Cannot reach server/database. Showing cached data (writes disabled).';
+        reportClientDbError(msg);
+        setDbError(msg);
+        if (allowCache && typeof navigator !== 'undefined' && navigator.onLine === false) {
+          try {
+            const cached = await db.moduleStates.get(moduleId);
+            if (cached && Array.isArray(cached.data)) {
+              setItems(cached.data as T[]);
+            }
+          } catch {
+            // Ignore cache read failure
+          }
+        }
       }
-    } catch {
-      // Fall back to local cache when offline
-    }
-
-    try {
-      const cached = await db.moduleStates.get(moduleId);
-      if (cached && Array.isArray(cached.data)) {
-        setItems(cached.data as T[]);
-      }
-    } catch {
-      // Ignore cache read failure
-    }
-    setLoaded(true);
-    setSyncing(false);
-  }, [fromApiRow, moduleId, persistLocal, slug]);
+      setLoaded(true);
+      setSyncing(false);
+    },
+    [allowCache, fromApiRow, includeArchived, moduleId, persistLocal, slug],
+  );
 
   useEffect(() => {
     void reload();
@@ -108,99 +139,127 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
   const createItem = useCallback(
     async (draft: Omit<T, 'id'> & { id?: string }): Promise<T> => {
       const now = new Date().toISOString();
-      const optimistic: T = {
+      const candidate: T = {
         ...(draft as T),
         id: draft.id || generateId(),
         createdAt: draft.createdAt || now,
         updatedAt: now,
       };
-      const payload = toApiPayload ? toApiPayload(optimistic) : optimistic;
+      const payload = toApiPayload ? toApiPayload(candidate) : candidate;
 
-      try {
-        const res = await fetch(`/api/${encodeURIComponent(slug)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
-          body: JSON.stringify(payload),
-        });
-        if (res.ok) {
-          const json = (await res.json()) as { data?: Record<string, unknown> };
-          const saved =
-            json.data && fromApiRow
-              ? fromApiRow(json.data)
-              : (json.data as unknown as T) || optimistic;
-          setItems((prev) => {
-            const next = [saved, ...prev.filter((x) => x.id !== saved.id)];
-            persistLocal(next);
-            return next;
-          });
-          return saved;
-        }
-      } catch {
-        // Optimistic local fallback if network temporarily fails
+      const res = await apiFetch(`/api/${encodeURIComponent(slug)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+        const msg = errBody.error || `Database write refused (${res.status}).`;
+        if (res.status === 503) reportClientDbError(msg);
+        setDbError(msg);
+        toast.error(msg);
+        throw new Error(msg);
       }
 
+      const json = (await res.json()) as { data?: Record<string, unknown> };
+      const saved =
+        json.data && fromApiRow
+          ? fromApiRow(json.data)
+          : (json.data as unknown as T) || candidate;
+      setDbError(null);
       setItems((prev) => {
-        const next = [optimistic, ...prev];
+        const next = [saved, ...prev.filter((x) => x.id !== saved.id)];
         persistLocal(next);
         return next;
       });
-      return optimistic;
+      return saved;
     },
     [fromApiRow, persistLocal, slug, toApiPayload],
   );
 
   const updateItem = useCallback(
     async (id: string, patch: Partial<T>): Promise<T | null> => {
-      let merged: T | null = null;
+      const existing = items.find((item) => item.id === id);
+      const merged: T = existing
+        ? { ...existing, ...patch, id, updatedAt: new Date().toISOString() }
+        : ({ ...patch, id, updatedAt: new Date().toISOString() } as T);
+      const payload = toApiPayload ? toApiPayload(merged) : { ...patch, id };
+
+      const res = await apiFetch(`/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+        const msg = errBody.error || `Database update refused (${res.status}).`;
+        if (res.status === 503) reportClientDbError(msg);
+        setDbError(msg);
+        toast.error(msg);
+        throw new Error(msg);
+      }
+
+      const json = (await res.json()) as { data?: Record<string, unknown> };
+      const saved =
+        json.data && fromApiRow ? fromApiRow(json.data) : (json.data as unknown as T) || merged;
+      setDbError(null);
       setItems((prev) => {
-        const next = prev.map((item) => {
-          if (item.id !== id) return item;
-          merged = { ...item, ...patch, id, updatedAt: new Date().toISOString() };
-          return merged;
-        });
+        const next = prev.map((item) => (item.id === id ? saved : item));
         persistLocal(next);
         return next;
       });
-
-      if (!merged) return null;
-      const payload = toApiPayload ? toApiPayload(merged) : merged;
-
-      try {
-        const res = await fetch(`/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
-          body: JSON.stringify(payload),
-        });
-        if (res.status === 404) {
-          await fetch(`/api/${encodeURIComponent(slug)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
-            body: JSON.stringify(payload),
-          });
-        }
-      } catch {
-        // Keep local optimistic update
-      }
-      return merged;
+      return saved;
     },
-    [persistLocal, slug, toApiPayload],
+    [fromApiRow, items, persistLocal, slug, toApiPayload],
+  );
+
+  const archiveItem = useCallback(
+    async (id: string, archived = true): Promise<T | null> => {
+      const res = await apiFetch(`/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          archivedAt: archived ? new Date().toISOString() : null,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+        const msg = errBody.error || `Database archive/restore refused (${res.status}).`;
+        toast.error(msg);
+        throw new Error(msg);
+      }
+      const json = (await res.json()) as { data?: Record<string, unknown> };
+      const saved = json.data && fromApiRow ? fromApiRow(json.data) : (json.data as unknown as T);
+      setItems((prev) => {
+        const next = wantFilterArchived(prev, id, saved, archived, includeArchived);
+        persistLocal(next);
+        return next;
+      });
+      return saved ?? null;
+    },
+    [fromApiRow, includeArchived, persistLocal, slug],
   );
 
   const deleteItem = useCallback(
-    async (id: string): Promise<void> => {
+    async (id: string, hard = true): Promise<void> => {
+      const res = await apiFetch(
+        `/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}${hard ? '?hard=true' : ''}`,
+        { method: 'DELETE' },
+      );
+      if (!res.ok && res.status !== 404) {
+        const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+        const msg = errBody.error || `Database delete refused (${res.status}).`;
+        if (res.status === 503) reportClientDbError(msg);
+        setDbError(msg);
+        toast.error(msg);
+        throw new Error(msg);
+      }
+      setDbError(null);
       setItems((prev) => {
         const next = prev.filter((item) => item.id !== id);
         persistLocal(next);
         return next;
       });
-      try {
-        await fetch(`/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}?hard=true`, {
-          method: 'DELETE',
-          headers: { 'X-Requested-With': 'fetch' },
-        });
-      } catch {
-        // Ignore network error
-      }
     },
     [persistLocal, slug],
   );
@@ -222,10 +281,27 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
     setItems,
     loaded,
     syncing,
+    dbError,
     reload,
     createItem,
     updateItem,
+    archiveItem,
     deleteItem,
     importItems,
   };
+}
+
+function wantFilterArchived<T extends DbCollectionItem>(
+  prev: T[],
+  id: string,
+  saved: T | undefined,
+  archived: boolean,
+  includeArchived: boolean,
+): T[] {
+  if (archived && !includeArchived) {
+    return prev.filter((item) => item.id !== id);
+  }
+  if (!saved) return prev;
+  const exists = prev.some((x) => x.id === id);
+  return exists ? prev.map((item) => (item.id === id ? saved : item)) : [saved, ...prev];
 }
