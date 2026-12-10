@@ -1,0 +1,167 @@
+export type SettingSource = 'db' | 'env' | 'default';
+
+export const ENV_ONLY_KEYS = [
+  'DATABASE_URL',
+  'SESSION_SECRET',
+  'SITE_PASSWORD_HASH',
+  'ADMIN_PASSWORD_HASH',
+  'CONFIG_ENCRYPTION_KEY',
+  'CRON_SECRET',
+] as const;
+
+export type EnvOnlyKey = (typeof ENV_ONLY_KEYS)[number];
+
+export interface MaskedSecretInfo {
+  isSet: boolean;
+  last2: string | null;
+  masked: string;
+}
+
+export interface AlertRulesConfig {
+  certificateExpiry: { enabled: boolean; leadDays: number[] };
+  domainExpiry: { enabled: boolean; leadDays: number[] };
+  documentExpiry: { enabled: boolean; leadDays: number[] };
+  warrantyExpiry: { enabled: boolean; leadDays: number[] };
+  subscriptionRenewal: { enabled: boolean; leadDays: number[] };
+  creditCardDue: { enabled: boolean; leadDays: number[] };
+  maintenanceDue: { enabled: boolean; leadDays: number[] };
+  drTestOverdue: { enabled: boolean; leadDays: number[] };
+  appointmentReminders: { enabled: boolean; leadDays: number[] };
+  lowStock: { enabled: boolean };
+  shoppingReminders: { enabled: boolean };
+}
+
+export const DEFAULT_ALERT_RULES: AlertRulesConfig = {
+  certificateExpiry: { enabled: true, leadDays: [30, 14, 7, 1] },
+  domainExpiry: { enabled: true, leadDays: [60, 30, 7] },
+  documentExpiry: { enabled: true, leadDays: [90, 30, 7] },
+  warrantyExpiry: { enabled: true, leadDays: [60, 30] },
+  subscriptionRenewal: { enabled: true, leadDays: [7, 1] },
+  creditCardDue: { enabled: true, leadDays: [5, 1] },
+  maintenanceDue: { enabled: true, leadDays: [7, 1] },
+  drTestOverdue: { enabled: true, leadDays: [14, 3] },
+  appointmentReminders: { enabled: true, leadDays: [1] },
+  lowStock: { enabled: true },
+  shoppingReminders: { enabled: true },
+};
+
+export interface ReferenceDataConfig {
+  taxSlabs: Array<{
+    fy: string;
+    regime: 'new' | 'old';
+    minIncome: number;
+    maxIncome: number | null;
+    ratePct: number;
+  }>;
+  cessAndRebate: {
+    fy: string;
+    healthEducationCessPct: number;
+    newRegime87ALimit: number;
+    newRegimeMaxRebate: number;
+    oldRegime87ALimit: number;
+    oldRegimeMaxRebate: number;
+    standardDeductionNew: number;
+    standardDeductionOld: number;
+  };
+  gstRates: Array<{
+    ratePct: number;
+    category: string;
+    hsnSacExamples: string;
+    defaultActive: boolean;
+  }>;
+  cloudPricing: Array<{
+    provider: 'AWS' | 'GCP' | 'Azure' | 'Homelab';
+    sku: string;
+    vcpu: number;
+    ramGb: number;
+    monthlyUsd: number;
+    monthlyInr: number;
+  }>;
+  patternLibraries: {
+    secretPatterns: Array<{
+      id: string;
+      name: string;
+      regex: string;
+      severity: 'critical' | 'high' | 'medium';
+      enabled: boolean;
+    }>;
+    phishingPatterns: Array<{
+      id: string;
+      indicator: string;
+      type: 'tld' | 'keyword' | 'header';
+      weight: number;
+      enabled: boolean;
+    }>;
+  };
+  changeHistory: Array<{
+    id: string;
+    section: string;
+    actor: string;
+    summary: string;
+    changedAt: string;
+  }>;
+}
+
+export const DEFAULT_REFERENCE_DATA: ReferenceDataConfig = {
+  taxSlabs: [
+    { fy: '2025-26', regime: 'new', minIncome: 0, maxIncome: 400000, ratePct: 0 },
+    { fy: '2025-26', regime: 'new', minIncome: 400000, maxIncome: 800000, ratePct: 5 },
+    { fy: '2025-26', regime: 'new', minIncome: 800000, maxIncome: 1200000, ratePct: 10 },
+    { fy: '2025-26', regime: 'new', minIncome: 1200000, maxIncome: 1600000, ratePct: 15 },
+    { fy: '2025-26', regime: 'new', minIncome: 1600000, maxIncome: 2000000, ratePct: 20 },
+    { fy: '2025-26', regime: 'new', minIncome: 2000000, maxIncome: 2400000, ratePct: 25 },
+    { fy: '2025-26', regime: 'new', minIncome: 2400000, maxIncome: null, ratePct: 30 },
+    { fy: '2025-26', regime: 'old', minIncome: 0, maxIncome: 250000, ratePct: 0 },
+    { fy: '2025-26', regime: 'old', minIncome: 250000, maxIncome: 500000, ratePct: 5 },
+    { fy: '2025-26', regime: 'old', minIncome: 500000, maxIncome: 1000000, ratePct: 20 },
+    { fy: '2025-26', regime: 'old', minIncome: 1000000, maxIncome: null, ratePct: 30 },
+  ],
+  cessAndRebate: {
+    fy: '2025-26',
+    healthEducationCessPct: 4,
+    newRegime87ALimit: 1200000,
+    newRegimeMaxRebate: 60000,
+    oldRegime87ALimit: 500000,
+    oldRegimeMaxRebate: 12500,
+    standardDeductionNew: 75000,
+    standardDeductionOld: 50000,
+  },
+  gstRates: [
+    { ratePct: 0, category: 'Exempt / Essential Goods', hsnSacExamples: '0401, 1001', defaultActive: true },
+    { ratePct: 5, category: 'Transport & Basic Inputs', hsnSacExamples: '9964, 8501', defaultActive: true },
+    { ratePct: 12, category: 'Processed Goods & Work Contracts', hsnSacExamples: '8471, 9954', defaultActive: true },
+    { ratePct: 18, category: 'IT Consulting, SaaS & Cloud Architecture', hsnSacExamples: '998313, 998314, 998315', defaultActive: true },
+    { ratePct: 28, category: 'Luxury & High-Tariff Hardware', hsnSacExamples: '8528, 8703', defaultActive: true },
+  ],
+  cloudPricing: [
+    { provider: 'AWS', sku: 't3.medium (ap-south-1)', vcpu: 2, ramGb: 4, monthlyUsd: 33.8, monthlyInr: 2840 },
+    { provider: 'AWS', sku: 'm6i.large (ap-south-1)', vcpu: 2, ramGb: 8, monthlyUsd: 76.5, monthlyInr: 6425 },
+    { provider: 'GCP', sku: 'e2-standard-2 (asia-south1)', vcpu: 2, ramGb: 8, monthlyUsd: 54.2, monthlyInr: 4550 },
+    { provider: 'Azure', sku: 'B2s (centralindia)', vcpu: 2, ramGb: 4, monthlyUsd: 34.9, monthlyInr: 2930 },
+    { provider: 'Homelab', sku: 'Proxmox Node KVM (Self-Hosted)', vcpu: 4, ramGb: 16, monthlyUsd: 8.5, monthlyInr: 715 },
+  ],
+  patternLibraries: {
+    secretPatterns: [
+      { id: 'aws-akid', name: 'AWS Access Key ID', regex: 'AKIA[0-9A-Z]{16}', severity: 'critical', enabled: true },
+      { id: 'gh-pat', name: 'GitHub Personal Access Token', regex: 'gh[pousr]_[A-Za-z0-9_]{36,255}', severity: 'critical', enabled: true },
+      { id: 'priv-key', name: 'PEM Private Key Header', regex: '-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----', severity: 'critical', enabled: true },
+      { id: 'slack-tok', name: 'Slack Bot/Webhook Token', regex: 'xox[baprs]-[0-9A-Za-z-]{10,48}', severity: 'high', enabled: true },
+      { id: 'pg-uri', name: 'Postgres Connection URI with Password', regex: 'postgres(?:ql)?:\\/\\/[^:\\s]+:[^@\\s]+@[^\\s]+', severity: 'critical', enabled: true },
+    ],
+    phishingPatterns: [
+      { id: 'tld-zip', indicator: '.zip / .mov executable TLD', type: 'tld', weight: 35, enabled: true },
+      { id: 'tld-top', indicator: '.top / .xyz / .click high-abuse TLD', type: 'tld', weight: 25, enabled: true },
+      { id: 'kw-kyc', indicator: 'Urgent PAN / Aadhaar / KYC suspension notice', type: 'keyword', weight: 30, enabled: true },
+      { id: 'hdr-dmarc', indicator: 'DMARC fail or Reply-To domain mismatch', type: 'header', weight: 40, enabled: true },
+    ],
+  },
+  changeHistory: [
+    {
+      id: 'seed-initial',
+      section: 'all',
+      actor: 'system',
+      summary: 'Initialized FY 2025-26 Indian tax slabs, GST SAC codes, cloud SKUs, and security pattern libraries.',
+      changedAt: '2026-04-01T00:00:00.000Z',
+    },
+  ],
+};

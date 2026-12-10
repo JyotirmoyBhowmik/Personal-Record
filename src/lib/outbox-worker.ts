@@ -1,0 +1,874 @@
+import nodemailer from 'nodemailer';
+import { executeSql } from '../db/index';
+import { ensureDatabaseMigrated } from '../db/migrate';
+import {
+  DEFAULT_ALERT_RULES,
+  loadAllResolvedSettings,
+  type AlertRulesConfig,
+} from './admin-settings';
+import { writeDatabaseAuditLog } from './auth-server';
+
+export interface OutboxEmailMessage {
+  provider: 'smtp' | 'resend';
+  from: string;
+  to: string[];
+  replyTo?: string;
+  subject: string;
+  text: string;
+  html?: string;
+}
+
+export interface OutboxTelegramMessage {
+  chatId: string;
+  text: string;
+}
+
+export interface OutboxTransportAdapter {
+  sendEmail(
+    msg: OutboxEmailMessage,
+    credentials: {
+      smtpHost: string;
+      smtpPort: number;
+      smtpSecurity: 'tls' | 'starttls' | 'none';
+      smtpUsername: string;
+      smtpPassword: string;
+      resendApiKey: string;
+    },
+  ): Promise<{ messageId: string }>;
+  sendTelegram?(
+    msg: OutboxTelegramMessage,
+    credentials: { botToken: string },
+  ): Promise<{ messageId: string }>;
+}
+
+let customOutboxTransport: OutboxTransportAdapter | null = null;
+
+/**
+ * Allows tests to inject a mock email/telegram transport without making network calls.
+ */
+export function setMockOutboxTransport(transport: OutboxTransportAdapter | null): void {
+  customOutboxTransport = transport;
+}
+
+/**
+ * Sanitizes any transport error so secrets, passwords, API keys, or stack traces
+ * are NEVER logged or stored in `notifications_outbox.last_error`.
+ */
+export function sanitizeTransportError(
+  err: unknown,
+  secretsToStrip: Array<string | null | undefined> = [],
+): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Transport dispatch failed');
+  let sanitized = raw.split('\n')[0].slice(0, 280);
+
+  for (const secret of secretsToStrip) {
+    const clean = typeof secret === 'string' ? secret.trim() : '';
+    if (clean.length >= 3) {
+      sanitized = sanitized.split(clean).join('[REDACTED]');
+    }
+  }
+
+  // Strip common token / password patterns
+  sanitized = sanitized
+    .replace(/re_[A-Za-z0-9_]{8,}/g, '[REDACTED_RESEND_KEY]')
+    .replace(/\b\d{8,12}:[A-Za-z0-9_-]{25,}\b/g, '[REDACTED_BOT_TOKEN]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]');
+
+  return sanitized || 'Transport dispatch failed.';
+}
+
+/**
+ * Calculates exponential backoff delay in seconds based on attempt count:
+ * Attempt 1 -> 60s (1m), Attempt 2 -> 300s (5m), Attempt 3 -> 900s (15m), Attempt 4+ -> 3600s (1h)
+ */
+export function computeOutboxBackoffSeconds(attempts: number): number {
+  if (attempts <= 0) return 0;
+  if (attempts === 1) return 60;
+  if (attempts === 2) return 300;
+  if (attempts === 3) return 900;
+  return 3600;
+}
+
+const defaultProductionTransport: OutboxTransportAdapter = {
+  async sendEmail(msg, creds) {
+    if (msg.provider === 'resend') {
+      if (!creds.resendApiKey) {
+        throw new Error('Resend API key is not configured.');
+      }
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: msg.from,
+          to: msg.to,
+          ...(msg.replyTo ? { reply_to: msg.replyTo } : {}),
+          subject: msg.subject,
+          text: msg.text,
+          ...(msg.html ? { html: msg.html } : {}),
+        }),
+      });
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        throw new Error(`Resend HTTP ${response.status}: ${errBody.slice(0, 140)}`);
+      }
+      const data = (await response.json().catch(() => ({}))) as { id?: string };
+      return { messageId: data.id || `resend-${Date.now()}` };
+    }
+
+    // SMTP transport via nodemailer
+    if (!creds.smtpHost) {
+      throw new Error('SMTP host is not configured.');
+    }
+    const isImplicitTls = creds.smtpSecurity === 'tls' || creds.smtpPort === 465;
+    const requireStartTls = creds.smtpSecurity === 'starttls';
+
+    const transporter = nodemailer.createTransport({
+      host: creds.smtpHost,
+      port: creds.smtpPort || 587,
+      secure: isImplicitTls,
+      requireTLS: requireStartTls,
+      auth:
+        creds.smtpUsername && creds.smtpPassword
+          ? {
+              user: creds.smtpUsername,
+              pass: creds.smtpPassword,
+            }
+          : undefined,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
+    });
+
+    const info = await transporter.sendMail({
+      from: msg.from,
+      to: msg.to.join(', '),
+      ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
+      subject: msg.subject,
+      text: msg.text,
+      ...(msg.html ? { html: msg.html } : {}),
+    });
+
+    return { messageId: info.messageId || `smtp-${Date.now()}` };
+  },
+
+  async sendTelegram(msg, creds) {
+    if (!creds.botToken || !msg.chatId) {
+      throw new Error('Telegram bot token or chat ID is not configured.');
+    }
+    const response = await fetch(
+      `https://api.telegram.org/bot${creds.botToken}/sendMessage`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: msg.chatId,
+          text: msg.text,
+          disable_web_page_preview: true,
+        }),
+      },
+    );
+    if (!response.ok) {
+      throw new Error(`Telegram HTTP ${response.status}`);
+    }
+    return { messageId: `tg-${Date.now()}` };
+  },
+};
+
+function getActiveTransport(): OutboxTransportAdapter {
+  return customOutboxTransport ?? defaultProductionTransport;
+}
+
+export async function loadTransportConfiguration() {
+  const { rawMap, alertRules } = await loadAllResolvedSettings();
+  const getVal = (k: string) => (rawMap.get(k)?.value || '').trim();
+
+  const provider: 'smtp' | 'resend' =
+    getVal('alerts.provider').toLowerCase() === 'resend' ? 'resend' : 'smtp';
+  const smtpHost = getVal('alerts.smtp.host') || 'smtp.gmail.com';
+  const smtpPort = Number(getVal('alerts.smtp.port')) || 587;
+  const secRaw = getVal('alerts.smtp.security').toLowerCase();
+  const smtpSecurity: 'tls' | 'starttls' | 'none' =
+    secRaw === 'tls' || secRaw === 'none' ? secRaw : 'starttls';
+  const smtpUsername = getVal('alerts.smtp.username');
+  const smtpPassword = getVal('alerts.smtp.password');
+  const resendApiKey = getVal('alerts.resend.api_key');
+  const fromName = getVal('alerts.from_name') || 'Personal-Record Hub';
+  const emailFrom = getVal('alerts.email_from') || smtpUsername || 'alerts@personal.jyotirmoyb.com';
+  const replyTo = getVal('alerts.reply_to');
+  const recipients = getVal('alerts.email_to')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const emailEnabled = getVal('alerts.channels.email_enabled') !== 'false';
+  const telegramEnabled = getVal('alerts.channels.telegram_enabled') === 'true';
+  const telegramBotToken = getVal('alerts.telegram.bot_token');
+  const telegramChatId = getVal('alerts.telegram.chat_id');
+
+  return {
+    provider,
+    smtpHost,
+    smtpPort,
+    smtpSecurity,
+    smtpUsername,
+    smtpPassword,
+    resendApiKey,
+    fromName,
+    emailFrom,
+    formattedFrom: fromName ? `"${fromName.replace(/"/g, '')}" <${emailFrom}>` : emailFrom,
+    replyTo,
+    recipients,
+    emailEnabled,
+    telegramEnabled,
+    telegramBotToken,
+    telegramChatId,
+    alertRules,
+  };
+}
+
+/**
+ * Dispatches an immediate test email using current resolved settings (DB > Env > Default)
+ * and records the result in `notifications_outbox` + `audit_log` without logging secrets or body.
+ */
+export async function sendTestAlertEmail(params?: {
+  overrideRecipient?: string;
+  actor?: string;
+  ip?: string | null;
+}): Promise<{
+  ok: boolean;
+  provider: 'smtp' | 'resend';
+  recipient: string;
+  messageId?: string;
+  outboxId?: string;
+  error?: string;
+}> {
+  await ensureDatabaseMigrated();
+  const cfg = await loadTransportConfiguration();
+  const recipient = (params?.overrideRecipient || cfg.recipients[0] || cfg.smtpUsername || '').trim();
+
+  if (!recipient) {
+    return {
+      ok: false,
+      provider: cfg.provider,
+      recipient: '',
+      error: 'No recipient email address is configured. Add a recipient in Email & Alerts first.',
+    };
+  }
+
+  const subject = `[Personal-Record] Test Alert Verification (${cfg.provider.toUpperCase()})`;
+  const text = [
+    'Personal-Record Admin Alert Verification',
+    `Transport Provider: ${cfg.provider.toUpperCase()}`,
+    `Dispatched At: ${new Date().toISOString()}`,
+    'If you received this message, your alert & daily digest delivery pipeline is healthy.',
+  ].join('\n\n');
+
+  const outboxInsert = await executeSql<{ id: number }>(
+    `insert into notifications_outbox (channel, to_addr, subject, body, status, attempts)
+     values ('email', $1, $2, $3, 'sending', 1)
+     returning id`,
+    [recipient, subject, text],
+  );
+  const outboxId = outboxInsert.rows[0]?.id !== undefined ? String(outboxInsert.rows[0].id) : undefined;
+
+  try {
+    const transport = getActiveTransport();
+    const res = await transport.sendEmail(
+      {
+        provider: cfg.provider,
+        from: cfg.formattedFrom,
+        to: [recipient],
+        replyTo: cfg.replyTo || undefined,
+        subject,
+        text,
+      },
+      {
+        smtpHost: cfg.smtpHost,
+        smtpPort: cfg.smtpPort,
+        smtpSecurity: cfg.smtpSecurity,
+        smtpUsername: cfg.smtpUsername,
+        smtpPassword: cfg.smtpPassword,
+        resendApiKey: cfg.resendApiKey,
+      },
+    );
+
+    if (outboxId) {
+      await executeSql(
+        `update notifications_outbox
+         set status = 'sent', sent_at = now(), last_error = null
+         where id = $1::bigint`,
+        [outboxId],
+      );
+    }
+
+    await writeDatabaseAuditLog({
+      actor: params?.actor || 'admin',
+      action: 'alerts.test_email_sent',
+      target: outboxId ?? 'test-email',
+      meta: { provider: cfg.provider },
+      ip: params?.ip ?? null,
+    });
+
+    return {
+      ok: true,
+      provider: cfg.provider,
+      recipient,
+      messageId: res.messageId,
+      outboxId,
+    };
+  } catch (err) {
+    const sanitizedError = sanitizeTransportError(err, [
+      cfg.smtpPassword,
+      cfg.resendApiKey,
+      cfg.telegramBotToken,
+    ]);
+
+    if (outboxId) {
+      await executeSql(
+        `update notifications_outbox
+         set status = 'failed', last_error = $2
+         where id = $1::bigint`,
+        [outboxId, sanitizedError],
+      );
+    }
+
+    await writeDatabaseAuditLog({
+      actor: params?.actor || 'admin',
+      action: 'alerts.test_email_failed',
+      target: outboxId ?? 'test-email',
+      meta: { provider: cfg.provider, error: sanitizedError },
+      ip: params?.ip ?? null,
+    });
+
+    return {
+      ok: false,
+      provider: cfg.provider,
+      recipient,
+      outboxId,
+      error: sanitizedError,
+    };
+  }
+}
+
+export interface QueuedAlertItem {
+  category: string;
+  title: string;
+  detail: string;
+  daysRemaining?: number;
+}
+
+/**
+ * Enqueues a notification record in `notifications_outbox`.
+ */
+export async function enqueueOutboxNotification(params: {
+  channel: 'email' | 'telegram';
+  recipient: string;
+  subject: string;
+  body: string;
+  scheduledFor?: Date;
+}): Promise<{ id: string }> {
+  await ensureDatabaseMigrated();
+  const res = await executeSql<{ id: number }>(
+    `insert into notifications_outbox (channel, to_addr, subject, body, status, attempts)
+     values ($1, $2, $3, $4, 'pending', 0)
+     returning id`,
+    [params.channel, params.recipient, params.subject, params.body],
+  );
+  return { id: res.rows[0]?.id !== undefined ? String(res.rows[0].id) : '' };
+}
+
+/**
+ * Resilient outbox worker: processes `pending` and eligible `failed` items
+ * respecting exponential backoff, updating `status`, `attempts`, and sanitized `last_error`.
+ * Never logs message bodies or secrets.
+ */
+export async function processNotificationsOutbox(options?: {
+  limit?: number;
+  nowMs?: number;
+  forceRetryAll?: boolean;
+}): Promise<{
+  processed: number;
+  sent: number;
+  failed: number;
+  skippedBackoff: number;
+}> {
+  await ensureDatabaseMigrated();
+  const limit = options?.limit ?? 25;
+  const nowMs = options?.nowMs ?? Date.now();
+  const cfg = await loadTransportConfiguration();
+  const transport = getActiveTransport();
+
+  const rowsRes = await executeSql<{
+    id: number;
+    channel: string;
+    to_addr: string | null;
+    subject: string | null;
+    body: string;
+    status: string;
+    attempts: number;
+    created_at: string;
+  }>(
+    `select id, channel, to_addr, subject, body, status, attempts, created_at
+     from notifications_outbox
+     where status in ('pending', 'failed')
+       and attempts < 5
+     order by created_at asc
+     limit $1`,
+    [limit],
+  );
+
+  let processed = 0;
+  let sent = 0;
+  let failed = 0;
+  let skippedBackoff = 0;
+
+  for (const row of rowsRes.rows) {
+    if (!options?.forceRetryAll && row.status === 'failed' && row.attempts > 0) {
+      const backoffSec = computeOutboxBackoffSeconds(row.attempts);
+      const createdMs = new Date(row.created_at).getTime();
+      if (Number.isFinite(createdMs) && nowMs < createdMs + backoffSec * 1000) {
+        skippedBackoff++;
+        continue;
+      }
+    }
+
+    processed++;
+    const nextAttempt = row.attempts + 1;
+
+    await executeSql(
+      `update notifications_outbox
+       set status = 'sending', attempts = $2
+       where id = $1::bigint`,
+      [row.id, nextAttempt],
+    );
+
+    try {
+      const targetAddr = row.to_addr || '';
+      if (row.channel === 'telegram') {
+        if (!cfg.telegramEnabled) {
+          throw new Error('Telegram channel is disabled.');
+        }
+        if (!transport.sendTelegram) {
+          throw new Error('Telegram transport adapter not available.');
+        }
+        await transport.sendTelegram(
+          {
+            chatId: targetAddr || cfg.telegramChatId,
+            text: `${row.subject ? `${row.subject}\n\n` : ''}${row.body}`,
+          },
+          { botToken: cfg.telegramBotToken },
+        );
+      } else {
+        const recipients = targetAddr
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (recipients.length === 0) {
+          throw new Error('No recipient configured for outbox item.');
+        }
+        await transport.sendEmail(
+          {
+            provider: cfg.provider,
+            from: cfg.formattedFrom,
+            to: recipients,
+            replyTo: cfg.replyTo || undefined,
+            subject: row.subject || '[Personal-Record] Alert Digest',
+            text: row.body,
+          },
+          {
+            smtpHost: cfg.smtpHost,
+            smtpPort: cfg.smtpPort,
+            smtpSecurity: cfg.smtpSecurity,
+            smtpUsername: cfg.smtpUsername,
+            smtpPassword: cfg.smtpPassword,
+            resendApiKey: cfg.resendApiKey,
+          },
+        );
+      }
+
+      await executeSql(
+        `update notifications_outbox
+         set status = 'sent', sent_at = now(), last_error = null
+         where id = $1::bigint`,
+        [row.id],
+      );
+      sent++;
+    } catch (err) {
+      const sanitized = sanitizeTransportError(err, [
+        cfg.smtpPassword,
+        cfg.resendApiKey,
+        cfg.telegramBotToken,
+      ]);
+
+      await executeSql(
+        `update notifications_outbox
+         set status = 'failed', last_error = $2
+         where id = $1::bigint`,
+        [row.id, sanitized],
+      );
+      failed++;
+    }
+  }
+
+  return { processed, sent, failed, skippedBackoff };
+}
+
+function shouldTriggerForDaysLeft(daysLeft: number, leadDays: number[]): boolean {
+  if (daysLeft < 0) return true; // Already overdue/expired
+  if (leadDays.includes(daysLeft)) return true;
+  const maxLead = leadDays.length > 0 ? Math.max(...leadDays) : 30;
+  return daysLeft <= maxLead;
+}
+
+function daysBetween(nowMs: number, targetDateStr: string | null | undefined): number | null {
+  if (!targetDateStr) return null;
+  const targetMs = new Date(targetDateStr).getTime();
+  if (!Number.isFinite(targetMs)) return null;
+  return Math.ceil((targetMs - nowMs) / (24 * 3600 * 1000));
+}
+
+/**
+ * Scans all domain tables for expiring certificates, domains, documents, warranties,
+ * subscriptions, credit card due dates, overdue maintenance, DR tests, appointments,
+ * and low stock according to the configured Alert Rules, writes the daily digest to
+ * `notifications_outbox`, and dispatches pending outbox messages.
+ */
+export async function runDailyAlertScanAndDigest(options?: {
+  nowMs?: number;
+  ip?: string | null;
+}): Promise<{
+  scannedAt: string;
+  alertsFound: number;
+  alerts: QueuedAlertItem[];
+  outboxQueued: number;
+  workerResult: Awaited<ReturnType<typeof processNotificationsOutbox>>;
+}> {
+  await ensureDatabaseMigrated();
+  const nowMs = options?.nowMs ?? Date.now();
+  const cfg = await loadTransportConfiguration();
+  const rules: AlertRulesConfig = { ...DEFAULT_ALERT_RULES, ...cfg.alertRules };
+  const alerts: QueuedAlertItem[] = [];
+
+  // 1. Certificate & Domain Expiry (`tracked_certificates`)
+  try {
+    const certsRes = await executeSql<{
+      hostname: string;
+      valid_to: string | null;
+    }>(
+      `select hostname, valid_to::text as valid_to
+       from tracked_certificates
+       where archived_at is null and valid_to is not null`,
+    );
+    for (const row of certsRes.rows) {
+      const days = daysBetween(nowMs, row.valid_to);
+      if (days === null) continue;
+      if (rules.certificateExpiry.enabled && shouldTriggerForDaysLeft(days, rules.certificateExpiry.leadDays)) {
+        alerts.push({
+          category: 'Certificate Expiry',
+          title: row.hostname,
+          detail: `TLS certificate expires in ${days} day(s) (${row.valid_to})`,
+          daysRemaining: days,
+        });
+      } else if (rules.domainExpiry.enabled && shouldTriggerForDaysLeft(days, rules.domainExpiry.leadDays)) {
+        alerts.push({
+          category: 'Domain Expiry',
+          title: row.hostname,
+          detail: `Domain expires in ${days} day(s) (${row.valid_to})`,
+          daysRemaining: days,
+        });
+      }
+    }
+  } catch {
+    // Table may be empty
+  }
+
+  // 2. Document Expiry (`vault_documents`)
+  if (rules.documentExpiry.enabled) {
+    try {
+      const docsRes = await executeSql<{ title: string; expiry_date: string | null }>(
+        `select title, expiry_date::text as expiry_date
+         from vault_documents
+         where archived_at is null and expiry_date is not null`,
+      );
+      for (const row of docsRes.rows) {
+        const days = daysBetween(nowMs, row.expiry_date);
+        if (days !== null && shouldTriggerForDaysLeft(days, rules.documentExpiry.leadDays)) {
+          alerts.push({
+            category: 'Document Expiry',
+            title: row.title,
+            detail: `Document expires in ${days} day(s) (${row.expiry_date})`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  // 3. Warranty Expiry (`home_items` & `personal_things`) & Maintenance Due (`home_maintenance_tasks`)
+  if (rules.warrantyExpiry.enabled) {
+    try {
+      const assetsRes = await executeSql<{ name: string; warranty_expiry_date: string | null }>(
+        `select name, warranty_expiry_date::text as warranty_expiry_date
+         from home_items
+         where archived_at is null and warranty_expiry_date is not null`,
+      );
+      for (const row of assetsRes.rows) {
+        const days = daysBetween(nowMs, row.warranty_expiry_date);
+        if (days !== null && shouldTriggerForDaysLeft(days, rules.warrantyExpiry.leadDays)) {
+          alerts.push({
+            category: 'Warranty Expiry',
+            title: row.name,
+            detail: `Warranty expires in ${days} day(s) (${row.warranty_expiry_date})`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  if (rules.maintenanceDue.enabled) {
+    try {
+      const maintRes = await executeSql<{ title: string; next_due_date: string | null }>(
+        `select title, next_due_date::text as next_due_date
+         from home_maintenance_tasks
+         where archived_at is null and next_due_date is not null`,
+      );
+      for (const row of maintRes.rows) {
+        const days = daysBetween(nowMs, row.next_due_date);
+        if (days !== null && shouldTriggerForDaysLeft(days, rules.maintenanceDue.leadDays)) {
+          alerts.push({
+            category: 'Maintenance Due',
+            title: row.title,
+            detail: `Maintenance due in ${days} day(s) (${row.next_due_date})`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  // 4. Subscription Renewal (`subscriptions`)
+  if (rules.subscriptionRenewal.enabled) {
+    try {
+      const subRes = await executeSql<{ name: string; next_due_date: string | null }>(
+        `select name, next_due_date::text as next_due_date
+         from subscriptions
+         where archived_at is null and status = 'active' and next_due_date is not null`,
+      );
+      for (const row of subRes.rows) {
+        const days = daysBetween(nowMs, row.next_due_date);
+        if (days !== null && shouldTriggerForDaysLeft(days, rules.subscriptionRenewal.leadDays)) {
+          alerts.push({
+            category: 'Subscription Renewal',
+            title: row.name,
+            detail: `Renews in ${days} day(s) (${row.next_due_date})`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  // 5. Credit Card Due Date (`credit_cards`)
+  if (rules.creditCardDue.enabled) {
+    try {
+      const ccRes = await executeSql<{ card_name: string; due_day: number | null }>(
+        `select card_name, due_day
+         from credit_cards
+         where archived_at is null and due_day is not null`,
+      );
+      const nowDate = new Date(nowMs);
+      for (const row of ccRes.rows) {
+        if (!row.due_day) continue;
+        const target = new Date(nowDate.getFullYear(), nowDate.getMonth(), row.due_day);
+        if (target.getTime() < nowMs - 24 * 3600 * 1000) {
+          target.setMonth(target.getMonth() + 1);
+        }
+        const days = Math.ceil((target.getTime() - nowMs) / (24 * 3600 * 1000));
+        if (shouldTriggerForDaysLeft(days, rules.creditCardDue.leadDays)) {
+          alerts.push({
+            category: 'Credit Card Due',
+            title: row.card_name,
+            detail: `Bill due in ${days} day(s) (Day ${row.due_day})`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  // 6. DR Test Overdue (`dr_services`)
+  if (rules.drTestOverdue.enabled) {
+    try {
+      const drRes = await executeSql<{ service_name: string; next_drill_date: string | null }>(
+        `select service_name, next_drill_date::text as next_drill_date
+         from dr_services
+         where archived_at is null and next_drill_date is not null`,
+      );
+      for (const row of drRes.rows) {
+        const days = daysBetween(nowMs, row.next_drill_date);
+        if (days !== null && shouldTriggerForDaysLeft(days, rules.drTestOverdue.leadDays)) {
+          alerts.push({
+            category: 'DR Test Overdue',
+            title: row.service_name,
+            detail: `DR drill due in ${days} day(s)`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  // 7. Appointment Reminders (`appointments`)
+  if (rules.appointmentReminders.enabled) {
+    try {
+      const apptRes = await executeSql<{ client_name: string; starts_at: string | null }>(
+        `select client_name, starts_at::text as starts_at
+         from appointments
+         where archived_at is null and status in ('scheduled', 'confirmed') and starts_at is not null`,
+      );
+      for (const row of apptRes.rows) {
+        const days = daysBetween(nowMs, row.starts_at);
+        if (days !== null && days >= 0 && shouldTriggerForDaysLeft(days, rules.appointmentReminders.leadDays)) {
+          alerts.push({
+            category: 'Appointment Reminder',
+            title: row.client_name,
+            detail: `Scheduled in ${days} day(s) (${row.starts_at})`,
+            daysRemaining: days,
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  // 8. Low Stock (`kitchen_items` & `inventory_skus`)
+  if (rules.lowStock.enabled) {
+    try {
+      const kitchenRes = await executeSql<{
+        name: string;
+        quantity: number;
+        min_threshold: number;
+      }>(
+        `select name, quantity::float as quantity, min_threshold::float as min_threshold
+         from kitchen_items
+         where archived_at is null and quantity <= min_threshold`,
+      );
+      for (const row of kitchenRes.rows) {
+        alerts.push({
+          category: 'Low Stock (Kitchen)',
+          title: row.name,
+          detail: `Qty ${row.quantity} <= Reorder threshold ${row.min_threshold}`,
+        });
+      }
+    } catch {
+      // Ignore
+    }
+
+    try {
+      const invRes = await executeSql<{
+        name: string;
+        quantity_on_hand: number;
+        reorder_point: number;
+      }>(
+        `select name, quantity_on_hand::float as quantity_on_hand, reorder_point::float as reorder_point
+         from inventory_skus
+         where archived_at is null and quantity_on_hand <= reorder_point`,
+      );
+      for (const row of invRes.rows) {
+        alerts.push({
+          category: 'Low Stock (Inventory)',
+          title: row.name,
+          detail: `On hand ${row.quantity_on_hand} <= Reorder point ${row.reorder_point}`,
+        });
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  let outboxQueued = 0;
+  if (alerts.length > 0) {
+    const digestSubject = `[Personal-Record] Daily Alert Digest (${alerts.length} item${alerts.length === 1 ? '' : 's'})`;
+    const digestBody = [
+      `Personal-Record Daily Alert Digest — ${new Date(nowMs).toISOString().slice(0, 10)}`,
+      '',
+      ...alerts.map((a, idx) => `${idx + 1}. [${a.category}] ${a.title} — ${a.detail}`),
+    ].join('\n');
+
+    if (cfg.emailEnabled && cfg.recipients.length > 0) {
+      await enqueueOutboxNotification({
+        channel: 'email',
+        recipient: cfg.recipients.join(', '),
+        subject: digestSubject,
+        body: digestBody,
+      });
+      outboxQueued++;
+    }
+
+    if (cfg.telegramEnabled && cfg.telegramChatId) {
+      await enqueueOutboxNotification({
+        channel: 'telegram',
+        recipient: cfg.telegramChatId,
+        subject: digestSubject,
+        body: digestBody,
+      });
+      outboxQueued++;
+    }
+  }
+
+  const workerResult = await processNotificationsOutbox({ nowMs });
+  const scannedAt = new Date(nowMs).toISOString();
+
+  await executeSql(
+    `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+     values ('cron.last_daily_run', $1, false, 'cron', now())
+     on conflict (key) do update set value = excluded.value, updated_at = now()`,
+    [
+      JSON.stringify({
+        ranAt: scannedAt,
+        alertsFound: alerts.length,
+        outboxQueued,
+        sent: workerResult.sent,
+        failed: workerResult.failed,
+      }),
+    ],
+  );
+
+  await writeDatabaseAuditLog({
+    actor: 'cron',
+    action: 'cron.daily_digest',
+    target: 'notifications_outbox',
+    meta: {
+      alertsFound: alerts.length,
+      outboxQueued,
+      sent: workerResult.sent,
+      failed: workerResult.failed,
+    },
+    ip: options?.ip ?? null,
+  });
+
+  return {
+    scannedAt,
+    alertsFound: alerts.length,
+    alerts,
+    outboxQueued,
+    workerResult,
+  };
+}

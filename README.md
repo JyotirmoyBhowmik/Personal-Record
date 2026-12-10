@@ -33,11 +33,27 @@ npm run dev                       # Starts Next.js 16 server on http://localhost
 
 ### Database & Operations Scripts
 ```bash
+npm run hash-password             # Interactive no-echo scrypt password hash generator for SITE_PASSWORD_HASH & ADMIN_PASSWORD_HASH
 npm run db:migrate                # Apply pending SQL migrations in db/migrations/*.sql and record in schema_migrations
 npm run db:unlock -- 203.0.113.0/24   # Emergency CLI to release a locked /24 or /64 subnet in ip_blocks
-npm test                          # Run Vitest suite (14 test files, 116 tests including Postgres security & migration tests)
+npm test                          # Run Vitest suite (16 test files including site gate, lockout, and Admin area tests)
 npm run lint                      # TypeScript strict type-check (tsc --noEmit)
 npm run build                     # Production Next.js build
 ```
 
-See `docs/ARCHITECTURE.md`, `docs/MODULES.md`, `docs/RESTRUCTURE.md`, `docs/RUNBOOK.md`, and `docs/DEPLOYMENT.md` for full documentation.
+---
+
+## Admin Console (`/admin`)
+
+Protected by a valid site session plus a **15-minute sliding admin elevation** (`ADMIN_PASSWORD_HASH`, recorded on `sessions.is_admin`, sharing the `/24` IPv4 and `/64` IPv6 subnet lockout):
+
+1. **Dashboard (`/admin`):** DB connectivity & latency, last `/api/cron/daily` run, pending `notifications_outbox` count, active IP blocks, active sessions, last backup timestamp, app/schema version, and read-only Vercel env-only variable status.
+2. **Email & Alerts (`/admin/email-alerts`):** SMTP (`host`, `port`, `tls`/`starttls`/`none`, username, encrypted password) and Resend (`apiKey`) providers, built-in Gmail App Password guide, test email dispatcher, Email/Telegram/Web Push channel toggles, 11 configurable alert rules with lead times, quiet hours, and `Asia/Kolkata` daily digest schedule.
+3. **Security (`/admin/security`):** Subnet lockout policy, `ip_allowlist` CRUD, active `ip_blocks` with Unlock buttons, recent `auth_attempts` table, active `sessions` with per-session **Revoke** and **Sign Out Everywhere**, and toggles for `/api/cron/*`, `/api/ingest/*`, and `/book/<slug>`.
+4. **Modules (`/admin/modules`):** Enable/disable, reorder, move between groups, pin to Home, and mark sensitive (requires vault unlock to open).
+5. **Data (`/admin/data`):** Versioned JSON ZIP export (`jszip`), dry-run import with preview (`adds`, `updates`, `skips`) supporting legacy browser-storage and AI Studio exports, per-table Postgres row counts, `schema_migrations` status, and **Purge trash older than $N$ days**.
+6. **Audit Log (`/admin/audit-log`):** Filter by `actor`, `action`, and `date` range; export to CSV or JSON.
+7. **Reference Data (`/admin/reference-data`):** Editable config tables in `app_settings` with versioned change history for Indian Income Tax slabs (FY 2025-26), Cess & Section 87A rebate rules, GST rates & SAC codes, IaC Cost Guard cloud pricing, and Secrets/Phishing pattern libraries.
+
+See `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/MODULES.md`, `docs/RESTRUCTURE.md`, `docs/RUNBOOK.md`, and `docs/DEPLOYMENT.md` for full documentation.
+

@@ -115,12 +115,12 @@ describe('Target IA Central Registry (src/core/registry.ts)', () => {
     // Verify hidden Admin nav items exist and are separate from REGISTRY
     expect(ADMIN_NAV_ITEMS.map((i) => i.title)).toEqual([
       'Dashboard',
-      'Settings',
       'Email & Alerts',
       'Security',
       'Modules',
       'Data',
       'Audit Log',
+      'Reference Data',
     ]);
   });
 

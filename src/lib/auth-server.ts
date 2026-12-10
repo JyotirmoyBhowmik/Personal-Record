@@ -451,6 +451,16 @@ export async function createDatabaseSessionOnLogin(params: {
   );
   const sid = sessionRes.rows[0]?.id ?? crypto.randomUUID();
 
+  if (params.role === 'admin') {
+    const elevatedUntil = Date.now() + ADMIN_ELEVATION_TTL_MS;
+    await executeSql(
+      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+       values ($1, $2, false, 'admin', now())
+       on conflict (key) do update set value = excluded.value, updated_at = now()`,
+      [`security.admin_elevation.${sid}`, String(elevatedUntil)],
+    );
+  }
+
   await writeDatabaseAuditLog({
     actor: params.role,
     action: 'auth.login_success',
@@ -460,6 +470,266 @@ export async function createDatabaseSessionOnLogin(params: {
   });
 
   return { sid, maxAgeSeconds: maxAge };
+}
+
+export const ADMIN_ELEVATION_TTL_MS = 15 * 60 * 1000; // 15 minutes of activity
+
+export async function verifyAdminPasswordCredential(password: string): Promise<boolean> {
+  if (typeof password !== 'string' || !password) return false;
+  const envAdmin =
+    process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim() || '';
+  if (envAdmin) {
+    return verifyEnvCredential(password, envAdmin);
+  }
+  const envSite =
+    process.env.SITE_PASSWORD_HASH?.trim() || process.env.SITE_PASSWORD?.trim() || '';
+  if (envSite) {
+    return verifyEnvCredential(password, envSite);
+  }
+  const claimed = await getClaimedBootstrapHash();
+  if (claimed) {
+    return verifyPassword(password, claimed);
+  }
+  return false;
+}
+
+export interface AdminElevationStatus {
+  elevated: boolean;
+  expired: boolean;
+  expiresAt: string | null;
+  remainingSeconds: number;
+  adminPasswordConfigured: boolean;
+}
+
+/**
+ * Checks whether a session currently holds an active 15-minute admin elevation.
+ * Slides the 15-minute window forward on activity when `touchActivity` is true.
+ */
+export async function verifyAdminElevation(
+  sessionId: string,
+  options?: { nowMs?: number; touchActivity?: boolean },
+): Promise<AdminElevationStatus> {
+  await ensureDatabaseMigrated();
+  const now = options?.nowMs ?? Date.now();
+  const touchActivity = options?.touchActivity ?? true;
+  const adminPasswordConfigured = Boolean(
+    process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim(),
+  );
+
+  const sessionRes = await executeSql<{ id: string; is_admin: boolean }>(
+    `select id, is_admin
+     from sessions
+     where id = $1::uuid
+       and revoked_at is null
+       and expires_at > now()
+     limit 1`,
+    [sessionId],
+  );
+  const sessionRow = sessionRes.rows[0];
+  if (!sessionRow) {
+    return {
+      elevated: false,
+      expired: false,
+      expiresAt: null,
+      remainingSeconds: 0,
+      adminPasswordConfigured,
+    };
+  }
+
+  const settingKey = `security.admin_elevation.${sessionId}`;
+  const elevRes = await executeSql<{ value: string | null }>(
+    'select value from app_settings where key = $1 limit 1',
+    [settingKey],
+  );
+  const rawExpiry = elevRes.rows[0]?.value ? Number(elevRes.rows[0].value) : null;
+
+  if (rawExpiry !== null && Number.isFinite(rawExpiry)) {
+    if (now > rawExpiry) {
+      // Elevation expired after 15 minutes of inactivity
+      await executeSql('update sessions set is_admin = false where id = $1::uuid', [sessionId]);
+      await executeSql('delete from app_settings where key = $1', [settingKey]);
+      return {
+        elevated: false,
+        expired: true,
+        expiresAt: null,
+        remainingSeconds: 0,
+        adminPasswordConfigured,
+      };
+    }
+
+    const nextExpiry = touchActivity ? now + ADMIN_ELEVATION_TTL_MS : rawExpiry;
+    if (touchActivity) {
+      await executeSql(
+        `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+         values ($1, $2, false, 'admin', now())
+         on conflict (key) do update set value = excluded.value, updated_at = now()`,
+        [settingKey, String(nextExpiry)],
+      );
+      if (!sessionRow.is_admin) {
+        await executeSql('update sessions set is_admin = true where id = $1::uuid', [sessionId]);
+      }
+    }
+
+    return {
+      elevated: true,
+      expired: false,
+      expiresAt: new Date(nextExpiry).toISOString(),
+      remainingSeconds: Math.max(0, Math.round((nextExpiry - now) / 1000)),
+      adminPasswordConfigured,
+    };
+  }
+
+  // If ADMIN_PASSWORD_HASH is explicitly configured, require explicit elevation row
+  if (adminPasswordConfigured) {
+    if (sessionRow.is_admin) {
+      const nextExpiry = now + ADMIN_ELEVATION_TTL_MS;
+      await executeSql(
+        `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+         values ($1, $2, false, 'admin', now())
+         on conflict (key) do update set value = excluded.value, updated_at = now()`,
+        [settingKey, String(nextExpiry)],
+      );
+      return {
+        elevated: true,
+        expired: false,
+        expiresAt: new Date(nextExpiry).toISOString(),
+        remainingSeconds: Math.round(ADMIN_ELEVATION_TTL_MS / 1000),
+        adminPasswordConfigured,
+      };
+    }
+    return {
+      elevated: false,
+      expired: false,
+      expiresAt: null,
+      remainingSeconds: 0,
+      adminPasswordConfigured,
+    };
+  }
+
+  // Preview / single-password mode: initialize 15-minute window if session is admin
+  if (sessionRow.is_admin) {
+    const nextExpiry = now + ADMIN_ELEVATION_TTL_MS;
+    await executeSql(
+      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+       values ($1, $2, false, 'admin', now())
+       on conflict (key) do update set value = excluded.value, updated_at = now()`,
+      [settingKey, String(nextExpiry)],
+    );
+    return {
+      elevated: true,
+      expired: false,
+      expiresAt: new Date(nextExpiry).toISOString(),
+      remainingSeconds: Math.round(ADMIN_ELEVATION_TTL_MS / 1000),
+      adminPasswordConfigured,
+    };
+  }
+
+  return {
+    elevated: false,
+    expired: false,
+    expiresAt: null,
+    remainingSeconds: 0,
+    adminPasswordConfigured,
+  };
+}
+
+/**
+ * Elevates an existing site session to admin for 15 minutes of activity by checking
+ * against ADMIN_PASSWORD_HASH. Failed attempts count toward the same subnet lockout.
+ */
+export async function elevateSessionToAdmin(params: {
+  sessionId: string;
+  password: string;
+  rawIp: string;
+  userAgent?: string | null;
+  nowMs?: number;
+}): Promise<{
+  ok: boolean;
+  isLocked?: boolean;
+  attemptsLeft?: number;
+  expiresAt?: string;
+  remainingSeconds?: number;
+  error?: string;
+}> {
+  await ensureDatabaseMigrated();
+  const ip = normalizeInetIp(params.rawIp);
+
+  if (await isDatabaseIpBlocked(ip)) {
+    return {
+      ok: false,
+      isLocked: true,
+      attemptsLeft: 0,
+      error: 'This network subnet is temporarily locked due to repeated failed attempts.',
+    };
+  }
+
+  const valid = await verifyAdminPasswordCredential(params.password);
+  if (!valid) {
+    const failure = await recordDatabaseLoginFailure(ip, params.userAgent ?? null, 'admin');
+    return {
+      ok: false,
+      isLocked: failure.isLocked,
+      attemptsLeft: failure.attemptsLeft,
+      error: failure.isLocked
+        ? 'Too many failed admin attempts. Subnet is now locked.'
+        : 'Incorrect admin password.',
+    };
+  }
+
+  const now = params.nowMs ?? Date.now();
+  const elevatedUntil = now + ADMIN_ELEVATION_TTL_MS;
+  const settingKey = `security.admin_elevation.${params.sessionId}`;
+
+  await executeSql('select register_login_success($1::inet)', [ip]);
+  await executeSql(
+    `insert into auth_attempts (ip, subnet, success, scope, user_agent)
+     values (
+       $1::inet,
+       network(set_masklen($1::inet, case when family($1::inet) = 4 then 24 else 64 end)),
+       true,
+       'admin',
+       $2
+     )`,
+    [ip, params.userAgent ?? null],
+  );
+  await executeSql('update sessions set is_admin = true where id = $1::uuid', [params.sessionId]);
+  await executeSql(
+    `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+     values ($1, $2, false, 'admin', now())
+     on conflict (key) do update set value = excluded.value, updated_at = now()`,
+    [settingKey, String(elevatedUntil)],
+  );
+
+  await writeDatabaseAuditLog({
+    actor: 'admin',
+    action: 'auth.admin_elevated',
+    target: params.sessionId,
+    meta: { ttlMinutes: 15 },
+    ip,
+  });
+
+  return {
+    ok: true,
+    expiresAt: new Date(elevatedUntil).toISOString(),
+    remainingSeconds: Math.round(ADMIN_ELEVATION_TTL_MS / 1000),
+  };
+}
+
+export async function revokeAdminElevation(
+  sessionId: string,
+  rawIp?: string | null,
+): Promise<void> {
+  await ensureDatabaseMigrated();
+  await executeSql('update sessions set is_admin = false where id = $1::uuid', [sessionId]);
+  await executeSql('delete from app_settings where key = $1', [
+    `security.admin_elevation.${sessionId}`,
+  ]);
+  await writeDatabaseAuditLog({
+    actor: 'admin',
+    action: 'auth.admin_elevation_dropped',
+    target: sessionId,
+    ip: rawIp ? normalizeInetIp(rawIp) : null,
+  });
 }
 
 /**
@@ -477,6 +747,9 @@ export async function revokeDatabaseSession(
       'update sessions set revoked_at = now() where id = $1::uuid and revoked_at is null',
       [sid],
     );
+    await executeSql('delete from app_settings where key = $1', [
+      `security.admin_elevation.${sid}`,
+    ]);
     await writeDatabaseAuditLog({
       actor: 'session',
       action: 'auth.logout',
@@ -666,7 +939,8 @@ export async function verifyDatabaseSession(
 }
 
 /**
- * Optional AES-256-GCM server-side configuration encryption using CONFIG_ENCRYPTION_KEY.
+ * AES-256-GCM server-side configuration encryption using CONFIG_ENCRYPTION_KEY.
+ * Format: `v1:iv:tag:ciphertext`
  */
 export function encryptServerConfig(plaintext: string): string {
   const keyB64 = process.env.CONFIG_ENCRYPTION_KEY?.trim();
@@ -677,7 +951,7 @@ export function encryptServerConfig(plaintext: string): string {
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return `v1.${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+  return `v1:${iv.toString('base64url')}:${tag.toString('base64url')}:${encrypted.toString('base64url')}`;
 }
 
 export function decryptServerConfig(envelope: string): string {
@@ -685,7 +959,7 @@ export function decryptServerConfig(envelope: string): string {
   if (!keyB64) throw new Error('CONFIG_ENCRYPTION_KEY is not configured.');
   const key = Buffer.from(keyB64, 'base64');
   if (key.length !== 32) throw new Error('CONFIG_ENCRYPTION_KEY must decode to 32 bytes.');
-  const parts = envelope.split('.');
+  const parts = envelope.includes(':') ? envelope.split(':') : envelope.split('.');
   if (parts.length !== 4 || parts[0] !== 'v1') throw new Error('Invalid encrypted config envelope.');
   const iv = Buffer.from(parts[1], 'base64url');
   const tag = Buffer.from(parts[2], 'base64url');

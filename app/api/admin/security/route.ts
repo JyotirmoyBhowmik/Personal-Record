@@ -6,6 +6,7 @@ import { getNextClientIp } from '../../../../src/lib/api-guard';
 import {
   getSecurityGateConfig,
   hashPassword,
+  verifyAdminElevation,
   verifyDatabaseSession,
   verifySameOriginRequest,
   writeDatabaseAuditLog,
@@ -63,11 +64,12 @@ export async function GET(request: NextRequest) {
         id: string;
         is_admin: boolean;
         ip: string | null;
+        user_agent: string | null;
         created_at: string;
         expires_at: string;
         revoked_at: string | null;
       }>(
-        'select id, is_admin, ip::text as ip, created_at, expires_at, revoked_at from sessions order by created_at desc limit 20',
+        'select id, is_admin, ip::text as ip, user_agent, created_at, expires_at, revoked_at from sessions order by created_at desc limit 30',
       ),
       executeSql<{ value: string | null }>(
         'select value from app_settings where key = $1 limit 1',
@@ -93,6 +95,7 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
+      currentSessionId: session.id,
       config,
       ipAllowlist: allowlistRes.rows,
       ipBlocks: blocksRes.rows,
@@ -121,9 +124,16 @@ export async function POST(request: NextRequest) {
       { status: 401, headers: { 'Cache-Control': 'no-store' } },
     );
   }
-  if (Boolean(process.env.ADMIN_PASSWORD_HASH?.trim()) && !session.isAdmin) {
+
+  const elevation = await verifyAdminElevation(session.id, { touchActivity: true });
+  if (!elevation.elevated) {
     return NextResponse.json(
-      { error: 'Admin password required.' },
+      {
+        error: elevation.expired
+          ? 'Your 15-minute admin elevation expired due to inactivity. Re-enter the admin password.'
+          : 'Admin password elevation required (15-minute session).',
+        requiresElevation: true,
+      },
       { status: 403, headers: { 'Cache-Control': 'no-store' } },
     );
   }
@@ -154,7 +164,7 @@ export async function POST(request: NextRequest) {
       [subnet, label],
     );
     await writeDatabaseAuditLog({
-      actor: session.role,
+      actor: 'admin',
       action: 'security.allowlist_add',
       target: subnet,
       meta: { label },
@@ -167,7 +177,7 @@ export async function POST(request: NextRequest) {
     const subnet = String(body.subnet || '').trim();
     await executeSql('delete from ip_allowlist where subnet = $1::cidr', [subnet]);
     await writeDatabaseAuditLog({
-      actor: session.role,
+      actor: 'admin',
       action: 'security.allowlist_remove',
       target: subnet,
       ip,
@@ -179,13 +189,51 @@ export async function POST(request: NextRequest) {
     const subnet = String(body.subnet || '').trim();
     const result = await unlockBlockedSubnet(subnet, 'admin-security-ui');
     await writeDatabaseAuditLog({
-      actor: session.role,
+      actor: 'admin',
       action: 'security.subnet_unlock',
       target: subnet,
       meta: { released: result.released },
       ip,
     });
     return NextResponse.json({ ok: true, ...result });
+  }
+
+  if (action === 'revoke-session') {
+    const targetSessionId = String(body.sessionId || '').trim();
+    if (!targetSessionId) {
+      return NextResponse.json({ error: 'Session ID is required.' }, { status: 400 });
+    }
+    await executeSql(
+      'update sessions set revoked_at = now() where id = $1::uuid and revoked_at is null',
+      [targetSessionId],
+    );
+    await executeSql('delete from app_settings where key = $1', [
+      `security.admin_elevation.${targetSessionId}`,
+    ]);
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'security.session_revoked',
+      target: targetSessionId,
+      ip,
+    });
+    return NextResponse.json({ ok: true, sessionId: targetSessionId });
+  }
+
+  if (action === 'revoke-all-sessions') {
+    const res = await executeSql(
+      'update sessions set revoked_at = now() where revoked_at is null',
+    );
+    await executeSql(
+      `delete from app_settings where key like 'security.admin_elevation.%'`,
+    );
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'security.sign_out_everywhere',
+      target: 'sessions',
+      meta: { revokedCount: res.rowCount },
+      ip,
+    });
+    return NextResponse.json({ ok: true, revokedCount: res.rowCount });
   }
 
   if (action === 'update-config') {
@@ -233,20 +281,20 @@ export async function POST(request: NextRequest) {
     for (const [key, value] of updates) {
       await executeSql(
         `insert into app_settings (key, value, is_secret, updated_by, updated_at)
-         values ($1, $2, false, $3, now())
+         values ($1, $2, false, 'admin', now())
          on conflict (key) do update set
            value = excluded.value,
            updated_by = excluded.updated_by,
            updated_at = now()`,
-        [key, value, session.role],
+        [key, value],
       );
     }
 
     await writeDatabaseAuditLog({
-      actor: session.role,
+      actor: 'admin',
       action: 'security.update_config',
       target: 'app_settings',
-      meta: Object.fromEntries(updates),
+      meta: { keys: updates.map(([k]) => k) },
       ip,
     });
 
@@ -286,16 +334,16 @@ export async function POST(request: NextRequest) {
 
     await executeSql(
       `insert into app_settings (key, value, is_secret, updated_by, updated_at)
-       values ('security.ingest_device_tokens', $1, true, $2, now())
+       values ('security.ingest_device_tokens', $1, true, 'admin', now())
        on conflict (key) do update set
          value = excluded.value,
          updated_by = excluded.updated_by,
          updated_at = now()`,
-      [JSON.stringify(list), session.role],
+      [JSON.stringify(list)],
     );
 
     await writeDatabaseAuditLog({
-      actor: session.role,
+      actor: 'admin',
       action: 'security.device_token_create',
       target: newRecord.id,
       meta: { label, endpoint },
@@ -330,13 +378,19 @@ export async function POST(request: NextRequest) {
     const filtered = list.filter((d) => d.id !== deviceId);
     await executeSql(
       `insert into app_settings (key, value, is_secret, updated_by, updated_at)
-       values ('security.ingest_device_tokens', $1, true, $2, now())
+       values ('security.ingest_device_tokens', $1, true, 'admin', now())
        on conflict (key) do update set
          value = excluded.value,
          updated_by = excluded.updated_by,
          updated_at = now()`,
-      [JSON.stringify(filtered), session.role],
+      [JSON.stringify(filtered)],
     );
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'security.device_token_revoke',
+      target: deviceId,
+      ip,
+    });
     return NextResponse.json({ ok: true, deviceId });
   }
 

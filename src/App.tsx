@@ -359,6 +359,7 @@ export default function App() {
                 <Route path="/admin/security" element={<AdminModulesPage />} />
                 <Route path="/admin/data" element={<AdminModulesPage />} />
                 <Route path="/admin/audit-log" element={<AdminModulesPage />} />
+                <Route path="/admin/reference-data" element={<AdminModulesPage />} />
 
                 {/* Planned Module Slots */}
                 {PLANNED_MODULES.map((mod) => (

@@ -1064,56 +1064,56 @@ export const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     id: 'admin-dashboard',
     title: 'Dashboard',
     route: '/admin',
-    description: 'Platform overview, active modules, and storage health.',
+    description: 'DB connectivity, last cron run, outbox queue, active IP blocks, sessions, and version.',
     icon: LayoutDashboard,
     order: 1,
-  },
-  {
-    id: 'admin-settings',
-    title: 'Settings',
-    route: '/admin/settings',
-    description: 'General appearance, theme, and local preferences.',
-    icon: Settings,
-    order: 2,
   },
   {
     id: 'admin-alerts',
     title: 'Email & Alerts',
     route: '/admin/email-alerts',
-    description: 'Resend notification webhooks, reminder offsets, and digest schedules.',
+    description: 'SMTP & Resend providers, Gmail App Password guide, channels, alert rules, and quiet hours.',
     icon: BellRing,
-    order: 3,
+    order: 2,
   },
   {
     id: 'admin-security',
     title: 'Security',
     route: '/admin/security',
-    description: 'Vault PIN lock, AES-GCM encryption status, and session controls.',
+    description: 'Subnet lockout policy, IP allowlist, active blocks, auth attempts, sessions, and gate exceptions.',
     icon: ShieldCheck,
-    order: 4,
+    order: 3,
   },
   {
     id: 'admin-modules',
     title: 'Modules',
     route: '/admin/modules',
-    description: 'Enable/disable modules, inspect registry metadata, and view sensitivity flags.',
+    description: 'Enable/disable, reorder, move between groups, pin to Home, and mark sensitive.',
     icon: Boxes,
-    order: 5,
+    order: 4,
   },
   {
     id: 'admin-data',
     title: 'Data',
     route: '/admin/data',
-    description: 'Versioned JSON backup export, dry-run restore, and IndexedDB storage management.',
+    description: 'Versioned JSON ZIP export, dry-run import, per-table Postgres stats, migrations, and trash purge.',
     icon: Database,
-    order: 6,
+    order: 5,
   },
   {
     id: 'admin-audit',
     title: 'Audit Log',
     route: '/admin/audit-log',
-    description: 'Chronological record of backup exports, module toggles, and sensitive actions.',
+    description: 'Filter by actor, action, and date range; export chronological audit trail to CSV.',
     icon: ScrollText,
+    order: 6,
+  },
+  {
+    id: 'admin-reference-data',
+    title: 'Reference Data',
+    route: '/admin/reference-data',
+    description: 'Indian tax slabs, Cess & 87A rebate, GST rates, IaC cloud pricing, and scanner pattern libraries.',
+    icon: FileSpreadsheet,
     order: 7,
   },
 ];
@@ -1209,11 +1209,43 @@ export function findRegistryEntryByRouteOrId(idOrRoute: string): RegistryEntry |
 }
 
 const DISABLED_MODULES_KEY = 'registry:disabledModuleIds';
+const MODULE_OVERRIDES_KEY = 'registry:moduleOverrides';
+
+export interface ModuleOverrideEntry {
+  enabled?: boolean;
+  order?: number;
+  group?: TargetGroupId;
+  pinned?: boolean;
+  sensitive?: boolean;
+}
+
+export async function getModuleOverridesMap(): Promise<Record<string, ModuleOverrideEntry>> {
+  try {
+    const map = await getSetting<Record<string, ModuleOverrideEntry>>(MODULE_OVERRIDES_KEY, {});
+    return map && typeof map === 'object' ? map : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function setModuleOverridesMap(
+  overrides: Record<string, ModuleOverrideEntry>,
+): Promise<void> {
+  await setSetting(MODULE_OVERRIDES_KEY, overrides);
+}
 
 export async function getDisabledModuleIds(): Promise<Set<string>> {
   try {
-    const list = await getSetting<string[]>(DISABLED_MODULES_KEY, []);
-    return new Set(Array.isArray(list) ? list : []);
+    const [list, overrides] = await Promise.all([
+      getSetting<string[]>(DISABLED_MODULES_KEY, []),
+      getModuleOverridesMap(),
+    ]);
+    const set = new Set(Array.isArray(list) ? list : []);
+    for (const [modId, ov] of Object.entries(overrides)) {
+      if (ov.enabled === false) set.add(modId);
+      if (ov.enabled === true) set.delete(modId);
+    }
+    return set;
   } catch {
     return new Set();
   }

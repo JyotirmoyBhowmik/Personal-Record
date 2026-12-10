@@ -7,6 +7,7 @@ import {
   getSecurityGateConfig,
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
+import { runDailyAlertScanAndDigest } from '../../../../src/lib/outbox-worker';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -46,14 +47,28 @@ async function handleCronRequest(
 
   await ensureDatabaseMigrated();
   const { task } = await context.params;
-  const taskName = (task?.[0] || 'maintenance').toLowerCase();
+  const taskName = (task?.[0] || 'daily').toLowerCase();
 
-  // Prune expired sessions and released/expired IP blocks older than 30 days
+  // Prune expired sessions
   const expiredSessions = await executeSql(
     `update sessions
      set revoked_at = now()
      where revoked_at is null and expires_at <= now()`,
   );
+
+  if (taskName === 'daily') {
+    const digestResult = await runDailyAlertScanAndDigest({ ip });
+    return NextResponse.json(
+      {
+        ok: true,
+        task: 'daily',
+        expiredSessionsRevoked: expiredSessions.rowCount,
+        ...digestResult,
+        executedAt: digestResult.scannedAt,
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
 
   await writeDatabaseAuditLog({
     actor: 'cron',

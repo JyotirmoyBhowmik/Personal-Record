@@ -94,3 +94,24 @@ Sign in from another network (e.g., mobile hotspot or home fiber), open `/admin/
 - **Explicit Exceptions (`/api/cron/*`, `/api/ingest/*`, `/book/<slug>`):**
   - Only `/api/cron/*` (protected by `CRON_SECRET` Bearer authentication) is enabled by default.
   - `/api/ingest/*` (protected by salted `scrypt` per-device tokens + per-IP/per-device rate limits) and `/book/<slug>` (protected by rate limits + Cloudflare Turnstile / hCaptcha) default to **OFF** and must be explicitly enabled in `/admin/security`.
+
+---
+
+## 6. Admin Area (`/admin`), 15-Minute Elevation & Settings Security
+
+1. **15-Minute Sliding Admin Elevation (`/api/admin/elevate`):**
+   - Accessing `/admin` requires both a valid site session AND a second password checked against `ADMIN_PASSWORD_HASH`.
+   - Elevation is recorded on `sessions.is_admin` with a **15-minute sliding activity window** (`security.admin_elevation.<sid>`). After 15 minutes of inactivity, elevation automatically expires and drops `sessions.is_admin = false`.
+   - Failed admin elevation attempts count toward the same `/24` IPv4 and `/64` IPv6 subnet lockout (`register_login_failure`).
+
+2. **Settings Precedence & AES-256-GCM Secret Encryption (`src/lib/admin-settings.ts`):**
+   - Every setting resolves in strict precedence order: **`database (app_settings)` $\rightarrow$ `environment variable` $\rightarrow$ `built-in default`**, and the UI displays a badge (`source: db`, `source: env`, or `source: default`) for every value.
+   - Secrets stored in `app_settings` (SMTP password, Resend API key, Telegram Bot token) are encrypted at rest using **AES-256-GCM** with `CONFIG_ENCRYPTION_KEY` in `v1:iv:tag:ciphertext` format.
+   - Secrets are **write-only** in the UI and masked on every API response (`"set (••ab)"` or `"not set"`).
+   - Environment-only keys (`DATABASE_URL`, `SESSION_SECRET`, `SITE_PASSWORD_HASH`, `ADMIN_PASSWORD_HASH`, `CONFIG_ENCRYPTION_KEY`, `CRON_SECRET`) are rejected from ever being written to `app_settings` and are displayed as read-only status badges.
+   - Every configuration change writes an immutable `audit_log` entry recording **key names only, never secret values**.
+
+3. **Daily Cron (`/api/cron/daily`) & Resilient Outbox Worker (`src/lib/outbox-worker.ts`):**
+   - Configured in `vercel.json` (`"schedule": "30 2 * * *"` / 08:00 IST) and protected by `CRON_SECRET` Bearer authentication.
+   - Scans certificate/domain/document/warranty expiries, subscription & credit card due dates, overdue maintenance & DR drills, appointments, and low stock across Postgres tables, enqueues digest notifications in `notifications_outbox`, and dispatches via SMTP (`nodemailer`) or Resend with exponential backoff (`60s -> 300s -> 900s -> 3600s`) and credential-redacted `last_error` reporting.
+
