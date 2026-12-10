@@ -172,28 +172,55 @@ describe('301 Permanent Redirects for All 33 Legacy Routes', () => {
   });
 
   it('emits HTTP 301 Permanent Redirect from proxy.ts for legacy routes', async () => {
-    const req1 = new NextRequest('https://personal.jyotirmoyb.com/personal/subscriptions?new=1');
-    const res1 = await proxy(req1);
-    expect(res1.status).toBe(301);
-    expect(res1.headers.get('location')).toBe(
-      'https://personal.jyotirmoyb.com/personal/money/bills/subscriptions?new=1',
-    );
+    const origSiteHash = process.env.SITE_PASSWORD_HASH;
+    const origAdminHash = process.env.ADMIN_PASSWORD_HASH;
+    const origSessionSecret = process.env.SESSION_SECRET;
+    const origConfigEncKey = process.env.CONFIG_ENCRYPTION_KEY;
+    const origDatabaseUrl = process.env.DATABASE_URL;
+    try {
+      const validSalt = Buffer.alloc(16, 1).toString('base64');
+      const validDerived = Buffer.alloc(32, 2).toString('base64');
+      const validDerivedAdmin = Buffer.alloc(32, 3).toString('base64');
+      process.env.SITE_PASSWORD_HASH = `scrypt$16384$8$1$${validSalt}$${validDerived}`;
+      process.env.ADMIN_PASSWORD_HASH = `scrypt$16384$8$1$${validSalt}$${validDerivedAdmin}`;
+      process.env.SESSION_SECRET = 'restructure_test_session_secret_32_chars';
+      process.env.CONFIG_ENCRYPTION_KEY = Buffer.alloc(32, 4).toString('base64');
+      process.env.DATABASE_URL = 'postgresql://pglite@pglite.local:5432/personal_record';
 
-    const req2 = new NextRequest('https://personal.jyotirmoyb.com/personal/utility-meters');
-    const res2 = await proxy(req2);
-    expect(res2.status).toBe(301);
-    expect(res2.headers.get('location')).toBe(
-      'https://personal.jyotirmoyb.com/personal/money/bills/utilities',
-    );
+      const req1 = new NextRequest('https://personal.jyotirmoyb.com/personal/subscriptions?new=1');
+      const res1 = await proxy(req1);
+      expect(res1.status).toBe(301);
+      expect(res1.headers.get('location')).toBe(
+        'https://personal.jyotirmoyb.com/personal/money/bills/subscriptions?new=1',
+      );
 
-    const req3 = new NextRequest(
-      'https://personal.jyotirmoyb.com/professional/config-log-analyzer',
-    );
-    const res3 = await proxy(req3);
-    expect(res3.status).toBe(301);
-    expect(res3.headers.get('location')).toBe(
-      'https://personal.jyotirmoyb.com/professional/network-security/config-log-analyzer',
-    );
+      const req2 = new NextRequest('https://personal.jyotirmoyb.com/personal/utility-meters');
+      const res2 = await proxy(req2);
+      expect(res2.status).toBe(301);
+      expect(res2.headers.get('location')).toBe(
+        'https://personal.jyotirmoyb.com/personal/money/bills/utilities',
+      );
+
+      const req3 = new NextRequest(
+        'https://personal.jyotirmoyb.com/professional/config-log-analyzer',
+      );
+      const res3 = await proxy(req3);
+      expect(res3.status).toBe(301);
+      expect(res3.headers.get('location')).toBe(
+        'https://personal.jyotirmoyb.com/professional/network-security/config-log-analyzer',
+      );
+    } finally {
+      if (origSiteHash === undefined) delete process.env.SITE_PASSWORD_HASH;
+      else process.env.SITE_PASSWORD_HASH = origSiteHash;
+      if (origAdminHash === undefined) delete process.env.ADMIN_PASSWORD_HASH;
+      else process.env.ADMIN_PASSWORD_HASH = origAdminHash;
+      if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = origSessionSecret;
+      if (origConfigEncKey === undefined) delete process.env.CONFIG_ENCRYPTION_KEY;
+      else process.env.CONFIG_ENCRYPTION_KEY = origConfigEncKey;
+      if (origDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = origDatabaseUrl;
+    }
   });
 });
 
@@ -347,8 +374,20 @@ describe('Shared Engines (src/core/engines.ts) & Global Search', () => {
     expect(diag.totalTables).toBe(13);
 
     const origSiteHash = process.env.SITE_PASSWORD_HASH;
+    const origAdminHash = process.env.ADMIN_PASSWORD_HASH;
+    const origSessionSecret = process.env.SESSION_SECRET;
+    const origConfigEncKey = process.env.CONFIG_ENCRYPTION_KEY;
+    const origDatabaseUrl = process.env.DATABASE_URL;
     try {
-      process.env.SITE_PASSWORD_HASH = 'scrypt$16384$8$1$salt$hash';
+      const validSalt = Buffer.alloc(16, 1).toString('base64');
+      const validDerived = Buffer.alloc(32, 2).toString('base64');
+      const validDerivedAdmin = Buffer.alloc(32, 3).toString('base64');
+      process.env.SITE_PASSWORD_HASH = `scrypt$16384$8$1$${validSalt}$${validDerived}`;
+      process.env.ADMIN_PASSWORD_HASH = `scrypt$16384$8$1$${validSalt}$${validDerivedAdmin}`;
+      process.env.SESSION_SECRET = 'restructure_test_session_secret_32_chars';
+      process.env.CONFIG_ENCRYPTION_KEY = Buffer.alloc(32, 4).toString('base64');
+      process.env.DATABASE_URL = 'postgresql://pglite@pglite.local:5432/personal_record';
+
       expect(isPasswordGateEnforced()).toBe(true);
 
       const pageReq = new NextRequest('https://personal.jyotirmoyb.com/personal/money/bills');
@@ -362,6 +401,14 @@ describe('Shared Engines (src/core/engines.ts) & Global Search', () => {
     } finally {
       if (origSiteHash === undefined) delete process.env.SITE_PASSWORD_HASH;
       else process.env.SITE_PASSWORD_HASH = origSiteHash;
+      if (origAdminHash === undefined) delete process.env.ADMIN_PASSWORD_HASH;
+      else process.env.ADMIN_PASSWORD_HASH = origAdminHash;
+      if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = origSessionSecret;
+      if (origConfigEncKey === undefined) delete process.env.CONFIG_ENCRYPTION_KEY;
+      else process.env.CONFIG_ENCRYPTION_KEY = origConfigEncKey;
+      if (origDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = origDatabaseUrl;
     }
   });
 });

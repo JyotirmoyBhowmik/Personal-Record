@@ -9,8 +9,9 @@ import {
   verifySessionToken,
 } from './auth-token';
 import { deriveClientSubnet, normalizeInetIp } from './ip-subnet';
-import { executeSql } from '../db/index';
+import { executeSql, getNeonDatabaseUrl } from '../db/index';
 import { ensureDatabaseMigrated } from '../db/migrate';
+import { isLocalDevNoGateAllowed } from './gate-decision';
 
 export { deriveClientSubnet, normalizeInetIp };
 
@@ -90,11 +91,7 @@ export async function verifyPassword(password: string, storedHash: string): Prom
 }
 
 function hasExternalDatabaseUrl(): boolean {
-  return Boolean(
-    process.env.DATABASE_URL?.trim() ||
-      process.env.DATABASE_URL_POOLED?.trim() ||
-      process.env.POSTGRES_URL?.trim(),
-  );
+  return getNeonDatabaseUrl() !== null;
 }
 
 async function getClaimedBootstrapHash(): Promise<string | null> {
@@ -314,7 +311,7 @@ export async function getSecurityGateConfig(): Promise<SecurityGateConfig> {
  */
 export async function isDatabaseIpBlocked(rawIp: string): Promise<boolean> {
   const ip = normalizeInetIp(rawIp);
-  const directUrl = process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim();
+  const directUrl = getNeonDatabaseUrl(false);
   if (directUrl) {
     try {
       const sql = neon(directUrl);
@@ -848,23 +845,30 @@ export interface VerifiedDbSession {
 }
 
 export function isGateEnforcedInEnv(): boolean {
-  const rawFlag = process.env.ENFORCE_PASSWORD_GATE?.trim().toLowerCase();
-  if (rawFlag === 'true' || rawFlag === '1' || rawFlag === 'yes' || rawFlag === 'on') {
-    return true;
-  }
-  const siteHash =
-    process.env.SITE_PASSWORD_HASH?.trim() || process.env.SITE_PASSWORD?.trim() || '';
-  const adminHash =
-    process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim() || '';
-  const hasAnyCredential = Boolean(siteHash || adminHash);
+  return !isLocalDevNoGateAllowed(process.env);
+}
 
-  if (process.env.VERCEL === '1' || process.env.VERCEL_ENV) {
-    return true;
-  }
-  if (rawFlag === 'false' || rawFlag === '0' || rawFlag === 'off') {
+export async function isDatabaseSessionActive(sessionId: string): Promise<boolean> {
+  if (!sessionId || typeof sessionId !== 'string') return false;
+  await ensureDatabaseMigrated();
+  const res = await executeSql<{ id: string }>(
+    `select id from sessions
+     where id = $1::uuid
+       and revoked_at is null
+       and expires_at > now()
+     limit 1`,
+    [sessionId],
+  );
+  return res.rows.length > 0;
+}
+
+export async function isPublicBookingExceptionEnabled(): Promise<boolean> {
+  try {
+    const cfg = await getSecurityGateConfig();
+    return Boolean(cfg.publicBookingExceptionEnabled);
+  } catch {
     return false;
   }
-  return hasAnyCredential;
 }
 
 /**

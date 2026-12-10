@@ -21,7 +21,9 @@ import { deriveClientSubnet, getTrustedClientIp } from '../src/lib/ip-subnet';
 describe('Site-Wide Password Gate, Subnet Lockout & Security Exceptions', () => {
   const origSiteHash = process.env.SITE_PASSWORD_HASH;
   const origAdminHash = process.env.ADMIN_PASSWORD_HASH;
-  const origEnforce = process.env.ENFORCE_PASSWORD_GATE;
+  const origSessionSecret = process.env.SESSION_SECRET;
+  const origConfigEncKey = process.env.CONFIG_ENCRYPTION_KEY;
+  const origDatabaseUrl = process.env.DATABASE_URL;
   const origDelay = process.env.LOGIN_FIXED_DELAY_MS;
   const origCronSecret = process.env.CRON_SECRET;
 
@@ -37,7 +39,9 @@ describe('Site-Wide Password Gate, Subnet Lockout & Security Exceptions', () => 
   beforeEach(async () => {
     process.env.SITE_PASSWORD_HASH = validSiteHash;
     process.env.ADMIN_PASSWORD_HASH = validAdminHash;
-    process.env.ENFORCE_PASSWORD_GATE = 'true';
+    process.env.SESSION_SECRET = 'test_session_secret_32_characters_minimum_ok';
+    process.env.CONFIG_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString('base64');
+    process.env.DATABASE_URL = 'postgresql://pglite@pglite.local:5432/personal_record';
     process.env.LOGIN_FIXED_DELAY_MS = '10'; // fast deterministic test execution
     process.env.CRON_SECRET = 'cron_secret_test_token_1234567890';
 
@@ -52,8 +56,12 @@ describe('Site-Wide Password Gate, Subnet Lockout & Security Exceptions', () => 
     else process.env.SITE_PASSWORD_HASH = origSiteHash;
     if (origAdminHash === undefined) delete process.env.ADMIN_PASSWORD_HASH;
     else process.env.ADMIN_PASSWORD_HASH = origAdminHash;
-    if (origEnforce === undefined) delete process.env.ENFORCE_PASSWORD_GATE;
-    else process.env.ENFORCE_PASSWORD_GATE = origEnforce;
+    if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;
+    else process.env.SESSION_SECRET = origSessionSecret;
+    if (origConfigEncKey === undefined) delete process.env.CONFIG_ENCRYPTION_KEY;
+    else process.env.CONFIG_ENCRYPTION_KEY = origConfigEncKey;
+    if (origDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = origDatabaseUrl;
     if (origDelay === undefined) delete process.env.LOGIN_FIXED_DELAY_MS;
     else process.env.LOGIN_FIXED_DELAY_MS = origDelay;
     if (origCronSecret === undefined) delete process.env.CRON_SECRET;

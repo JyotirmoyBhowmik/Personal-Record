@@ -29,7 +29,11 @@ export function getNeonDatabaseUrl(preferPooled = true): string | null {
     process.env.POSTGRES_URL_NON_POOLING?.trim() ||
     '';
   const chosen = preferPooled ? pooled || direct : direct || pooled;
-  return chosen || null;
+  if (!chosen) return null;
+  if (!process.env.VERCEL && !process.env.VERCEL_ENV && chosen.includes('@pglite.local')) {
+    return null;
+  }
+  return chosen;
 }
 
 export function isNeonConfigured(): boolean {

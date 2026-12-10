@@ -31,7 +31,9 @@ import { db, saveModuleData } from '../src/lib/db';
 describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore & End-to-End Smoke Suite', () => {
   const origSiteHash = process.env.SITE_PASSWORD_HASH;
   const origAdminHash = process.env.ADMIN_PASSWORD_HASH;
-  const origEnforce = process.env.ENFORCE_PASSWORD_GATE;
+  const origSessionSecret = process.env.SESSION_SECRET;
+  const origConfigEncKey = process.env.CONFIG_ENCRYPTION_KEY;
+  const origDatabaseUrl = process.env.DATABASE_URL;
   const origDelay = process.env.LOGIN_FIXED_DELAY_MS;
 
   let validSiteHash = '';
@@ -46,7 +48,9 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
   beforeEach(async () => {
     process.env.SITE_PASSWORD_HASH = validSiteHash;
     process.env.ADMIN_PASSWORD_HASH = validAdminHash;
-    process.env.ENFORCE_PASSWORD_GATE = 'true';
+    process.env.SESSION_SECRET = 'golive_session_secret_32_characters_minimum';
+    process.env.CONFIG_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+    process.env.DATABASE_URL = 'postgresql://pglite@pglite.local:5432/personal_record';
     process.env.LOGIN_FIXED_DELAY_MS = '5';
 
     await executeSql('delete from ip_failures');
@@ -60,8 +64,12 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
     else process.env.SITE_PASSWORD_HASH = origSiteHash;
     if (origAdminHash === undefined) delete process.env.ADMIN_PASSWORD_HASH;
     else process.env.ADMIN_PASSWORD_HASH = origAdminHash;
-    if (origEnforce === undefined) delete process.env.ENFORCE_PASSWORD_GATE;
-    else process.env.ENFORCE_PASSWORD_GATE = origEnforce;
+    if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;
+    else process.env.SESSION_SECRET = origSessionSecret;
+    if (origConfigEncKey === undefined) delete process.env.CONFIG_ENCRYPTION_KEY;
+    else process.env.CONFIG_ENCRYPTION_KEY = origConfigEncKey;
+    if (origDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = origDatabaseUrl;
     if (origDelay === undefined) delete process.env.LOGIN_FIXED_DELAY_MS;
     else process.env.LOGIN_FIXED_DELAY_MS = origDelay;
   });
@@ -255,7 +263,6 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
     // Identical SITE_PASSWORD_HASH and ADMIN_PASSWORD_HASH fail distinctness check
     const sameHashReport = verifyEnvAndHashes({
       DATABASE_URL: 'postgresql://neondb_owner:secret@ep-main.ap-southeast-1.aws.neon.tech/neondb',
-      ENFORCE_PASSWORD_GATE: 'true',
       SITE_PASSWORD_HASH: validSiteHash,
       ADMIN_PASSWORD_HASH: validSiteHash,
       SESSION_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
@@ -266,7 +273,6 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
 
     const distinctReport = verifyEnvAndHashes({
       DATABASE_URL: 'postgresql://neondb_owner:secret@ep-main.ap-southeast-1.aws.neon.tech/neondb',
-      ENFORCE_PASSWORD_GATE: 'true\n',
       SITE_PASSWORD_HASH: validSiteHash,
       ADMIN_PASSWORD_HASH: validAdminHash,
       SESSION_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
@@ -274,9 +280,6 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
       CRON_SECRET: 'cron_secret_32_chars_minimum_ok_12',
     });
     expect(distinctReport.allValid).toBe(true);
-
-    // Gate enforces even when ENFORCE_PASSWORD_GATE has trailing newline or VERCEL='1'
-    process.env.ENFORCE_PASSWORD_GATE = 'true\n';
     expect(isPasswordGateEnforced()).toBe(true);
   });
 

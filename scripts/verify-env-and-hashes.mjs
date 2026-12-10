@@ -79,7 +79,6 @@ export function verifyEnvAndHashes(envMap) {
 
   const requiredNames = [
     'DATABASE_URL',
-    'ENFORCE_PASSWORD_GATE',
     'SITE_PASSWORD_HASH',
     'ADMIN_PASSWORD_HASH',
     'SESSION_SECRET',
@@ -100,14 +99,6 @@ export function verifyEnvAndHashes(envMap) {
         name,
         status: ok ? 'PASS' : 'FAIL',
         detail: ok ? 'valid PostgreSQL URI scheme' : 'must start with postgres:// or postgresql://',
-      });
-    } else if (name === 'ENFORCE_PASSWORD_GATE') {
-      const low = val.toLowerCase();
-      const ok = low === 'true' || low === '1' || low === 'yes' || low === 'on';
-      results.push({
-        name,
-        status: ok ? 'PASS' : 'FAIL',
-        detail: ok ? 'gate enabled' : 'must be set to "true"',
       });
     } else if (name === 'SITE_PASSWORD_HASH' || name === 'ADMIN_PASSWORD_HASH') {
       const check = validateScryptHashFormat(val);
