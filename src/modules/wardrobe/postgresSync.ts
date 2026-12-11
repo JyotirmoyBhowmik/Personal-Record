@@ -468,19 +468,33 @@ export async function syncWardrobeWishlistToPostgres(wish: WardrobeWishlistItem)
   await syncRecordToPostgresApi('wardrobe-wishlist', mapWardrobeWishlistToPgPayload(wish));
 }
 
-export async function hydrateWardrobeFromPostgres(): Promise<void> {
-  if (!canSyncWithServer()) return;
+export async function fetchWardrobeCollectionsFromPostgres(): Promise<{
+  items: WardrobeItem[] | null;
+  outfits: Outfit[] | null;
+  wearLogs: WearLog[] | null;
+  wishlist: WardrobeWishlistItem[] | null;
+}> {
+  if (!canSyncWithServer()) {
+    return { items: null, outfits: null, wearLogs: null, wishlist: null };
+  }
   const [pgItems, pgOutfits, pgWearLogs, pgWishlist] = await Promise.all([
     fetchCollectionFromPostgresApi('wardrobe'),
     fetchCollectionFromPostgresApi('wardrobe-outfits'),
     fetchCollectionFromPostgresApi('wardrobe-wear-logs'),
     fetchCollectionFromPostgresApi('wardrobe-wishlist'),
   ]);
+  return {
+    items: pgItems ? pgItems.map(mapPgRowToWardrobeItem) : null,
+    outfits: pgOutfits ? pgOutfits.map(mapPgRowToOutfit) : null,
+    wearLogs: pgWearLogs ? pgWearLogs.map(mapPgRowToWearLog) : null,
+    wishlist: pgWishlist ? pgWishlist.map(mapPgRowToWardrobeWishlist) : null,
+  };
+}
 
-  if (pgItems) await replaceDexieCache(db.wardrobeItems, pgItems.map(mapPgRowToWardrobeItem));
-  if (pgOutfits) await replaceDexieCache(db.wardrobeOutfits, pgOutfits.map(mapPgRowToOutfit));
-  if (pgWearLogs) await replaceDexieCache(db.wardrobeWearLogs, pgWearLogs.map(mapPgRowToWearLog));
-  if (pgWishlist) {
-    await replaceDexieCache(db.wardrobeWishlist, pgWishlist.map(mapPgRowToWardrobeWishlist));
-  }
+export async function hydrateWardrobeFromPostgres(): Promise<void> {
+  const { items, outfits, wearLogs, wishlist } = await fetchWardrobeCollectionsFromPostgres();
+  if (items) await replaceDexieCache(db.wardrobeItems, items);
+  if (outfits) await replaceDexieCache(db.wardrobeOutfits, outfits);
+  if (wearLogs) await replaceDexieCache(db.wardrobeWearLogs, wearLogs);
+  if (wishlist) await replaceDexieCache(db.wardrobeWishlist, wishlist);
 }

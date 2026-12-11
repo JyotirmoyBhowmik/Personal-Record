@@ -1,4 +1,11 @@
 import { db, getSetting, setSetting } from '../../lib/db';
+import {
+  canSyncWithServer,
+  fetchCollectionFromPostgresApi,
+  fetchModuleMetaState,
+  notifyModuleUpdated,
+  patchModuleMetaState,
+} from '../../lib/postgres-sync-helper';
 import { recordRecentRecord } from '../../core/moduleRegistry';
 import {
   buildCompletedTripRecord,
@@ -12,6 +19,11 @@ import {
 import {
   deleteCatalogueItemFromPostgres,
   deleteShoppingItemFromPostgres,
+  mapPgRowToCatalogueItem,
+  mapPgRowToShoppingItem,
+  mapPgRowToShoppingList,
+  mapPgRowToShoppingTrip,
+  mapPgRowToWishlistItem,
   syncCatalogueItemToPostgres,
   syncShoppingItemToPostgres,
   syncShoppingListToPostgres,
@@ -37,6 +49,58 @@ import {
 
 const CATEGORIES_KEY = 'shoppingCategories';
 const AISLE_ORDER_KEY = 'shoppingAisleOrder';
+const SHOPPING_META_SLUG = 'shopping-meta';
+
+interface ShoppingMetaState extends Record<string, unknown> {
+  categories?: string[];
+  aisleOrder?: string[];
+}
+
+async function listShoppingListsSource(): Promise<ShoppingList[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('shopping-lists');
+    return rows ? rows.map(mapPgRowToShoppingList) : [];
+  }
+  return db.shoppingLists.toArray();
+}
+
+async function listShoppingItemsSource(): Promise<ShoppingItem[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('shopping-items');
+    return (rows ?? [])
+      .filter((r) => !(r.isWishlist ?? r.is_wishlist))
+      .map(mapPgRowToShoppingItem);
+  }
+  return db.shoppingItems.toArray();
+}
+
+async function listShoppingWishlistSource(): Promise<WishlistItem[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('shopping-items');
+    return (rows ?? [])
+      .filter((r) => Boolean(r.isWishlist ?? r.is_wishlist))
+      .map(mapPgRowToWishlistItem);
+  }
+  return db.shoppingWishlist.toArray();
+}
+
+async function listShoppingCatalogueSource(): Promise<CatalogueItem[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('shopping-catalogue');
+    return rows ? rows.map(mapPgRowToCatalogueItem) : [];
+  }
+  return db.shoppingCatalogue.toArray();
+}
+
+async function listShoppingTripsSource(): Promise<ShoppingTrip[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('shopping-trips');
+    return (rows ?? [])
+      .map(mapPgRowToShoppingTrip)
+      .sort((a, b) => b.completedAt.localeCompare(a.completedAt));
+  }
+  return db.shoppingTrips.orderBy('completedAt').reverse().toArray();
+}
 
 function newId(prefix: string): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
@@ -68,7 +132,9 @@ async function trackShoppingRecent(recordId: string, title: string, subtitle?: s
 // ---------------------------------------------------------------------------
 
 export async function ensureQuickList(): Promise<ShoppingList> {
-  const existing = await db.shoppingLists.get(QUICK_LIST_ID);
+  const existing = canSyncWithServer()
+    ? (await listShoppingListsSource()).find((l) => l.id === QUICK_LIST_ID)
+    : await db.shoppingLists.get(QUICK_LIST_ID);
   if (existing) {
     if (existing.archived || existing.status !== 'active') {
       const restored: ShoppingList = {
@@ -80,6 +146,7 @@ export async function ensureQuickList(): Promise<ShoppingList> {
       };
       await syncShoppingListToPostgres(restored);
       await db.shoppingLists.put(restored);
+      notifyModuleUpdated('shopping');
       return restored;
     }
     return existing;
@@ -101,6 +168,7 @@ export async function ensureQuickList(): Promise<ShoppingList> {
   };
   await syncShoppingListToPostgres(quick);
   await db.shoppingLists.put(quick);
+  notifyModuleUpdated('shopping');
   return quick;
 }
 
@@ -109,7 +177,17 @@ export async function ensureQuickList(): Promise<ShoppingList> {
 // ---------------------------------------------------------------------------
 
 export async function getShoppingCategories(): Promise<string[]> {
-  const saved = await getSetting<string[]>(CATEGORIES_KEY, [...DEFAULT_SHOPPING_CATEGORIES]);
+  let saved: string[] | undefined;
+  if (canSyncWithServer()) {
+    const meta = await fetchModuleMetaState<ShoppingMetaState>(SHOPPING_META_SLUG).catch(() => null);
+    if (Array.isArray(meta?.categories)) {
+      saved = meta.categories;
+      await setSetting(CATEGORIES_KEY, saved).catch(() => {});
+    }
+  }
+  if (!saved) {
+    saved = await getSetting<string[]>(CATEGORIES_KEY, [...DEFAULT_SHOPPING_CATEGORIES]);
+  }
   return Array.from(new Set([...DEFAULT_SHOPPING_CATEGORIES, ...(Array.isArray(saved) ? saved : [])]));
 }
 
@@ -119,23 +197,43 @@ export async function addShoppingCategory(name: string): Promise<string[]> {
   const current = await getShoppingCategories();
   if (current.some((c) => c.toLowerCase() === clean.toLowerCase())) return current;
   const next = [...current, clean];
-  await setSetting(CATEGORIES_KEY, next);
   const currentOrder = await getAisleOrder();
-  if (!currentOrder.some((c) => c.toLowerCase() === clean.toLowerCase())) {
-    await setSetting(AISLE_ORDER_KEY, [...currentOrder, clean]);
+  const nextOrder = currentOrder.some((c) => c.toLowerCase() === clean.toLowerCase())
+    ? currentOrder
+    : [...currentOrder, clean];
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<ShoppingMetaState>(SHOPPING_META_SLUG, {
+      categories: next,
+      aisleOrder: nextOrder,
+    });
   }
+  await setSetting(CATEGORIES_KEY, next).catch(() => {});
+  await setSetting(AISLE_ORDER_KEY, nextOrder).catch(() => {});
   return next;
 }
 
 export async function getAisleOrder(): Promise<string[]> {
   const cats = await getShoppingCategories();
-  const saved = await getSetting<string[]>(AISLE_ORDER_KEY, [...DEFAULT_SHOPPING_CATEGORIES]);
+  let saved: string[] | undefined;
+  if (canSyncWithServer()) {
+    const meta = await fetchModuleMetaState<ShoppingMetaState>(SHOPPING_META_SLUG).catch(() => null);
+    if (Array.isArray(meta?.aisleOrder)) {
+      saved = meta.aisleOrder;
+      await setSetting(AISLE_ORDER_KEY, saved).catch(() => {});
+    }
+  }
+  if (!saved) {
+    saved = await getSetting<string[]>(AISLE_ORDER_KEY, [...DEFAULT_SHOPPING_CATEGORIES]);
+  }
   const validSaved = Array.isArray(saved) ? saved : [...DEFAULT_SHOPPING_CATEGORIES];
   return Array.from(new Set([...validSaved, ...cats]));
 }
 
 export async function saveAisleOrder(order: string[]): Promise<void> {
-  await setSetting(AISLE_ORDER_KEY, order);
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<ShoppingMetaState>(SHOPPING_META_SLUG, { aisleOrder: order });
+  }
+  await setSetting(AISLE_ORDER_KEY, order).catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -162,6 +260,7 @@ export async function createShoppingList(draft: ShoppingListDraft): Promise<Shop
   await syncShoppingListToPostgres(list);
   await db.shoppingLists.put(list);
   await trackShoppingRecent(list.id, list.name, list.store || 'Shopping list');
+  notifyModuleUpdated('shopping');
   return list;
 }
 
@@ -169,7 +268,9 @@ export async function updateShoppingList(
   id: string,
   patch: Partial<ShoppingListDraft> & { archived?: boolean },
 ): Promise<ShoppingList> {
-  const existing = await db.shoppingLists.get(id);
+  const existing = canSyncWithServer()
+    ? (await listShoppingListsSource()).find((l) => l.id === id)
+    : await db.shoppingLists.get(id);
   if (!existing) throw new Error('Shopping list not found.');
 
   const merged: ShoppingList = {
@@ -186,6 +287,7 @@ export async function updateShoppingList(
 
   await syncShoppingListToPostgres(merged);
   await db.shoppingLists.put(merged);
+  notifyModuleUpdated('shopping');
   return merged;
 }
 
@@ -212,7 +314,7 @@ export async function createListFromTemplate(templateId: string): Promise<Shoppi
     notes: tpl.description,
   });
 
-  const catalogue = await db.shoppingCatalogue.toArray();
+  const catalogue = await listShoppingCatalogueSource();
   const catByKey = new Map(catalogue.map((c) => [c.nameKey, c]));
 
   for (const item of tpl.items) {
@@ -235,7 +337,7 @@ export async function createListFromTemplate(templateId: string): Promise<Shoppi
 }
 
 export async function createListFromLastCompleted(): Promise<ShoppingList> {
-  const trips = await db.shoppingTrips.orderBy('completedAt').reverse().toArray();
+  const trips = await listShoppingTripsSource();
   const lastTrip = trips[0];
   if (!lastTrip) {
     throw new Error('No completed trips yet. Complete a list first to repeat it.');
@@ -249,7 +351,7 @@ export async function createListFromLastCompleted(): Promise<ShoppingList> {
     notes: `Created from completed trip on ${lastTrip.completedAt.slice(0, 10)}.`,
   });
 
-  const catalogue = await db.shoppingCatalogue.toArray();
+  const catalogue = await listShoppingCatalogueSource();
   const catByKey = new Map(catalogue.map((c) => [c.nameKey, c]));
 
   for (const item of lastTrip.items) {
@@ -304,8 +406,9 @@ export async function createShoppingItem(draft: ShoppingItemDraft): Promise<Shop
   await syncShoppingItemToPostgres(item);
   await db.shoppingItems.put(item);
   await addShoppingCategory(item.category);
-  await db.shoppingLists.update(item.listId, { updatedAt: now });
+  await db.shoppingLists.update(item.listId, { updatedAt: now }).catch(() => {});
   await trackShoppingRecent(item.id, item.name, `${item.quantity} ${item.unit} · ${item.category}`);
+  notifyModuleUpdated('shopping');
   return item;
 }
 
@@ -313,7 +416,9 @@ export async function updateShoppingItem(
   id: string,
   patch: Partial<ShoppingItemDraft> & { archived?: boolean },
 ): Promise<ShoppingItem> {
-  const existing = await db.shoppingItems.get(id);
+  const existing = canSyncWithServer()
+    ? (await listShoppingItemsSource()).find((i) => i.id === id)
+    : await db.shoppingItems.get(id);
   if (!existing) throw new Error('Shopping item not found.');
 
   const now = new Date().toISOString();
@@ -359,7 +464,8 @@ export async function updateShoppingItem(
   await syncShoppingItemToPostgres(merged);
   await db.shoppingItems.put(merged);
   if (patch.category) await addShoppingCategory(patch.category);
-  await db.shoppingLists.update(merged.listId, { updatedAt: now });
+  await db.shoppingLists.update(merged.listId, { updatedAt: now }).catch(() => {});
+  notifyModuleUpdated('shopping');
   return merged;
 }
 
@@ -374,15 +480,20 @@ export async function restoreShoppingItem(id: string): Promise<ShoppingItem> {
 export async function permanentlyDeleteShoppingItem(id: string): Promise<void> {
   await deleteShoppingItemFromPostgres(id);
   await db.shoppingItems.delete(id);
+  notifyModuleUpdated('shopping');
 }
 
 export async function bulkCheckAllItems(listId: string, checked: boolean): Promise<number> {
   const now = new Date().toISOString();
-  const items = await db.shoppingItems
-    .where('listId')
-    .equals(listId)
-    .filter((i) => !i.archived && i.checked !== checked)
-    .toArray();
+  const items = canSyncWithServer()
+    ? (await listShoppingItemsSource()).filter(
+        (i) => i.listId === listId && !i.archived && i.checked !== checked,
+      )
+    : await db.shoppingItems
+        .where('listId')
+        .equals(listId)
+        .filter((i) => !i.archived && i.checked !== checked)
+        .toArray();
   if (!items.length) return 0;
 
   const updated = items.map((i) => ({
@@ -393,40 +504,54 @@ export async function bulkCheckAllItems(listId: string, checked: boolean): Promi
   }));
   for (const row of updated) await syncShoppingItemToPostgres(row);
   await db.shoppingItems.bulkPut(updated);
+  notifyModuleUpdated('shopping');
   return items.length;
 }
 
 export async function bulkArchiveCheckedItems(listId: string): Promise<ShoppingItem[]> {
   const now = new Date().toISOString();
-  const checkedItems = await db.shoppingItems
-    .where('listId')
-    .equals(listId)
-    .filter((i) => !i.archived && i.checked)
-    .toArray();
+  const checkedItems = canSyncWithServer()
+    ? (await listShoppingItemsSource()).filter(
+        (i) => i.listId === listId && !i.archived && i.checked,
+      )
+    : await db.shoppingItems
+        .where('listId')
+        .equals(listId)
+        .filter((i) => !i.archived && i.checked)
+        .toArray();
   if (!checkedItems.length) return [];
 
   const updated = checkedItems.map((i) => ({ ...i, archived: true, updatedAt: now }));
   for (const row of updated) await syncShoppingItemToPostgres(row);
   await db.shoppingItems.bulkPut(updated);
+  notifyModuleUpdated('shopping');
   return checkedItems;
 }
 
 export async function bulkRestoreItems(itemIds: string[]): Promise<void> {
   const now = new Date().toISOString();
-  const rows = (await db.shoppingItems.bulkGet(itemIds)).filter((x): x is ShoppingItem => Boolean(x));
+  const idSet = new Set(itemIds);
+  const rows = canSyncWithServer()
+    ? (await listShoppingItemsSource()).filter((i) => idSet.has(i.id))
+    : (await db.shoppingItems.bulkGet(itemIds)).filter((x): x is ShoppingItem => Boolean(x));
   const restored = rows.map((i) => ({ ...i, archived: false, updatedAt: now }));
   for (const row of restored) await syncShoppingItemToPostgres(row);
   await db.shoppingItems.bulkPut(restored);
+  notifyModuleUpdated('shopping');
 }
 
 export async function moveItemsToList(itemIds: string[], targetListId: string): Promise<number> {
   const now = new Date().toISOString();
-  const rows = (await db.shoppingItems.bulkGet(itemIds)).filter((x): x is ShoppingItem => Boolean(x));
+  const idSet = new Set(itemIds);
+  const rows = canSyncWithServer()
+    ? (await listShoppingItemsSource()).filter((i) => idSet.has(i.id))
+    : (await db.shoppingItems.bulkGet(itemIds)).filter((x): x is ShoppingItem => Boolean(x));
   if (!rows.length) return 0;
   const moved = rows.map((i) => ({ ...i, listId: targetListId, updatedAt: now }));
   for (const row of moved) await syncShoppingItemToPostgres(row);
   await db.shoppingItems.bulkPut(moved);
-  await db.shoppingLists.update(targetListId, { updatedAt: now });
+  await db.shoppingLists.update(targetListId, { updatedAt: now }).catch(() => {});
+  notifyModuleUpdated('shopping');
   return rows.length;
 }
 
@@ -445,15 +570,19 @@ export async function completeShoppingList(
   itemUpdates: CompleteListItemUpdate[],
   options?: { markAllAsBought?: boolean; keepQuickListActive?: boolean },
 ): Promise<{ trip: ShoppingTrip; updatedCatalogueCount: number }> {
-  const list = await db.shoppingLists.get(listId);
+  const list = canSyncWithServer()
+    ? (await listShoppingListsSource()).find((l) => l.id === listId)
+    : await db.shoppingLists.get(listId);
   if (!list) throw new Error('Shopping list not found.');
 
   const now = new Date().toISOString();
-  const allListItems = await db.shoppingItems
-    .where('listId')
-    .equals(listId)
-    .filter((i) => !i.archived)
-    .toArray();
+  const allListItems = canSyncWithServer()
+    ? (await listShoppingItemsSource()).filter((i) => i.listId === listId && !i.archived)
+    : await db.shoppingItems
+        .where('listId')
+        .equals(listId)
+        .filter((i) => !i.archived)
+        .toArray();
 
   const updateMap = new Map(itemUpdates.map((u) => [u.id, u]));
   const updatedItems: ShoppingItem[] = allListItems.map((item) => {
@@ -477,7 +606,7 @@ export async function completeShoppingList(
     throw new Error('Select at least one bought item to complete this shopping trip.');
   }
 
-  const existingCatalogue = await db.shoppingCatalogue.toArray();
+  const existingCatalogue = await listShoppingCatalogueSource();
   const nextCatalogue = learnCatalogueFromItems(existingCatalogue, boughtItems, {
     store: list.store,
     completedAt: now,
@@ -512,6 +641,7 @@ export async function completeShoppingList(
   );
 
   await trackShoppingRecent(trip.id, `Completed: ${list.name}`, `₹${Math.round(trip.actualTotal).toLocaleString('en-IN')}`);
+  notifyModuleUpdated('shopping');
 
   return { trip, updatedCatalogueCount: boughtItems.length };
 }
@@ -523,6 +653,7 @@ export async function completeShoppingList(
 export async function deleteCatalogueEntry(id: string): Promise<void> {
   await deleteCatalogueItemFromPostgres(id);
   await db.shoppingCatalogue.delete(id);
+  notifyModuleUpdated('shopping');
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +685,7 @@ export async function createWishlistItem(draft: WishlistItemDraft): Promise<Wish
   await syncWishlistItemToPostgres(item);
   await db.shoppingWishlist.put(item);
   await trackShoppingRecent(item.id, item.name, 'Shopping Wishlist');
+  notifyModuleUpdated('shopping');
   return item;
 }
 
@@ -561,7 +693,9 @@ export async function updateWishlistItem(
   id: string,
   patch: Partial<WishlistItemDraft> & { archived?: boolean },
 ): Promise<WishlistItem> {
-  const existing = await db.shoppingWishlist.get(id);
+  const existing = canSyncWithServer()
+    ? (await listShoppingWishlistSource()).find((w) => w.id === id)
+    : await db.shoppingWishlist.get(id);
   if (!existing) throw new Error('Wishlist item not found.');
   const now = new Date().toISOString();
 
@@ -585,6 +719,7 @@ export async function updateWishlistItem(
   };
   await syncWishlistItemToPostgres(merged);
   await db.shoppingWishlist.put(merged);
+  notifyModuleUpdated('shopping');
   return merged;
 }
 
@@ -592,7 +727,9 @@ export async function moveWishlistItemToList(
   wishlistId: string,
   targetListId: string,
 ): Promise<ShoppingItem> {
-  const wish = await db.shoppingWishlist.get(wishlistId);
+  const wish = canSyncWithServer()
+    ? (await listShoppingWishlistSource()).find((w) => w.id === wishlistId)
+    : await db.shoppingWishlist.get(wishlistId);
   if (!wish) throw new Error('Wishlist item not found.');
 
   const created = await createShoppingItem({
@@ -619,11 +756,11 @@ export async function moveWishlistItemToList(
 
 export async function exportFullShoppingJson(): Promise<string> {
   const [lists, items, catalogue, trips, wishlist, categories, aisleOrder] = await Promise.all([
-    db.shoppingLists.toArray(),
-    db.shoppingItems.toArray(),
-    db.shoppingCatalogue.toArray(),
-    db.shoppingTrips.toArray(),
-    db.shoppingWishlist.toArray(),
+    listShoppingListsSource(),
+    listShoppingItemsSource(),
+    listShoppingCatalogueSource(),
+    listShoppingTripsSource(),
+    listShoppingWishlistSource(),
     getShoppingCategories(),
     getAisleOrder(),
   ]);
@@ -640,10 +777,11 @@ export async function exportFullShoppingJson(): Promise<string> {
 }
 
 export async function exportShoppingListCsv(listId?: string): Promise<string> {
-  const [lists, items] = await Promise.all([
-    db.shoppingLists.toArray(),
-    listId ? db.shoppingItems.where('listId').equals(listId).toArray() : db.shoppingItems.toArray(),
+  const [lists, allItems] = await Promise.all([
+    listShoppingListsSource(),
+    listShoppingItemsSource(),
   ]);
+  const items = listId ? allItems.filter((i) => i.listId === listId) : allItems;
   const listsById = Object.fromEntries(lists.map((l) => [l.id, l]));
   return exportShoppingAsCsv(items, listsById);
 }
@@ -678,11 +816,16 @@ export async function importShoppingJson(rawJson: string): Promise<{
 
   if (parsed.categories?.length) {
     const existing = await getShoppingCategories();
-    await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
+    const mergedCats = Array.from(new Set([...existing, ...parsed.categories]));
+    if (canSyncWithServer()) {
+      await patchModuleMetaState<ShoppingMetaState>(SHOPPING_META_SLUG, { categories: mergedCats });
+    }
+    await setSetting(CATEGORIES_KEY, mergedCats).catch(() => {});
   }
   if (parsed.aisleOrder?.length) {
     await saveAisleOrder(parsed.aisleOrder);
   }
+  notifyModuleUpdated('shopping');
 
   return {
     lists: parsed.lists.length,

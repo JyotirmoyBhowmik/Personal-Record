@@ -1,5 +1,12 @@
 import { db } from '../lib/db';
+import { canSyncWithServer, fetchCollectionFromPostgresApi } from '../lib/postgres-sync-helper';
 import { findDuplicateItem, normalizeItemNameKey } from '../modules/shopping/engine';
+import {
+  mapPgRowToCatalogueItem,
+  mapPgRowToShoppingItem,
+  mapPgRowToShoppingList,
+  mapPgRowToWishlistItem,
+} from '../modules/shopping/postgresSync';
 import {
   createShoppingItem,
   createWishlistItem,
@@ -66,7 +73,11 @@ export async function addToShopping(input: AddToShoppingInput): Promise<AddToSho
 
   // Enrich unit/category/estimated price from learned Catalogue if caller omitted them
   const nameKey = normalizeItemNameKey(cleanName);
-  const catalogueMatch = await db.shoppingCatalogue.where('nameKey').equals(nameKey).first();
+  const useRemote = canSyncWithServer();
+  const catalogueList = useRemote
+    ? (await fetchCollectionFromPostgresApi('shopping-catalogue') ?? []).map(mapPgRowToCatalogueItem)
+    : await db.shoppingCatalogue.where('nameKey').equals(nameKey).toArray();
+  const catalogueMatch = catalogueList.find((c) => c.nameKey === nameKey);
 
   const defaultCategoryBySource: Record<ShoppingItemSource, string> = {
     manual: 'Grocery',
@@ -84,7 +95,11 @@ export async function addToShopping(input: AddToShoppingInput): Promise<AddToSho
   if (input.toWishlist) {
     const mergeDuplicate = input.mergeDuplicate ?? true;
     if (mergeDuplicate) {
-      const existingWishlist = await db.shoppingWishlist.toArray();
+      const existingWishlist = useRemote
+        ? (await fetchCollectionFromPostgresApi('shopping-items') ?? [])
+            .filter((r) => Boolean(r.isWishlist ?? r.is_wishlist))
+            .map(mapPgRowToWishlistItem)
+        : await db.shoppingWishlist.toArray();
       const dupWish = existingWishlist.find(
         (w) => !w.archived && normalizeItemNameKey(w.name) === nameKey,
       );
@@ -128,14 +143,23 @@ export async function addToShopping(input: AddToShoppingInput): Promise<AddToSho
   const quickList = await ensureQuickList();
   const targetList =
     input.listId && input.listId !== QUICK_LIST_ID
-      ? (await db.shoppingLists.get(input.listId)) ?? quickList
+      ? (useRemote
+          ? (await fetchCollectionFromPostgresApi('shopping-lists') ?? [])
+              .map(mapPgRowToShoppingList)
+              .find((l) => l.id === input.listId)
+          : await db.shoppingLists.get(input.listId)) ?? quickList
       : quickList;
 
   const qty = input.quantity && Number.isFinite(input.quantity) && input.quantity > 0 ? input.quantity : 1;
   const mergeDuplicate = input.mergeDuplicate ?? true;
 
   if (mergeDuplicate) {
-    const existingItems = await db.shoppingItems.where('listId').equals(targetList.id).toArray();
+    const existingItems = useRemote
+      ? (await fetchCollectionFromPostgresApi('shopping-items') ?? [])
+          .filter((r) => !(r.isWishlist ?? r.is_wishlist))
+          .map(mapPgRowToShoppingItem)
+          .filter((i) => i.listId === targetList.id)
+      : await db.shoppingItems.where('listId').equals(targetList.id).toArray();
     const duplicate = findDuplicateItem(existingItems, cleanName, targetList.id);
     if (duplicate && !duplicate.checked) {
       const mergedNotes =

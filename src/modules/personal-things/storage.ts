@@ -1,5 +1,12 @@
 import JSZip from 'jszip';
 import { db, getSetting, setSetting } from '../../lib/db';
+import {
+  canSyncWithServer,
+  fetchCollectionFromPostgresApi,
+  fetchModuleMetaState,
+  notifyModuleUpdated,
+  patchModuleMetaState,
+} from '../../lib/postgres-sync-helper';
 import { recordRecentRecord } from '../../core/moduleRegistry';
 import { addToShopping } from '../../core/shoppingIntegration';
 import {
@@ -46,6 +53,10 @@ import {
 } from './types';
 import {
   deletePersonalThingFromPostgres,
+  mapPgRowToCarryChecklist,
+  mapPgRowToLendRecord,
+  mapPgRowToPersonalThing,
+  mapPgRowToPersonalThingWishlist,
   syncCarryChecklistToPostgres,
   syncLendRecordToPostgres,
   syncPersonalThingToPostgres,
@@ -54,7 +65,45 @@ import {
 
 const CATEGORIES_KEY = 'personalThingCategories';
 const SERIAL_VERIFIER_KEY = 'personalThingsSerialVerifier';
+const PERSONAL_THINGS_META_SLUG = 'personal-things-meta';
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB local IndexedDB limit for invoices
+
+interface PersonalThingsMetaState extends Record<string, unknown> {
+  categories?: string[];
+  serialVerifier?: NotesEncryptedEnvelope | null;
+}
+
+async function listPersonalThingsSource(): Promise<PersonalThing[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('personal-things');
+    return rows ? rows.map(mapPgRowToPersonalThing) : [];
+  }
+  return db.personalThings.toArray();
+}
+
+async function listPersonalThingLendsSource(): Promise<LendRecord[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('personal-thing-lends');
+    return rows ? rows.map(mapPgRowToLendRecord) : [];
+  }
+  return db.personalThingLends.toArray();
+}
+
+async function listPersonalThingChecklistsSource(): Promise<CarryChecklist[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('personal-thing-checklists');
+    return rows ? rows.map(mapPgRowToCarryChecklist) : [];
+  }
+  return db.personalThingChecklists.toArray();
+}
+
+async function listPersonalThingWishlistSource(): Promise<PersonalThingWishlistItem[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('personal-thing-wishlist');
+    return rows ? rows.map(mapPgRowToPersonalThingWishlist) : [];
+  }
+  return db.personalThingWishlist.toArray();
+}
 
 function newId(prefix: string): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
@@ -106,7 +155,15 @@ async function trackRecentThing(recordId: string, title: string, subtitle?: stri
 // ---------------------------------------------------------------------------
 
 export async function getPersonalThingCategories(): Promise<string[]> {
-  const saved = await getSetting<string[]>(CATEGORIES_KEY, [...DEFAULT_PERSONAL_THING_CATEGORIES]);
+  let saved: string[] | undefined;
+  if (canSyncWithServer()) {
+    const meta = await fetchModuleMetaState<PersonalThingsMetaState>(PERSONAL_THINGS_META_SLUG).catch(
+      () => null,
+    );
+    if (Array.isArray(meta?.categories)) saved = meta.categories;
+  } else {
+    saved = await getSetting<string[]>(CATEGORIES_KEY, [...DEFAULT_PERSONAL_THING_CATEGORIES]);
+  }
   return Array.from(
     new Set([...DEFAULT_PERSONAL_THING_CATEGORIES, ...(Array.isArray(saved) ? saved : [])]),
   );
@@ -118,6 +175,12 @@ export async function addPersonalThingCategory(name: string): Promise<string[]> 
   const current = await getPersonalThingCategories();
   if (current.some((c) => c.toLowerCase() === clean.toLowerCase())) return current;
   const next = [...current, clean];
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<PersonalThingsMetaState>(PERSONAL_THINGS_META_SLUG, {
+      categories: next,
+    });
+    return next;
+  }
   await setSetting(CATEGORIES_KEY, next);
   return next;
 }
@@ -126,18 +189,34 @@ export async function addPersonalThingCategory(name: string): Promise<string[]> 
 // Encrypted Sensitive Serial Number Vault (PBKDF2 310k + AES-256-GCM)
 // ---------------------------------------------------------------------------
 
+async function getSerialVerifier(): Promise<NotesEncryptedEnvelope | null> {
+  if (canSyncWithServer()) {
+    const meta = await fetchModuleMetaState<PersonalThingsMetaState>(PERSONAL_THINGS_META_SLUG).catch(
+      () => null,
+    );
+    return meta?.serialVerifier ?? null;
+  }
+  return getSetting<NotesEncryptedEnvelope | null>(SERIAL_VERIFIER_KEY, null);
+}
+
 export async function hasSerialVaultPassphrase(): Promise<boolean> {
-  const verifier = await getSetting<NotesEncryptedEnvelope | null>(SERIAL_VERIFIER_KEY, null);
+  const verifier = await getSerialVerifier();
   return Boolean(verifier);
 }
 
 export async function setupSerialVaultPassphrase(passphrase: string): Promise<void> {
   const verifier = await createPassphraseVerifier(passphrase);
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<PersonalThingsMetaState>(PERSONAL_THINGS_META_SLUG, {
+      serialVerifier: verifier,
+    });
+    return;
+  }
   await setSetting(SERIAL_VERIFIER_KEY, verifier);
 }
 
 export async function verifySerialVaultPassphrase(passphrase: string): Promise<boolean> {
-  const verifier = await getSetting<NotesEncryptedEnvelope | null>(SERIAL_VERIFIER_KEY, null);
+  const verifier = await getSerialVerifier();
   if (!verifier) {
     if (!passphrase || passphrase.length < 6) return false;
     await setupSerialVaultPassphrase(passphrase);
@@ -152,7 +231,7 @@ export async function encryptSerialNumber(
 ): Promise<NotesEncryptedEnvelope> {
   const clean = serialNumber.trim();
   if (!clean) throw new Error('Serial number cannot be empty.');
-  const verifier = await getSetting<NotesEncryptedEnvelope | null>(SERIAL_VERIFIER_KEY, null);
+  const verifier = await getSerialVerifier();
   if (!verifier) {
     await setupSerialVaultPassphrase(passphrase);
   } else {
@@ -257,7 +336,9 @@ export async function addPhotoToPersonalThing(
   fileName?: string,
   compressionDeps?: ImageCompressionDeps,
 ): Promise<{ thing: PersonalThing; attachment: PersonalThingAttachment }> {
-  const existing = await db.personalThings.get(thingId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingsSource()).find((t) => t.id === thingId)
+    : await db.personalThings.get(thingId);
   if (!existing) throw new Error('Item not found.');
 
   const attachment = await savePersonalThingAttachment(
@@ -273,7 +354,10 @@ export async function addPhotoToPersonalThing(
     updatedAt: new Date().toISOString(),
   };
   await syncPersonalThingToPostgres(updated);
-  await db.personalThings.put(updated);
+  if (!canSyncWithServer()) {
+    await db.personalThings.put(updated);
+  }
+  notifyModuleUpdated('personal-things');
   return { thing: updated, attachment };
 }
 
@@ -281,7 +365,9 @@ export async function removePhotoFromPersonalThing(
   thingId: string,
   attachmentId: string,
 ): Promise<PersonalThing> {
-  const existing = await db.personalThings.get(thingId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingsSource()).find((t) => t.id === thingId)
+    : await db.personalThings.get(thingId);
   if (!existing) throw new Error('Item not found.');
   const updated: PersonalThing = {
     ...existing,
@@ -289,10 +375,15 @@ export async function removePhotoFromPersonalThing(
     updatedAt: new Date().toISOString(),
   };
   await syncPersonalThingToPostgres(updated);
-  await db.transaction('rw', [db.personalThings, db.personalThingAttachments], async () => {
-    await db.personalThings.put(updated);
-    await db.personalThingAttachments.delete(attachmentId);
-  });
+  if (canSyncWithServer()) {
+    await db.personalThingAttachments.delete(attachmentId).catch(() => {});
+  } else {
+    await db.transaction('rw', [db.personalThings, db.personalThingAttachments], async () => {
+      await db.personalThings.put(updated);
+      await db.personalThingAttachments.delete(attachmentId);
+    });
+  }
+  notifyModuleUpdated('personal-things');
   return updated;
 }
 
@@ -302,7 +393,9 @@ export async function setInvoiceForPersonalThing(
   fileName?: string,
   compressionDeps?: ImageCompressionDeps,
 ): Promise<{ thing: PersonalThing; attachment: PersonalThingAttachment }> {
-  const existing = await db.personalThings.get(thingId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingsSource()).find((t) => t.id === thingId)
+    : await db.personalThings.get(thingId);
   if (!existing) throw new Error('Item not found.');
 
   const attachment = await savePersonalThingAttachment(
@@ -320,18 +413,27 @@ export async function setInvoiceForPersonalThing(
   };
 
   await syncPersonalThingToPostgres(updated);
-  await db.transaction('rw', [db.personalThings, db.personalThingAttachments], async () => {
-    await db.personalThings.put(updated);
+  if (canSyncWithServer()) {
     if (prevInvoiceId && prevInvoiceId !== attachment.id) {
-      await db.personalThingAttachments.delete(prevInvoiceId);
+      await db.personalThingAttachments.delete(prevInvoiceId).catch(() => {});
     }
-  });
+  } else {
+    await db.transaction('rw', [db.personalThings, db.personalThingAttachments], async () => {
+      await db.personalThings.put(updated);
+      if (prevInvoiceId && prevInvoiceId !== attachment.id) {
+        await db.personalThingAttachments.delete(prevInvoiceId);
+      }
+    });
+  }
+  notifyModuleUpdated('personal-things');
 
   return { thing: updated, attachment };
 }
 
 export async function removeInvoiceFromPersonalThing(thingId: string): Promise<PersonalThing> {
-  const existing = await db.personalThings.get(thingId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingsSource()).find((t) => t.id === thingId)
+    : await db.personalThings.get(thingId);
   if (!existing) throw new Error('Item not found.');
   const prevInvoiceId = existing.invoiceAttachmentId;
   const updated: PersonalThing = {
@@ -340,10 +442,15 @@ export async function removeInvoiceFromPersonalThing(thingId: string): Promise<P
     updatedAt: new Date().toISOString(),
   };
   await syncPersonalThingToPostgres(updated);
-  await db.transaction('rw', [db.personalThings, db.personalThingAttachments], async () => {
-    await db.personalThings.put(updated);
-    if (prevInvoiceId) await db.personalThingAttachments.delete(prevInvoiceId);
-  });
+  if (canSyncWithServer()) {
+    if (prevInvoiceId) await db.personalThingAttachments.delete(prevInvoiceId).catch(() => {});
+  } else {
+    await db.transaction('rw', [db.personalThings, db.personalThingAttachments], async () => {
+      await db.personalThings.put(updated);
+      if (prevInvoiceId) await db.personalThingAttachments.delete(prevInvoiceId);
+    });
+  }
+  notifyModuleUpdated('personal-things');
   return updated;
 }
 
@@ -433,9 +540,12 @@ export async function createPersonalThing(
   };
 
   await syncPersonalThingToPostgres(thing);
-  await db.personalThings.put(thing);
+  if (!canSyncWithServer()) {
+    await db.personalThings.put(thing);
+  }
   await addPersonalThingCategory(thing.category);
   await trackRecentThing(thing.id, thing.name, `${thing.currentLocation} · ${thing.category}`);
+  notifyModuleUpdated('personal-things');
   return thing;
 }
 
@@ -444,7 +554,9 @@ export async function updatePersonalThing(
   patch: Partial<PersonalThingDraft> & { archived?: boolean },
   options?: { passphrase?: string },
 ): Promise<PersonalThing> {
-  const existing = await db.personalThings.get(id);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingsSource()).find((t) => t.id === id)
+    : await db.personalThings.get(id);
   if (!existing) throw new Error('Personal item not found.');
 
   let nextSerialNumber = existing.serialNumber;
@@ -520,8 +632,11 @@ export async function updatePersonalThing(
   };
 
   await syncPersonalThingToPostgres(merged);
-  await db.personalThings.put(merged);
+  if (!canSyncWithServer()) {
+    await db.personalThings.put(merged);
+  }
   if (patch.category) await addPersonalThingCategory(merged.category);
+  notifyModuleUpdated('personal-things');
   return merged;
 }
 
@@ -535,15 +650,20 @@ export async function restorePersonalThing(id: string): Promise<PersonalThing> {
 
 export async function permanentlyDeletePersonalThing(id: string): Promise<void> {
   await deletePersonalThingFromPostgres(id);
-  await db.transaction(
-    'rw',
-    [db.personalThings, db.personalThingAttachments, db.personalThingLends],
-    async () => {
-      await db.personalThings.delete(id);
-      await db.personalThingAttachments.where('thingId').equals(id).delete();
-      await db.personalThingLends.where('thingId').equals(id).delete();
-    },
-  );
+  if (canSyncWithServer()) {
+    await db.personalThingAttachments.where('thingId').equals(id).delete().catch(() => {});
+  } else {
+    await db.transaction(
+      'rw',
+      [db.personalThings, db.personalThingAttachments, db.personalThingLends],
+      async () => {
+        await db.personalThings.delete(id);
+        await db.personalThingAttachments.where('thingId').equals(id).delete();
+        await db.personalThingLends.where('thingId').equals(id).delete();
+      },
+    );
+  }
+  notifyModuleUpdated('personal-things');
 }
 
 // ---------------------------------------------------------------------------
@@ -554,7 +674,9 @@ export async function addMaintenanceTask(
   thingId: string,
   input: { title: string; intervalMonths: number; nextDueDate?: string; notes?: string },
 ): Promise<PersonalThing> {
-  const existing = await db.personalThings.get(thingId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingsSource()).find((t) => t.id === thingId)
+    : await db.personalThings.get(thingId);
   if (!existing) throw new Error('Item not found.');
 
   const nextDue =
@@ -575,7 +697,8 @@ export async function addMaintenanceTask(
     updatedAt: new Date().toISOString(),
   };
   await syncPersonalThingToPostgres(updated);
-  await db.personalThings.put(updated);
+  if (!canSyncWithServer()) await db.personalThings.put(updated);
+  notifyModuleUpdated('personal-things');
   return updated;
 }
 
@@ -585,7 +708,9 @@ export async function completeMaintenanceTask(
   completedDate: string = toDateString(),
   notes?: string,
 ): Promise<PersonalThing> {
-  const existing = await db.personalThings.get(thingId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingsSource()).find((t) => t.id === thingId)
+    : await db.personalThings.get(thingId);
   if (!existing) throw new Error('Item not found.');
 
   const task = existing.maintenanceTasks.find((t) => t.id === taskId);
@@ -616,7 +741,8 @@ export async function completeMaintenanceTask(
     updatedAt: new Date().toISOString(),
   };
   await syncPersonalThingToPostgres(updated);
-  await db.personalThings.put(updated);
+  if (!canSyncWithServer()) await db.personalThings.put(updated);
+  notifyModuleUpdated('personal-things');
   return updated;
 }
 
@@ -624,7 +750,9 @@ export async function removeMaintenanceTask(
   thingId: string,
   taskId: string,
 ): Promise<PersonalThing> {
-  const existing = await db.personalThings.get(thingId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingsSource()).find((t) => t.id === thingId)
+    : await db.personalThings.get(thingId);
   if (!existing) throw new Error('Item not found.');
   const updated: PersonalThing = {
     ...existing,
@@ -632,7 +760,8 @@ export async function removeMaintenanceTask(
     updatedAt: new Date().toISOString(),
   };
   await syncPersonalThingToPostgres(updated);
-  await db.personalThings.put(updated);
+  if (!canSyncWithServer()) await db.personalThings.put(updated);
+  notifyModuleUpdated('personal-things');
   return updated;
 }
 
@@ -642,7 +771,9 @@ export async function removeMaintenanceTask(
 
 export async function createLendRecord(draft: LendRecordDraft): Promise<LendRecord> {
   const parsed = lendRecordDraftSchema.parse(draft);
-  const thing = await db.personalThings.get(parsed.thingId);
+  const thing = canSyncWithServer()
+    ? (await listPersonalThingsSource()).find((t) => t.id === parsed.thingId)
+    : await db.personalThings.get(parsed.thingId);
   if (!thing) throw new Error('Selected item was not found.');
 
   const now = new Date().toISOString();
@@ -671,15 +802,18 @@ export async function createLendRecord(draft: LendRecordDraft): Promise<LendReco
   };
 
   await syncLendRecordToPostgres(record, thing.name);
-  await db.personalThingLends.put(record);
   await syncPersonalThingToPostgres(updatedThing);
-  await db.personalThings.put(updatedThing);
+  if (!canSyncWithServer()) {
+    await db.personalThingLends.put(record);
+    await db.personalThings.put(updatedThing);
+  }
 
   await trackRecentThing(
     thing.id,
     thing.name,
     `${nextStatus} · ${record.person}`,
   );
+  notifyModuleUpdated('personal-things');
   return record;
 }
 
@@ -688,7 +822,10 @@ export async function markLendReturned(
   returnedDate: string = toDateString(),
   restoredStatus: PersonalThingStatus = 'In use',
 ): Promise<LendRecord> {
-  const record = await db.personalThingLends.get(lendId);
+  const useRemote = canSyncWithServer();
+  const record = useRemote
+    ? (await listPersonalThingLendsSource()).find((r) => r.id === lendId)
+    : await db.personalThingLends.get(lendId);
   if (!record) throw new Error('Lend record not found.');
 
   const now = new Date().toISOString();
@@ -698,7 +835,9 @@ export async function markLendReturned(
     updatedAt: now,
   };
 
-  const thing = await db.personalThings.get(record.thingId);
+  const thing = useRemote
+    ? (await listPersonalThingsSource()).find((t) => t.id === record.thingId)
+    : await db.personalThings.get(record.thingId);
   let restoredThing: PersonalThing | undefined;
   if (thing && (thing.status === 'Lent out' || thing.status === 'Borrowed')) {
     restoredThing = {
@@ -709,49 +848,66 @@ export async function markLendReturned(
   }
   await syncLendRecordToPostgres(updated, restoredThing?.name);
   if (restoredThing) await syncPersonalThingToPostgres(restoredThing);
-  await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
-    await db.personalThingLends.put(updated);
-    if (restoredThing) {
-      await db.personalThings.put(restoredThing);
-    }
-  });
+  if (!useRemote) {
+    await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
+      await db.personalThingLends.put(updated);
+      if (restoredThing) {
+        await db.personalThings.put(restoredThing);
+      }
+    });
+  }
+  notifyModuleUpdated('personal-things');
 
   return updated;
 }
 
 export async function undoMarkLendReturned(lendId: string): Promise<LendRecord> {
-  const record = await db.personalThingLends.get(lendId);
+  const useRemote = canSyncWithServer();
+  const record = useRemote
+    ? (await listPersonalThingLendsSource()).find((r) => r.id === lendId)
+    : await db.personalThingLends.get(lendId);
   if (!record) throw new Error('Lend record not found.');
   const now = new Date().toISOString();
   const updated: LendRecord = { ...record, returnedOn: null, updatedAt: now };
   const status: PersonalThingStatus = record.direction === 'lent-out' ? 'Lent out' : 'Borrowed';
-  const thing = await db.personalThings.get(record.thingId);
+  const thing = useRemote
+    ? (await listPersonalThingsSource()).find((t) => t.id === record.thingId)
+    : await db.personalThings.get(record.thingId);
   const syncedThing: PersonalThing | undefined = thing ? { ...thing, status, updatedAt: now } : undefined;
   await syncLendRecordToPostgres(updated, syncedThing?.name);
   if (syncedThing) await syncPersonalThingToPostgres(syncedThing);
-  await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
-    await db.personalThingLends.put(updated);
-    if (syncedThing) {
-      await db.personalThings.put(syncedThing);
-    }
-  });
+  if (!useRemote) {
+    await db.transaction('rw', [db.personalThingLends, db.personalThings], async () => {
+      await db.personalThingLends.put(updated);
+      if (syncedThing) {
+        await db.personalThings.put(syncedThing);
+      }
+    });
+  }
+  notifyModuleUpdated('personal-things');
   return updated;
 }
 
 export async function archiveLendRecord(lendId: string): Promise<void> {
-  const existing = await db.personalThingLends.get(lendId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingLendsSource()).find((r) => r.id === lendId)
+    : await db.personalThingLends.get(lendId);
   if (!existing) return;
   const updated: LendRecord = { ...existing, archived: true, updatedAt: new Date().toISOString() };
   await syncLendRecordToPostgres(updated);
-  await db.personalThingLends.put(updated);
+  if (!canSyncWithServer()) await db.personalThingLends.put(updated);
+  notifyModuleUpdated('personal-things');
 }
 
 export async function restoreLendRecord(lendId: string): Promise<void> {
-  const existing = await db.personalThingLends.get(lendId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingLendsSource()).find((r) => r.id === lendId)
+    : await db.personalThingLends.get(lendId);
   if (!existing) return;
   const updated: LendRecord = { ...existing, archived: false, updatedAt: new Date().toISOString() };
   await syncLendRecordToPostgres(updated);
-  await db.personalThingLends.put(updated);
+  if (!canSyncWithServer()) await db.personalThingLends.put(updated);
+  notifyModuleUpdated('personal-things');
 }
 
 // ---------------------------------------------------------------------------
@@ -772,7 +928,8 @@ export async function createCarryChecklist(draft: CarryChecklistDraft): Promise<
     updatedAt: now,
   };
   await syncCarryChecklistToPostgres(checklist);
-  await db.personalThingChecklists.put(checklist);
+  if (!canSyncWithServer()) await db.personalThingChecklists.put(checklist);
+  notifyModuleUpdated('personal-things');
   return checklist;
 }
 
@@ -780,7 +937,9 @@ export async function updateCarryChecklist(
   id: string,
   patch: Partial<CarryChecklistDraft> & { archived?: boolean; lastResetAt?: string },
 ): Promise<CarryChecklist> {
-  const existing = await db.personalThingChecklists.get(id);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingChecklistsSource()).find((c) => c.id === id)
+    : await db.personalThingChecklists.get(id);
   if (!existing) throw new Error('Checklist not found.');
   const updated: CarryChecklist = {
     ...existing,
@@ -793,7 +952,8 @@ export async function updateCarryChecklist(
     updatedAt: new Date().toISOString(),
   };
   await syncCarryChecklistToPostgres(updated);
-  await db.personalThingChecklists.put(updated);
+  if (!canSyncWithServer()) await db.personalThingChecklists.put(updated);
+  notifyModuleUpdated('personal-things');
   return updated;
 }
 
@@ -801,7 +961,9 @@ export async function toggleCarryChecklistItem(
   checklistId: string,
   itemId: string,
 ): Promise<CarryChecklist> {
-  const existing = await db.personalThingChecklists.get(checklistId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingChecklistsSource()).find((c) => c.id === checklistId)
+    : await db.personalThingChecklists.get(checklistId);
   if (!existing) throw new Error('Checklist not found.');
   const items = existing.items.map((item) =>
     item.id === itemId ? { ...item, checked: !item.checked } : item,
@@ -810,7 +972,9 @@ export async function toggleCarryChecklistItem(
 }
 
 export async function resetCarryChecklist(checklistId: string): Promise<CarryChecklist> {
-  const existing = await db.personalThingChecklists.get(checklistId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingChecklistsSource()).find((c) => c.id === checklistId)
+    : await db.personalThingChecklists.get(checklistId);
   if (!existing) throw new Error('Checklist not found.');
   return updateCarryChecklist(checklistId, {
     items: resetChecklistItems(existing.items),
@@ -822,7 +986,9 @@ export async function duplicateCarryChecklist(
   checklistId: string,
   newName?: string,
 ): Promise<CarryChecklist> {
-  const existing = await db.personalThingChecklists.get(checklistId);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingChecklistsSource()).find((c) => c.id === checklistId)
+    : await db.personalThingChecklists.get(checklistId);
   if (!existing) throw new Error('Checklist not found.');
   const draft = duplicateChecklistDraft(existing, newName);
   return createCarryChecklist(draft);
@@ -850,12 +1016,15 @@ export async function createPersonalThingWishlistItem(
     updatedAt: now,
   };
   await syncPersonalThingWishlistToPostgres(wish);
-  await db.personalThingWishlist.put(wish);
+  if (!canSyncWithServer()) await db.personalThingWishlist.put(wish);
+  notifyModuleUpdated('personal-things');
   return wish;
 }
 
 export async function archivePersonalThingWishlistItem(id: string): Promise<void> {
-  const existing = await db.personalThingWishlist.get(id);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingWishlistSource()).find((w) => w.id === id)
+    : await db.personalThingWishlist.get(id);
   if (!existing) return;
   const updated: PersonalThingWishlistItem = {
     ...existing,
@@ -863,11 +1032,14 @@ export async function archivePersonalThingWishlistItem(id: string): Promise<void
     updatedAt: new Date().toISOString(),
   };
   await syncPersonalThingWishlistToPostgres(updated);
-  await db.personalThingWishlist.put(updated);
+  if (!canSyncWithServer()) await db.personalThingWishlist.put(updated);
+  notifyModuleUpdated('personal-things');
 }
 
 export async function restorePersonalThingWishlistItem(id: string): Promise<void> {
-  const existing = await db.personalThingWishlist.get(id);
+  const existing = canSyncWithServer()
+    ? (await listPersonalThingWishlistSource()).find((w) => w.id === id)
+    : await db.personalThingWishlist.get(id);
   if (!existing) return;
   const updated: PersonalThingWishlistItem = {
     ...existing,
@@ -875,7 +1047,8 @@ export async function restorePersonalThingWishlistItem(id: string): Promise<void
     updatedAt: new Date().toISOString(),
   };
   await syncPersonalThingWishlistToPostgres(updated);
-  await db.personalThingWishlist.put(updated);
+  if (!canSyncWithServer()) await db.personalThingWishlist.put(updated);
+  notifyModuleUpdated('personal-things');
 }
 
 function mapPersonalThingCategoryToShopping(category: string): string {
@@ -891,7 +1064,9 @@ export async function sendPersonalThingWishToShopping(
   wishId: string,
   options?: { toWishlist?: boolean },
 ) {
-  const wish = await db.personalThingWishlist.get(wishId);
+  const wish = canSyncWithServer()
+    ? (await listPersonalThingWishlistSource()).find((w) => w.id === wishId)
+    : await db.personalThingWishlist.get(wishId);
   if (!wish) throw new Error('Wishlist item not found.');
 
   const result = await addToShopping({
@@ -915,7 +1090,8 @@ export async function sendPersonalThingWishToShopping(
     updatedAt: now,
   };
   await syncPersonalThingWishlistToPostgres(updated);
-  await db.personalThingWishlist.put(updated);
+  if (!canSyncWithServer()) await db.personalThingWishlist.put(updated);
+  notifyModuleUpdated('personal-things');
 
   return result;
 }
@@ -926,10 +1102,10 @@ export async function sendPersonalThingWishToShopping(
 
 export async function exportPersonalThingsJson(): Promise<string> {
   const [things, lends, checklists, wishlist, categories] = await Promise.all([
-    db.personalThings.toArray(),
-    db.personalThingLends.toArray(),
-    db.personalThingChecklists.toArray(),
-    db.personalThingWishlist.toArray(),
+    listPersonalThingsSource(),
+    listPersonalThingLendsSource(),
+    listPersonalThingChecklistsSource(),
+    listPersonalThingWishlistSource(),
     getPersonalThingCategories(),
   ]);
 
@@ -956,26 +1132,36 @@ export async function importPersonalThingsJson(rawJson: string): Promise<{
   for (const c of parsed.checklists) await syncCarryChecklistToPostgres(c);
   for (const w of parsed.wishlist) await syncPersonalThingWishlistToPostgres(w);
 
-  await db.transaction(
-    'rw',
-    [
-      db.personalThings,
-      db.personalThingLends,
-      db.personalThingChecklists,
-      db.personalThingWishlist,
-    ],
-    async () => {
-      if (parsed.things.length) await db.personalThings.bulkPut(parsed.things);
-      if (parsed.lends.length) await db.personalThingLends.bulkPut(parsed.lends);
-      if (parsed.checklists.length) await db.personalThingChecklists.bulkPut(parsed.checklists);
-      if (parsed.wishlist.length) await db.personalThingWishlist.bulkPut(parsed.wishlist);
-    },
-  );
+  if (!canSyncWithServer()) {
+    await db.transaction(
+      'rw',
+      [
+        db.personalThings,
+        db.personalThingLends,
+        db.personalThingChecklists,
+        db.personalThingWishlist,
+      ],
+      async () => {
+        if (parsed.things.length) await db.personalThings.bulkPut(parsed.things);
+        if (parsed.lends.length) await db.personalThingLends.bulkPut(parsed.lends);
+        if (parsed.checklists.length) await db.personalThingChecklists.bulkPut(parsed.checklists);
+        if (parsed.wishlist.length) await db.personalThingWishlist.bulkPut(parsed.wishlist);
+      },
+    );
+  }
 
   if (parsed.categories?.length) {
     const existing = await getPersonalThingCategories();
-    await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
+    const mergedCats = Array.from(new Set([...existing, ...parsed.categories]));
+    if (canSyncWithServer()) {
+      await patchModuleMetaState<PersonalThingsMetaState>(PERSONAL_THINGS_META_SLUG, {
+        categories: mergedCats,
+      });
+    } else {
+      await setSetting(CATEGORIES_KEY, mergedCats);
+    }
   }
+  notifyModuleUpdated('personal-things');
 
   return {
     things: parsed.things.length,
@@ -988,10 +1174,10 @@ export async function importPersonalThingsJson(rawJson: string): Promise<{
 
 export async function exportPersonalThingsZip(): Promise<Blob> {
   const [things, lends, checklists, wishlist, attachments, categories] = await Promise.all([
-    db.personalThings.toArray(),
-    db.personalThingLends.toArray(),
-    db.personalThingChecklists.toArray(),
-    db.personalThingWishlist.toArray(),
+    listPersonalThingsSource(),
+    listPersonalThingLendsSource(),
+    listPersonalThingChecklistsSource(),
+    listPersonalThingWishlistSource(),
     db.personalThingAttachments.toArray(),
     getPersonalThingCategories(),
   ]);
@@ -1084,30 +1270,42 @@ export async function importPersonalThingsZip(
   for (const c of parsed.checklists) await syncCarryChecklistToPostgres(c);
   for (const w of parsed.wishlist) await syncPersonalThingWishlistToPostgres(w);
 
-  await db.transaction(
-    'rw',
-    [
-      db.personalThings,
-      db.personalThingLends,
-      db.personalThingChecklists,
-      db.personalThingWishlist,
-      db.personalThingAttachments,
-    ],
-    async () => {
-      if (parsed.things.length) await db.personalThings.bulkPut(parsed.things);
-      if (parsed.lends.length) await db.personalThingLends.bulkPut(parsed.lends);
-      if (parsed.checklists.length) await db.personalThingChecklists.bulkPut(parsed.checklists);
-      if (parsed.wishlist.length) await db.personalThingWishlist.bulkPut(parsed.wishlist);
-      if (attachmentsToStore.length) {
-        await db.personalThingAttachments.bulkPut(attachmentsToStore);
-      }
-    },
-  );
+  if (!canSyncWithServer()) {
+    await db.transaction(
+      'rw',
+      [
+        db.personalThings,
+        db.personalThingLends,
+        db.personalThingChecklists,
+        db.personalThingWishlist,
+        db.personalThingAttachments,
+      ],
+      async () => {
+        if (parsed.things.length) await db.personalThings.bulkPut(parsed.things);
+        if (parsed.lends.length) await db.personalThingLends.bulkPut(parsed.lends);
+        if (parsed.checklists.length) await db.personalThingChecklists.bulkPut(parsed.checklists);
+        if (parsed.wishlist.length) await db.personalThingWishlist.bulkPut(parsed.wishlist);
+        if (attachmentsToStore.length) {
+          await db.personalThingAttachments.bulkPut(attachmentsToStore);
+        }
+      },
+    );
+  } else if (attachmentsToStore.length) {
+    await db.personalThingAttachments.bulkPut(attachmentsToStore);
+  }
 
   if (parsed.categories?.length) {
     const existing = await getPersonalThingCategories();
-    await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
+    const mergedCats = Array.from(new Set([...existing, ...parsed.categories]));
+    if (canSyncWithServer()) {
+      await patchModuleMetaState<PersonalThingsMetaState>(PERSONAL_THINGS_META_SLUG, {
+        categories: mergedCats,
+      });
+    } else {
+      await setSetting(CATEGORIES_KEY, mergedCats);
+    }
   }
+  notifyModuleUpdated('personal-things');
 
   return {
     things: parsed.things.length,
@@ -1168,7 +1366,7 @@ function parseCsvRows(text: string): string[][] {
 }
 
 export async function exportPersonalThingsCsv(): Promise<string> {
-  const things = await db.personalThings.toArray();
+  const things = await listPersonalThingsSource();
   const headers = [
     'id',
     'name',
@@ -1293,7 +1491,10 @@ export async function importPersonalThingsCsv(rawCsv: string): Promise<{ things:
 
   if (imported.length > 0) {
     for (const thing of imported) await syncPersonalThingToPostgres(thing);
-    await db.personalThings.bulkPut(imported);
+    if (!canSyncWithServer()) {
+      await db.personalThings.bulkPut(imported);
+    }
+    notifyModuleUpdated('personal-things');
   }
 
   return { things: imported.length };

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { Table } from 'dexie';
 import { toast } from 'sonner';
 import { db, saveModuleData } from '../lib/db';
 import { apiFetch, reportClientDbError } from '../lib/csrf-client';
+import { replaceDexieCache } from '../lib/postgres-sync-helper';
 import { isSensitiveModuleSlug } from '../lib/sensitive-modules';
 import { MODULE_REGISTRY_BY_ID, recordRecentRecord } from '../core/moduleRegistry';
 import { generateId } from '../lib/utils';
@@ -21,6 +23,7 @@ interface UseDbModuleCollectionOptions<T extends DbCollectionItem> {
   fromApiRow?: (row: Record<string, unknown>) => T;
   initialFallback?: T[];
   mirrorToDexie?: boolean;
+  dexieCacheTable?: Table<T, string>;
   includeArchived?: boolean;
 }
 
@@ -56,6 +59,7 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
   fromApiRow,
   initialFallback = [],
   mirrorToDexie = true,
+  dexieCacheTable,
   includeArchived = false,
 }: UseDbModuleCollectionOptions<T>) {
   const slug = apiSlug || moduleId;
@@ -70,11 +74,15 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
   const persistLocal = useCallback(
     (next: T[]) => {
       if (allowCache) {
-        void saveModuleData(moduleId, next);
+        if (dexieCacheTable) {
+          void replaceDexieCache(dexieCacheTable, next).catch(() => {});
+        } else {
+          void saveModuleData(moduleId, next).catch(() => {});
+        }
       }
       trackRecent(moduleId, next);
     },
-    [allowCache, moduleId],
+    [allowCache, dexieCacheTable, moduleId],
   );
 
   const reload = useCallback(
@@ -100,6 +108,12 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
             setSyncing(false);
             return;
           }
+        } else if (res.status === 403 && isSensitive) {
+          setItems([]);
+          setDbError(null);
+          setLoaded(true);
+          setSyncing(false);
+          return;
         } else {
           const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
           const msg = errBody.error || `Database query failed (${res.status}).`;
@@ -117,9 +131,16 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
         setDbError(msg);
         if (allowCache && typeof navigator !== 'undefined' && navigator.onLine === false) {
           try {
-            const cached = await db.moduleStates.get(moduleId);
-            if (cached && Array.isArray(cached.data)) {
-              setItems(cached.data as T[]);
+            if (dexieCacheTable) {
+              const cachedRows = await dexieCacheTable.toArray();
+              if (cachedRows.length > 0) {
+                setItems(cachedRows);
+              }
+            } else {
+              const cached = await db.moduleStates.get(moduleId);
+              if (cached && Array.isArray(cached.data)) {
+                setItems(cached.data as T[]);
+              }
             }
           } catch {
             // Ignore cache read failure
@@ -129,12 +150,31 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
       setLoaded(true);
       setSyncing(false);
     },
-    [allowCache, fromApiRow, includeArchived, moduleId, persistLocal, slug],
+    [allowCache, dexieCacheTable, fromApiRow, includeArchived, moduleId, persistLocal, slug],
   );
 
   useEffect(() => {
     void reload();
-  }, [reload]);
+    if (typeof window === 'undefined') return;
+    const onImported = () => void reload();
+    const onModuleUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ moduleId?: string }>).detail;
+      if (!detail?.moduleId || detail.moduleId === moduleId || detail.moduleId === slug) {
+        void reload();
+      }
+    };
+    const onLevel2Unlocked = () => {
+      if (isSensitive) void reload();
+    };
+    window.addEventListener('pr:dexie-import-completed', onImported);
+    window.addEventListener('pr:module-updated', onModuleUpdated);
+    window.addEventListener('pr:level2-unlocked', onLevel2Unlocked);
+    return () => {
+      window.removeEventListener('pr:dexie-import-completed', onImported);
+      window.removeEventListener('pr:module-updated', onModuleUpdated);
+      window.removeEventListener('pr:level2-unlocked', onLevel2Unlocked);
+    };
+  }, [isSensitive, moduleId, reload, slug]);
 
   const createItem = useCallback(
     async (draft: Omit<T, 'id'> & { id?: string }): Promise<T> => {

@@ -2,6 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { db } from '../../../lib/db';
+import { useDbModuleCollection } from '../../../hooks/useDbModuleCollection';
+import {
+  mapCarryChecklistToPgPayload,
+  mapLendRecordToPgPayload,
+  mapPersonalThingToPgPayload,
+  mapPersonalThingWishlistToPgPayload,
+  mapPgRowToCarryChecklist,
+  mapPgRowToLendRecord,
+  mapPgRowToPersonalThing,
+  mapPgRowToPersonalThingWishlist,
+} from '../postgresSync';
 import {
   computeValueSummary,
   getActiveLends,
@@ -41,47 +52,74 @@ import {
   updatePersonalThing,
   verifySerialVaultPassphrase,
 } from '../storage';
-import { hydratePersonalThingsFromPostgres } from '../postgresSync';
 import {
   DEFAULT_PERSONAL_THING_CATEGORIES,
+  type CarryChecklist,
   type CarryChecklistDraft,
+  type LendRecord,
   type LendRecordDraft,
   type PersonalThing,
   type PersonalThingAttachment,
   type PersonalThingDraft,
   type PersonalThingWishlistDraft,
+  type PersonalThingWishlistItem,
 } from '../types';
 
 const SERIAL_AUTO_LOCK_MS = 10 * 60 * 1000; // 10 minutes idle auto-lock
 
 export function usePersonalThings() {
-  useEffect(() => {
-    void hydratePersonalThingsFromPostgres().catch((err) => {
-      toast.error(err instanceof Error ? err.message : 'Failed to load Personal Things from database.');
-    });
-  }, []);
+  const thingsCol = useDbModuleCollection<PersonalThing>({
+    moduleId: 'personal-things',
+    apiSlug: 'personal-things',
+    toApiPayload: mapPersonalThingToPgPayload,
+    fromApiRow: mapPgRowToPersonalThing,
+    mirrorToDexie: false,
+    includeArchived: true,
+  });
+  const lendsCol = useDbModuleCollection<LendRecord>({
+    moduleId: 'personal-thing-lends',
+    apiSlug: 'personal-thing-lends',
+    toApiPayload: (rec) => mapLendRecordToPgPayload(rec),
+    fromApiRow: mapPgRowToLendRecord,
+    mirrorToDexie: false,
+    includeArchived: true,
+  });
+  const checklistsCol = useDbModuleCollection<CarryChecklist>({
+    moduleId: 'personal-thing-checklists',
+    apiSlug: 'personal-thing-checklists',
+    toApiPayload: mapCarryChecklistToPgPayload,
+    fromApiRow: mapPgRowToCarryChecklist,
+    mirrorToDexie: false,
+    includeArchived: true,
+  });
+  const wishlistCol = useDbModuleCollection<PersonalThingWishlistItem>({
+    moduleId: 'personal-thing-wishlist',
+    apiSlug: 'personal-thing-wishlist',
+    toApiPayload: mapPersonalThingWishlistToPgPayload,
+    fromApiRow: mapPgRowToPersonalThingWishlist,
+    mirrorToDexie: false,
+    includeArchived: true,
+  });
 
-  const things = useLiveQuery(
-    () => db.personalThings.orderBy('updatedAt').reverse().toArray(),
-    [],
-    [],
+  const things = useMemo(
+    () => [...thingsCol.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [thingsCol.items],
   );
-  const lends = useLiveQuery(
-    () => db.personalThingLends.orderBy('updatedAt').reverse().toArray(),
-    [],
-    [],
+  const lends = useMemo(
+    () => [...lendsCol.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [lendsCol.items],
   );
-  const checklists = useLiveQuery(
-    () => db.personalThingChecklists.orderBy('updatedAt').reverse().toArray(),
-    [],
-    [],
+  const checklists = useMemo(
+    () => [...checklistsCol.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [checklistsCol.items],
   );
-  const wishlist = useLiveQuery(
-    () => db.personalThingWishlist.orderBy('updatedAt').reverse().toArray(),
-    [],
-    [],
+  const wishlist = useMemo(
+    () => [...wishlistCol.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [wishlistCol.items],
   );
   const attachments = useLiveQuery(() => db.personalThingAttachments.toArray(), [], []);
+  const dbError =
+    thingsCol.dbError || lendsCol.dbError || checklistsCol.dbError || wishlistCol.dbError;
 
   const [categories, setCategories] = useState<string[]>([...DEFAULT_PERSONAL_THING_CATEGORIES]);
   const [hasVaultPassphrase, setHasVaultPassphrase] = useState(false);
@@ -378,6 +416,7 @@ export function usePersonalThings() {
     checklists,
     wishlist,
     attachments,
+    dbError,
     attachmentMap,
     categories,
     knownLocations,

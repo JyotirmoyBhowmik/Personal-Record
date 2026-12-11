@@ -114,3 +114,50 @@ export async function replaceDexieCache<T extends { id: string }>(
     await table.bulkPut(items);
   }
 }
+
+export function notifyModuleUpdated(moduleId: string): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  try {
+    window.dispatchEvent(new CustomEvent('pr:module-updated', { detail: { moduleId } }));
+  } catch {
+    // Ignore CustomEvent issues in restricted contexts
+  }
+}
+
+export async function fetchModuleMetaState<T extends Record<string, unknown>>(
+  metaSlug: string,
+): Promise<T | null> {
+  if (!canSyncWithServer()) return null;
+  const res = await apiFetch(`/api/module-state/${encodeURIComponent(metaSlug)}`, {
+    method: 'GET',
+  });
+  if (res.status === 403 || res.status === 404) return null;
+  if (!res.ok) {
+    const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+    const msg = errBody.error || `Failed to load ${metaSlug} state (${res.status}).`;
+    if (res.status === 503) reportClientDbError(msg);
+    throw new Error(msg);
+  }
+  const json = (await res.json()) as { hasState?: boolean; data?: T };
+  return json.hasState && json.data ? json.data : null;
+}
+
+export async function patchModuleMetaState<T extends Record<string, unknown>>(
+  metaSlug: string,
+  patch: Partial<T>,
+): Promise<T> {
+  const existing = (await fetchModuleMetaState<T>(metaSlug).catch(() => null)) ?? ({} as T);
+  const next = { ...existing, ...patch } as T;
+  const res = await apiFetch(`/api/module-state/${encodeURIComponent(metaSlug)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data: next }),
+  });
+  if (!res.ok) {
+    const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+    const msg = errBody.error || `Failed to save ${metaSlug} state (${res.status}).`;
+    if (res.status === 503) reportClientDbError(msg);
+    throw new Error(msg);
+  }
+  return next;
+}

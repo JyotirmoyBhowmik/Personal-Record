@@ -1,14 +1,29 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { db } from '../../../lib/db';
-import { hydrateShoppingFromPostgres } from '../postgresSync';
+import { useDbModuleCollection } from '../../../hooks/useDbModuleCollection';
+import { replaceDexieCache } from '../../../lib/postgres-sync-helper';
+import {
+  mapCatalogueItemToPgPayload,
+  mapPgRowToCatalogueItem,
+  mapPgRowToShoppingItem,
+  mapPgRowToShoppingList,
+  mapPgRowToShoppingTrip,
+  mapPgRowToWishlistItem,
+  mapShoppingItemToPgPayload,
+  mapShoppingListToPgPayload,
+  mapShoppingTripToPgPayload,
+} from '../postgresSync';
 import {
   DEFAULT_SHOPPING_CATEGORIES,
   QUICK_LIST_ID,
+  type CatalogueItem,
   type ShoppingItem,
   type ShoppingItemDraft,
+  type ShoppingList,
   type ShoppingListDraft,
+  type ShoppingTrip,
+  type WishlistItem,
   type WishlistItemDraft,
 } from '../types';
 import {
@@ -40,33 +55,85 @@ import {
   type CompleteListItemUpdate,
 } from '../storage';
 
+type RawShoppingItemRow = Record<string, unknown> & { id: string; isWishlist?: boolean; is_wishlist?: boolean };
+
 export function useShopping() {
   const [selectedListId, setSelectedListId] = useState<string>(QUICK_LIST_ID);
   const [categories, setCategories] = useState<string[]>([...DEFAULT_SHOPPING_CATEGORIES]);
   const [aisleOrder, setAisleOrder] = useState<string[]>([...DEFAULT_SHOPPING_CATEGORIES]);
 
-  // Hydrate lists/items strictly from Postgres and load category settings
+  const listsCol = useDbModuleCollection<ShoppingList>({
+    moduleId: 'shopping-lists',
+    apiSlug: 'shopping-lists',
+    toApiPayload: mapShoppingListToPgPayload,
+    fromApiRow: mapPgRowToShoppingList,
+    mirrorToDexie: true,
+    dexieCacheTable: db.shoppingLists,
+    includeArchived: true,
+  });
+
+  const rawShoppingRowsCol = useDbModuleCollection<RawShoppingItemRow>({
+    moduleId: 'shopping-items',
+    apiSlug: 'shopping-items',
+    toApiPayload: (row) => mapShoppingItemToPgPayload(mapPgRowToShoppingItem(row)),
+    mirrorToDexie: false,
+    includeArchived: true,
+  });
+
+  const catalogueCol = useDbModuleCollection<CatalogueItem>({
+    moduleId: 'shopping-catalogue',
+    apiSlug: 'shopping-catalogue',
+    toApiPayload: mapCatalogueItemToPgPayload,
+    fromApiRow: mapPgRowToCatalogueItem,
+    mirrorToDexie: true,
+    dexieCacheTable: db.shoppingCatalogue,
+    includeArchived: true,
+  });
+
+  const tripsCol = useDbModuleCollection<ShoppingTrip>({
+    moduleId: 'shopping-trips',
+    apiSlug: 'shopping-trips',
+    toApiPayload: mapShoppingTripToPgPayload,
+    fromApiRow: mapPgRowToShoppingTrip,
+    mirrorToDexie: true,
+    dexieCacheTable: db.shoppingTrips,
+    includeArchived: true,
+  });
+
   useEffect(() => {
-    void hydrateShoppingFromPostgres().catch((err) => {
-      toast.error(err instanceof Error ? err.message : 'Failed to load Shopping lists from database.');
-    });
-    void getShoppingCategories().then(setCategories);
-    void getAisleOrder().then(setAisleOrder);
+    void getShoppingCategories().then(setCategories).catch(() => {});
+    void getAisleOrder().then(setAisleOrder).catch(() => {});
   }, []);
 
-  const rawLists = useLiveQuery(() => db.shoppingLists.toArray(), [], []);
-  const rawItems = useLiveQuery(() => db.shoppingItems.toArray(), [], []);
-  const catalogue = useLiveQuery(
-    () => db.shoppingCatalogue.orderBy('timesBought').reverse().toArray(),
-    [],
-    [],
+  const { rawItems, wishlist } = useMemo(() => {
+    const regular: ShoppingItem[] = [];
+    const wishes: WishlistItem[] = [];
+    for (const row of rawShoppingRowsCol.items) {
+      if (Boolean(row.isWishlist ?? row.is_wishlist)) {
+        wishes.push(mapPgRowToWishlistItem(row));
+      } else {
+        regular.push(mapPgRowToShoppingItem(row));
+      }
+    }
+    return { rawItems: regular, wishlist: wishes };
+  }, [rawShoppingRowsCol.items]);
+
+  useEffect(() => {
+    if (!rawShoppingRowsCol.loaded || rawShoppingRowsCol.dbError) return;
+    void replaceDexieCache(db.shoppingItems, rawItems).catch(() => {});
+    void replaceDexieCache(db.shoppingWishlist, wishlist).catch(() => {});
+  }, [rawItems, wishlist, rawShoppingRowsCol.loaded, rawShoppingRowsCol.dbError]);
+
+  const rawLists = listsCol.items;
+  const catalogue = useMemo(
+    () => [...catalogueCol.items].sort((a, b) => b.timesBought - a.timesBought),
+    [catalogueCol.items],
   );
-  const trips = useLiveQuery(
-    () => db.shoppingTrips.orderBy('completedAt').reverse().toArray(),
-    [],
-    [],
+  const trips = useMemo(
+    () => [...tripsCol.items].sort((a, b) => b.completedAt.localeCompare(a.completedAt)),
+    [tripsCol.items],
   );
-  const wishlist = useLiveQuery(() => db.shoppingWishlist.toArray(), [], []);
+  const dbError = listsCol.dbError || rawShoppingRowsCol.dbError || catalogueCol.dbError || tripsCol.dbError;
 
   // Sort lists: Quick list always first, then active lists by updatedAt desc, then done/archived
   const lists = useMemo(() => {
@@ -312,6 +379,7 @@ export function useShopping() {
     selectedListId,
     setSelectedListId,
     allItems: rawItems,
+    dbError,
     itemsForActiveList,
     activeItemCountsByList,
     catalogue,

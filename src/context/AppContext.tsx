@@ -10,6 +10,11 @@ import {
   setClientCsrfToken,
 } from '../lib/csrf-client';
 import { MODULE_REGISTRY_BY_ID } from '../core/moduleRegistry';
+import { clearOfflineCacheOnLogout } from '../core/repository';
+import {
+  runDexieToPostgresImport,
+  type DexieImportSummary,
+} from '../lib/dexie-postgres-importer';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -85,6 +90,10 @@ interface AppContextValue {
   siteDomain: string;
   dbError: string | null;
   clearDbError: () => void;
+  dexieImportSummary: DexieImportSummary | null;
+  dismissDexieImportSummary: () => void;
+  retryDexieImport: () => Promise<void>;
+  logoutSite: () => Promise<void>;
   csrfToken: string | null;
   level2Status: ServerLevel2Status;
   level3Status: ServerLevel3Status;
@@ -134,6 +143,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [siteName, setSiteName] = useState<string>('Personal Hub');
   const [siteDomain, setSiteDomain] = useState<string>('');
   const [dbError, setDbError] = useState<string | null>(() => getClientDbError());
+  const [dexieImportSummary, setDexieImportSummary] = useState<DexieImportSummary | null>(null);
   const [level2Status, setLevel2Status] = useState<ServerLevel2Status>(DEFAULT_LEVEL2_STATUS);
   const [level3Status, setLevel3Status] = useState<ServerLevel3Status>(DEFAULT_LEVEL3_STATUS);
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(DEFAULT_NOTIF);
@@ -155,6 +165,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileAddOpen, setMobileAddOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const importRunningRef = useRef(false);
+  const lastImportedL2Ref = useRef<boolean | null>(null);
+
+  const executeDexieImport = useCallback(async (includeSensitive: boolean, force = false) => {
+    if (typeof window === 'undefined') return;
+    if (importRunningRef.current) return;
+    if (!force && lastImportedL2Ref.current === includeSensitive) return;
+    if (!force && lastImportedL2Ref.current === true && !includeSensitive) return;
+    importRunningRef.current = true;
+    try {
+      const summary = await runDexieToPostgresImport({ includeSensitive });
+      lastImportedL2Ref.current = includeSensitive;
+      if (summary.hasChangesOrErrors || summary.lockedCollections.length > 0) {
+        setDexieImportSummary(summary);
+      }
+    } catch {
+      // ignore transient importer errors; hook level handles dbError
+    } finally {
+      importRunningRef.current = false;
+    }
+  }, []);
 
   const favorites = useLiveQuery(() => db.favorites.toArray(), [], []);
 
@@ -180,6 +211,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCsrfToken(null);
         setLevel2Status({ ...DEFAULT_LEVEL2_STATUS, loaded: true });
         setLevel3Status(DEFAULT_LEVEL3_STATUS);
+        if (res.status === 401) {
+          lastImportedL2Ref.current = null;
+          void clearOfflineCacheOnLogout().catch(() => {});
+        }
         return;
       }
       const data = (await res.json()) as {
@@ -251,6 +286,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           adminPasswordConfigured: data.level3.adminPasswordConfigured !== false,
         });
       }
+      if (tok && data.dbConnected !== false) {
+        void executeDexieImport(Boolean(data.level2?.unlocked));
+      }
     } catch {
       reportClientDbError('Cannot reach backend server or database. Writes are disabled.');
       setDbError('Cannot reach backend server or database. Writes are disabled.');
@@ -309,18 +347,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const onDbRecovered = () => {
       setDbError(null);
     };
+    const onLevel2Unlocked = () => {
+      void executeDexieImport(true, true);
+    };
 
     window.addEventListener('pr:level2-required', onLevel2Required);
+    window.addEventListener('pr:level2-unlocked', onLevel2Unlocked);
     window.addEventListener('pr:level3-required', onLevel3Required);
     window.addEventListener('pr:db-error', onDbError);
     window.addEventListener('pr:db-recovered', onDbRecovered);
     return () => {
       window.removeEventListener('pr:level2-required', onLevel2Required);
+      window.removeEventListener('pr:level2-unlocked', onLevel2Unlocked);
       window.removeEventListener('pr:level3-required', onLevel3Required);
       window.removeEventListener('pr:db-error', onDbError);
       window.removeEventListener('pr:db-recovered', onDbRecovered);
     };
-  }, [refreshAuthSession]);
+  }, [executeDexieImport, refreshAuthSession]);
 
   // Enforce 5-minute idle re-prompt timer on client side synced with server expiry
   useEffect(() => {
@@ -442,6 +485,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   }, []);
 
+  const dismissDexieImportSummary = useCallback(() => {
+    setDexieImportSummary(null);
+  }, []);
+
+  const retryDexieImport = useCallback(async () => {
+    await executeDexieImport(level2Status.unlocked, true);
+  }, [executeDexieImport, level2Status.unlocked]);
+
+  const logoutSite = useCallback(async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // proceed with client purge regardless
+    }
+    try {
+      await clearOfflineCacheOnLogout();
+    } catch {
+      // ignore IndexedDB cleanup failure
+    }
+    lastImportedL2Ref.current = null;
+    clearClientCsrfToken();
+    setCsrfToken(null);
+    setDexieImportSummary(null);
+    setLevel2Status({ ...DEFAULT_LEVEL2_STATUS, loaded: true });
+    setLevel3Status(DEFAULT_LEVEL3_STATUS);
+    if (typeof window !== 'undefined') {
+      window.location.assign('/lock');
+    }
+  }, []);
+
   const saveNotificationPrefs = useCallback(async (prefs: NotificationPrefs) => {
     setNotificationPrefs(prefs);
     await setSetting('notificationPrefs', prefs);
@@ -529,6 +602,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           clearClientDbError();
           setDbError(null);
         },
+        dexieImportSummary,
+        dismissDexieImportSummary,
+        retryDexieImport,
+        logoutSite,
         csrfToken,
         level2Status,
         level3Status,

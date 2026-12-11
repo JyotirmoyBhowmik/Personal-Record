@@ -1,16 +1,20 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
+  AlertTriangle,
   Boxes,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Download,
   Home,
   LayoutGrid,
   Lock,
+  LogOut,
   Menu,
   Moon,
   Plus,
+  RefreshCw,
   Search,
   Sun,
   WifiOff,
@@ -122,6 +126,10 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     toggleTheme,
     siteName,
     dbError,
+    dexieImportSummary,
+    dismissDexieImportSummary,
+    retryDexieImport,
+    logoutSite,
     refreshAuthSession,
     level2Status,
     lockSensitiveModules,
@@ -507,6 +515,17 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                 <Moon className="h-4 w-4" aria-hidden="true" />
               )}
             </button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void logoutSite()}
+              title="Sign out and clear local offline cache"
+              aria-label="Sign out and clear offline cache"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden lg:inline">Sign Out</span>
+            </Button>
           </div>
         </header>
 
@@ -523,6 +542,57 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             >
               Retry Connection
             </button>
+          </div>
+        )}
+
+        {dexieImportSummary && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={cn(
+              'no-print border-b px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-2',
+              dexieImportSummary.totalFailed > 0 || dexieImportSummary.lockedCollections.length > 0
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300',
+            )}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {dexieImportSummary.totalFailed > 0 || dexieImportSummary.lockedCollections.length > 0 ? (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                Local-to-Postgres migration summary: {dexieImportSummary.totalUploaded} uploaded,{' '}
+                {dexieImportSummary.totalUpdated} updated, {dexieImportSummary.totalSkipped} unchanged
+                {dexieImportSummary.totalFailed > 0
+                  ? `, ${dexieImportSummary.totalFailed} failed (retained locally)`
+                  : ''}
+                {dexieImportSummary.lockedCollections.length > 0
+                  ? `. Unlock Level 2 to sync ${dexieImportSummary.lockedCollections.length} sensitive collection(s)`
+                  : ''}
+                .
+              </span>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              {(dexieImportSummary.totalFailed > 0 || dexieImportSummary.lockedCollections.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => void retryDexieImport()}
+                  className="inline-flex items-center gap-1 underline font-semibold hover:opacity-80 cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  Retry Sync
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={dismissDexieImportSummary}
+                className="underline font-medium hover:opacity-80 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 

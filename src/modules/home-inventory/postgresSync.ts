@@ -327,38 +327,46 @@ export async function syncHomeTaskToPostgres(task: HomeMaintenanceTask): Promise
   await syncRecordToPostgresApi('home-maintenance', mapMaintenanceTaskToPgPayload(task));
 }
 
-/**
- * Hydrates Home Inventory Dexie cache from Postgres (`/api/home-rooms`, `/api/home-items`,
- * `/api/home-maintenance`) as strict source of truth. Never seeds or pushes empty cache back.
- */
-export async function hydrateHomeInventoryFromPostgres(): Promise<void> {
-  if (!canSyncWithServer()) return;
+export async function fetchHomeInventoryCollectionsFromPostgres(): Promise<{
+  rooms: HomeRoom[] | null;
+  items: HomeItem[] | null;
+  wishlists: HomeWishlistItem[] | null;
+  maintenanceTasks: HomeMaintenanceTask[] | null;
+}> {
+  if (!canSyncWithServer()) {
+    return { rooms: null, items: null, wishlists: null, maintenanceTasks: null };
+  }
   const [pgRoomsRows, pgItemRows, pgTaskRows] = await Promise.all([
     fetchCollectionFromPostgresApi('home-rooms'),
     fetchCollectionFromPostgresApi('home-items'),
     fetchCollectionFromPostgresApi('home-maintenance'),
   ]);
 
-  if (pgRoomsRows) {
-    await replaceDexieCache(db.homeRooms, pgRoomsRows.map(mapPgRowToRoom));
-  }
-
+  let pgItems: HomeItem[] | null = null;
+  let pgWishlists: HomeWishlistItem[] | null = null;
   if (pgItemRows) {
-    const pgItems: HomeItem[] = [];
-    const pgWishlists: HomeWishlistItem[] = [];
+    pgItems = [];
+    pgWishlists = [];
     for (const row of pgItemRows) {
       const isWish = Boolean(row.isWishlist ?? row.is_wishlist);
       if (isWish) pgWishlists.push(mapPgRowToWishlist(row));
       else pgItems.push(mapPgRowToItem(row));
     }
-    await replaceDexieCache(db.homeItems, pgItems);
-    await replaceDexieCache(db.homeWishlists, pgWishlists);
   }
 
-  if (pgTaskRows) {
-    const pgTasks = pgTaskRows
-      .map(mapPgRowToMaintenanceTask)
-      .filter((t): t is HomeMaintenanceTask => t !== null);
-    await replaceDexieCache(db.homeMaintenanceTasks, pgTasks);
-  }
+  return {
+    rooms: pgRoomsRows ? pgRoomsRows.map(mapPgRowToRoom) : null,
+    items: pgItems,
+    wishlists: pgWishlists,
+    maintenanceTasks: pgTaskRows
+      ? pgTaskRows.map(mapPgRowToMaintenanceTask).filter((t): t is HomeMaintenanceTask => t !== null)
+      : null,
+  };
+}
+
+/**
+ * Sensitive Level 2 module: fetches from Postgres without writing Home Inventory rows to IndexedDB.
+ */
+export async function hydrateHomeInventoryFromPostgres(): Promise<void> {
+  await fetchHomeInventoryCollectionsFromPostgres();
 }

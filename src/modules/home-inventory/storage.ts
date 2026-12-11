@@ -1,5 +1,12 @@
 import JSZip from 'jszip';
 import { db, getSetting, setSetting } from '../../lib/db';
+import {
+  canSyncWithServer,
+  fetchCollectionFromPostgresApi,
+  fetchModuleMetaState,
+  notifyModuleUpdated,
+  patchModuleMetaState,
+} from '../../lib/postgres-sync-helper';
 import { recordRecentRecord } from '../../core/moduleRegistry';
 import { addToShopping } from '../../core/shoppingIntegration';
 import {
@@ -23,6 +30,10 @@ import {
   toDateString,
 } from './engine';
 import {
+  mapPgRowToItem,
+  mapPgRowToMaintenanceTask,
+  mapPgRowToRoom,
+  mapPgRowToWishlist,
   syncHomeItemToPostgres,
   syncHomeRoomToPostgres,
   syncHomeTaskToPostgres,
@@ -54,7 +65,62 @@ const SEEDED_KEY = 'homeInventorySeededV1';
 const CATEGORIES_KEY = 'homeInventoryCategories';
 const SECURE_NOTE_VERIFIER_KEY = 'homeInventorySecureNoteVerifier';
 const AUDIT_STATE_KEY = 'homeInventoryRoomAudits';
+const HOME_META_SLUG = 'home-inventory-meta';
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
+
+interface HomeInventoryMetaState extends Record<string, unknown> {
+  seeded?: boolean;
+  categories?: string[];
+  secureNoteVerifier?: NotesEncryptedEnvelope | null;
+  roomAudits?: Record<string, RoomChecklistAuditState>;
+  moveLogs?: HomeMoveLog[];
+}
+
+async function listHomeRoomsSource(): Promise<HomeRoom[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('home-rooms');
+    return rows ? rows.map(mapPgRowToRoom) : [];
+  }
+  return db.homeRooms.toArray();
+}
+
+async function listHomeItemsSource(): Promise<HomeItem[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('home-items');
+    return (rows ?? [])
+      .filter((r) => !(r.isWishlist ?? r.is_wishlist))
+      .map(mapPgRowToItem);
+  }
+  return db.homeItems.toArray();
+}
+
+async function listHomeWishlistsSource(): Promise<HomeWishlistItem[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('home-items');
+    return (rows ?? [])
+      .filter((r) => Boolean(r.isWishlist ?? r.is_wishlist))
+      .map(mapPgRowToWishlist);
+  }
+  return db.homeWishlists.toArray();
+}
+
+async function listHomeMaintenanceSource(): Promise<HomeMaintenanceTask[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('home-maintenance');
+    return (rows ?? [])
+      .map(mapPgRowToMaintenanceTask)
+      .filter((t): t is HomeMaintenanceTask => t !== null);
+  }
+  return db.homeMaintenanceTasks.toArray();
+}
+
+export async function listHomeMoveLogsSource(): Promise<HomeMoveLog[]> {
+  if (canSyncWithServer()) {
+    const meta = await fetchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG).catch(() => null);
+    return Array.isArray(meta?.moveLogs) ? meta.moveLogs : [];
+  }
+  return db.homeMoveLogs.orderBy('movedAt').reverse().toArray();
+}
 
 function newId(prefix: string): string {
   if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
@@ -108,6 +174,11 @@ async function trackRecentHomeItem(recordId: string, title: string, subtitle?: s
 // ---------------------------------------------------------------------------
 
 export async function ensureDefaultHomeRooms(): Promise<HomeRoom[]> {
+  if (canSyncWithServer()) {
+    const remoteRooms = await listHomeRoomsSource();
+    return remoteRooms.sort((a, b) => a.order - b.order);
+  }
+
   const existing = await db.homeRooms.toArray();
   const alreadySeeded = await getSetting<boolean>(SEEDED_KEY, false);
   if (existing.length > 0 || alreadySeeded) {
@@ -136,7 +207,13 @@ export async function ensureDefaultHomeRooms(): Promise<HomeRoom[]> {
 }
 
 export async function getHomeCategories(): Promise<string[]> {
-  const saved = await getSetting<string[]>(CATEGORIES_KEY, [...DEFAULT_HOME_CATEGORIES]);
+  let saved: string[] | undefined;
+  if (canSyncWithServer()) {
+    const meta = await fetchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG).catch(() => null);
+    if (Array.isArray(meta?.categories)) saved = meta.categories;
+  } else {
+    saved = await getSetting<string[]>(CATEGORIES_KEY, [...DEFAULT_HOME_CATEGORIES]);
+  }
   return Array.from(
     new Set([...DEFAULT_HOME_CATEGORIES, ...(Array.isArray(saved) ? saved : [])]),
   );
@@ -148,6 +225,10 @@ export async function addHomeCategory(name: string): Promise<string[]> {
   const current = await getHomeCategories();
   if (current.some((c) => c.toLowerCase() === clean.toLowerCase())) return current;
   const next = [...current, clean];
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG, { categories: next });
+    return next;
+  }
   await setSetting(CATEGORIES_KEY, next);
   return next;
 }
@@ -157,18 +238,32 @@ export async function addHomeCategory(name: string): Promise<string[]> {
 // Network gear credentials are NEVER stored in plain text.
 // ---------------------------------------------------------------------------
 
+async function getHomeSecureVerifier(): Promise<NotesEncryptedEnvelope | null> {
+  if (canSyncWithServer()) {
+    const meta = await fetchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG).catch(() => null);
+    return meta?.secureNoteVerifier ?? null;
+  }
+  return getSetting<NotesEncryptedEnvelope | null>(SECURE_NOTE_VERIFIER_KEY, null);
+}
+
 export async function hasHomeSecureNotePassphrase(): Promise<boolean> {
-  const verifier = await getSetting<NotesEncryptedEnvelope | null>(SECURE_NOTE_VERIFIER_KEY, null);
+  const verifier = await getHomeSecureVerifier();
   return Boolean(verifier);
 }
 
 export async function setupHomeSecureNotePassphrase(passphrase: string): Promise<void> {
   const verifier = await createPassphraseVerifier(passphrase);
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG, {
+      secureNoteVerifier: verifier,
+    });
+    return;
+  }
   await setSetting(SECURE_NOTE_VERIFIER_KEY, verifier);
 }
 
 export async function verifyHomeSecureNotePassphrase(passphrase: string): Promise<boolean> {
-  const verifier = await getSetting<NotesEncryptedEnvelope | null>(SECURE_NOTE_VERIFIER_KEY, null);
+  const verifier = await getHomeSecureVerifier();
   if (!verifier) {
     if (!passphrase || passphrase.length < 6) return false;
     await setupHomeSecureNotePassphrase(passphrase);
@@ -183,7 +278,7 @@ export async function encryptNetworkSecureNote(
 ): Promise<NotesEncryptedEnvelope> {
   const clean = plaintext.trim();
   if (!clean) throw new Error('Secure note cannot be empty.');
-  const verifier = await getSetting<NotesEncryptedEnvelope | null>(SECURE_NOTE_VERIFIER_KEY, null);
+  const verifier = await getHomeSecureVerifier();
   if (!verifier) {
     await setupHomeSecureNotePassphrase(passphrase);
   } else {
@@ -285,7 +380,7 @@ export async function createHomeRoom(
   options?: { photoFile?: { blob: Blob; name?: string }; compressionDeps?: ImageCompressionDeps },
 ): Promise<HomeRoom> {
   const parsed = homeRoomDraftSchema.parse(draft);
-  const existing = await db.homeRooms.toArray();
+  const existing = await listHomeRoomsSource();
   const nextOrder =
     parsed.order !== undefined
       ? parsed.order
@@ -324,8 +419,13 @@ export async function createHomeRoom(
   };
 
   await syncHomeRoomToPostgres(room);
-  await db.homeRooms.put(room);
-  await setSetting(SEEDED_KEY, true);
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG, { seeded: true });
+  } else {
+    await db.homeRooms.put(room);
+    await setSetting(SEEDED_KEY, true);
+  }
+  notifyModuleUpdated('home-inventory');
   return room;
 }
 
@@ -334,7 +434,9 @@ export async function updateHomeRoom(
   patch: Partial<HomeRoomDraft> & { archived?: boolean; photoAttachmentId?: string | null },
   options?: { photoFile?: { blob: Blob; name?: string }; compressionDeps?: ImageCompressionDeps },
 ): Promise<HomeRoom> {
-  const existing = await db.homeRooms.get(id);
+  const existing = canSyncWithServer()
+    ? (await listHomeRoomsSource()).find((r) => r.id === id)
+    : await db.homeRooms.get(id);
   if (!existing) throw new Error('Room not found.');
 
   let photoAttachmentId = existing.photoAttachmentId;
@@ -375,7 +477,10 @@ export async function updateHomeRoom(
   };
 
   await syncHomeRoomToPostgres(updated);
-  await db.homeRooms.put(updated);
+  if (!canSyncWithServer()) {
+    await db.homeRooms.put(updated);
+  }
+  notifyModuleUpdated('home-inventory');
   return updated;
 }
 
@@ -388,7 +493,9 @@ export async function restoreHomeRoom(id: string): Promise<HomeRoom> {
 }
 
 export async function addZoneToRoom(roomId: string, name: string, notes?: string): Promise<HomeRoom> {
-  const room = await db.homeRooms.get(roomId);
+  const room = canSyncWithServer()
+    ? (await listHomeRoomsSource()).find((r) => r.id === roomId)
+    : await db.homeRooms.get(roomId);
   if (!room) throw new Error('Room not found.');
   const clean = name.trim();
   if (!clean) throw new Error('Zone name is required.');
@@ -397,17 +504,31 @@ export async function addZoneToRoom(roomId: string, name: string, notes?: string
 }
 
 export async function removeZoneFromRoom(roomId: string, zoneId: string): Promise<HomeRoom> {
-  const room = await db.homeRooms.get(roomId);
+  const useRemote = canSyncWithServer();
+  const room = useRemote
+    ? (await listHomeRoomsSource()).find((r) => r.id === roomId)
+    : await db.homeRooms.get(roomId);
   if (!room) throw new Error('Room not found.');
   const nextZones = room.zones.filter((z) => z.id !== zoneId);
-  await db.transaction('rw', [db.homeRooms, db.homeItems], async () => {
-    await db.homeRooms.put({ ...room, zones: nextZones, updatedAt: new Date().toISOString() });
-    const affected = await db.homeItems.where('zoneId').equals(zoneId).toArray();
-    for (const item of affected) {
-      await db.homeItems.put({ ...item, zoneId: undefined, updatedAt: new Date().toISOString() });
-    }
-  });
-  return (await db.homeRooms.get(roomId))!;
+  const updatedRoom: HomeRoom = { ...room, zones: nextZones, updatedAt: new Date().toISOString() };
+  const affectedItems = useRemote
+    ? (await listHomeItemsSource()).filter((i) => i.zoneId === zoneId)
+    : await db.homeItems.where('zoneId').equals(zoneId).toArray();
+
+  await syncHomeRoomToPostgres(updatedRoom);
+  for (const item of affectedItems) {
+    await syncHomeItemToPostgres({ ...item, zoneId: undefined, updatedAt: new Date().toISOString() });
+  }
+  if (!useRemote) {
+    await db.transaction('rw', [db.homeRooms, db.homeItems], async () => {
+      await db.homeRooms.put(updatedRoom);
+      for (const item of affectedItems) {
+        await db.homeItems.put({ ...item, zoneId: undefined, updatedAt: new Date().toISOString() });
+      }
+    });
+  }
+  notifyModuleUpdated('home-inventory');
+  return updatedRoom;
 }
 
 // ---------------------------------------------------------------------------
@@ -484,7 +605,9 @@ export async function createHomeItem(
   };
 
   await syncHomeItemToPostgres(item);
-  await db.homeItems.put(item);
+  if (!canSyncWithServer()) {
+    await db.homeItems.put(item);
+  }
   await addHomeCategory(item.category);
 
   // Optional auto-create Study Room IT maintenance defaults
@@ -503,8 +626,11 @@ export async function createHomeItem(
     }
   }
 
-  const room = await db.homeRooms.get(item.roomId);
+  const room = canSyncWithServer()
+    ? (await listHomeRoomsSource()).find((r) => r.id === item.roomId)
+    : await db.homeRooms.get(item.roomId);
   await trackRecentHomeItem(item.id, item.name, `${room?.name ?? 'Home'} · ${item.category}`);
+  notifyModuleUpdated('home-inventory');
   return item;
 }
 
@@ -512,7 +638,9 @@ export async function updateHomeItem(
   id: string,
   patch: Partial<HomeItemDraft> & { archived?: boolean },
 ): Promise<HomeItem> {
-  const existing = await db.homeItems.get(id);
+  const existing = canSyncWithServer()
+    ? (await listHomeItemsSource()).find((i) => i.id === id)
+    : await db.homeItems.get(id);
   if (!existing) throw new Error('Item not found.');
 
   const merged: HomeItem = {
@@ -544,8 +672,11 @@ export async function updateHomeItem(
   };
 
   await syncHomeItemToPostgres(merged);
-  await db.homeItems.put(merged);
+  if (!canSyncWithServer()) {
+    await db.homeItems.put(merged);
+  }
   if (patch.category) await addHomeCategory(merged.category);
+  notifyModuleUpdated('home-inventory');
   return merged;
 }
 
@@ -563,7 +694,9 @@ export async function addPhotoToHomeItem(
   fileName?: string,
   compressionDeps?: ImageCompressionDeps,
 ): Promise<{ item: HomeItem; attachment: HomeAttachment }> {
-  const existing = await db.homeItems.get(itemId);
+  const existing = canSyncWithServer()
+    ? (await listHomeItemsSource()).find((i) => i.id === itemId)
+    : await db.homeItems.get(itemId);
   if (!existing) throw new Error('Item not found.');
   const attachment = await saveHomeAttachment(
     itemId,
@@ -578,7 +711,9 @@ export async function addPhotoToHomeItem(
     photoIds: [...existing.photoIds, attachment.id],
     updatedAt: new Date().toISOString(),
   };
-  await db.homeItems.put(updated);
+  await syncHomeItemToPostgres(updated);
+  if (!canSyncWithServer()) await db.homeItems.put(updated);
+  notifyModuleUpdated('home-inventory');
   return { item: updated, attachment };
 }
 
@@ -586,17 +721,25 @@ export async function removePhotoFromHomeItem(
   itemId: string,
   attachmentId: string,
 ): Promise<HomeItem> {
-  const existing = await db.homeItems.get(itemId);
+  const existing = canSyncWithServer()
+    ? (await listHomeItemsSource()).find((i) => i.id === itemId)
+    : await db.homeItems.get(itemId);
   if (!existing) throw new Error('Item not found.');
   const updated: HomeItem = {
     ...existing,
     photoIds: existing.photoIds.filter((pid) => pid !== attachmentId),
     updatedAt: new Date().toISOString(),
   };
-  await db.transaction('rw', [db.homeItems, db.homeAttachments], async () => {
-    await db.homeItems.put(updated);
-    await db.homeAttachments.delete(attachmentId);
-  });
+  await syncHomeItemToPostgres(updated);
+  if (canSyncWithServer()) {
+    await db.homeAttachments.delete(attachmentId).catch(() => {});
+  } else {
+    await db.transaction('rw', [db.homeItems, db.homeAttachments], async () => {
+      await db.homeItems.put(updated);
+      await db.homeAttachments.delete(attachmentId);
+    });
+  }
+  notifyModuleUpdated('home-inventory');
   return updated;
 }
 
@@ -606,7 +749,9 @@ export async function setInvoiceForHomeItem(
   fileName?: string,
   compressionDeps?: ImageCompressionDeps,
 ): Promise<{ item: HomeItem; attachment: HomeAttachment }> {
-  const existing = await db.homeItems.get(itemId);
+  const existing = canSyncWithServer()
+    ? (await listHomeItemsSource()).find((i) => i.id === itemId)
+    : await db.homeItems.get(itemId);
   if (!existing) throw new Error('Item not found.');
   const attachment = await saveHomeAttachment(
     itemId,
@@ -622,15 +767,23 @@ export async function setInvoiceForHomeItem(
     invoiceAttachmentId: attachment.id,
     updatedAt: new Date().toISOString(),
   };
-  await db.transaction('rw', [db.homeItems, db.homeAttachments], async () => {
-    await db.homeItems.put(updated);
-    if (prevId && prevId !== attachment.id) await db.homeAttachments.delete(prevId);
-  });
+  await syncHomeItemToPostgres(updated);
+  if (canSyncWithServer()) {
+    if (prevId && prevId !== attachment.id) await db.homeAttachments.delete(prevId).catch(() => {});
+  } else {
+    await db.transaction('rw', [db.homeItems, db.homeAttachments], async () => {
+      await db.homeItems.put(updated);
+      if (prevId && prevId !== attachment.id) await db.homeAttachments.delete(prevId);
+    });
+  }
+  notifyModuleUpdated('home-inventory');
   return { item: updated, attachment };
 }
 
 export async function removeInvoiceFromHomeItem(itemId: string): Promise<HomeItem> {
-  const existing = await db.homeItems.get(itemId);
+  const existing = canSyncWithServer()
+    ? (await listHomeItemsSource()).find((i) => i.id === itemId)
+    : await db.homeItems.get(itemId);
   if (!existing) throw new Error('Item not found.');
   const prevId = existing.invoiceAttachmentId;
   const updated: HomeItem = {
@@ -638,10 +791,16 @@ export async function removeInvoiceFromHomeItem(itemId: string): Promise<HomeIte
     invoiceAttachmentId: undefined,
     updatedAt: new Date().toISOString(),
   };
-  await db.transaction('rw', [db.homeItems, db.homeAttachments], async () => {
-    await db.homeItems.put(updated);
-    if (prevId) await db.homeAttachments.delete(prevId);
-  });
+  await syncHomeItemToPostgres(updated);
+  if (canSyncWithServer()) {
+    if (prevId) await db.homeAttachments.delete(prevId).catch(() => {});
+  } else {
+    await db.transaction('rw', [db.homeItems, db.homeAttachments], async () => {
+      await db.homeItems.put(updated);
+      if (prevId) await db.homeAttachments.delete(prevId);
+    });
+  }
+  notifyModuleUpdated('home-inventory');
   return updated;
 }
 
@@ -651,12 +810,15 @@ export async function moveHomeItemToRoom(params: {
   toZoneId?: string;
   notes?: string;
 }): Promise<{ item: HomeItem; log: HomeMoveLog }> {
-  const item = await db.homeItems.get(params.itemId);
+  const useRemote = canSyncWithServer();
+  const item = useRemote
+    ? (await listHomeItemsSource()).find((i) => i.id === params.itemId)
+    : await db.homeItems.get(params.itemId);
   if (!item) throw new Error('Item not found.');
-  const [fromRoom, toRoom] = await Promise.all([
-    db.homeRooms.get(item.roomId),
-    db.homeRooms.get(params.toRoomId),
-  ]);
+  const rooms = useRemote ? await listHomeRoomsSource() : [];
+  const [fromRoom, toRoom] = useRemote
+    ? [rooms.find((r) => r.id === item.roomId), rooms.find((r) => r.id === params.toRoomId)]
+    : await Promise.all([db.homeRooms.get(item.roomId), db.homeRooms.get(params.toRoomId)]);
   if (!toRoom) throw new Error('Destination room not found.');
 
   const now = new Date().toISOString();
@@ -679,12 +841,20 @@ export async function moveHomeItemToRoom(params: {
   };
 
   await syncHomeItemToPostgres(updated);
-  await db.transaction('rw', [db.homeItems, db.homeMoveLogs], async () => {
-    await db.homeItems.put(updated);
-    await db.homeMoveLogs.put(log);
-  });
+  if (useRemote) {
+    const existingLogs = await listHomeMoveLogsSource();
+    await patchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG, {
+      moveLogs: [log, ...existingLogs].slice(0, 200),
+    });
+  } else {
+    await db.transaction('rw', [db.homeItems, db.homeMoveLogs], async () => {
+      await db.homeItems.put(updated);
+      await db.homeMoveLogs.put(log);
+    });
+  }
 
   await trackRecentHomeItem(updated.id, updated.name, `Moved to ${toRoom.name}`);
+  notifyModuleUpdated('home-inventory');
   return { item: updated, log };
 }
 
@@ -712,7 +882,8 @@ export async function createHomeMaintenanceTask(
     updatedAt: now,
   };
   await syncHomeTaskToPostgres(task);
-  await db.homeMaintenanceTasks.put(task);
+  if (!canSyncWithServer()) await db.homeMaintenanceTasks.put(task);
+  notifyModuleUpdated('home-inventory');
   return task;
 }
 
@@ -721,7 +892,9 @@ export async function completeHomeMaintenanceTask(
   completedDate: string = toDateString(),
   notes?: string,
 ): Promise<HomeMaintenanceTask> {
-  const existing = await db.homeMaintenanceTasks.get(taskId);
+  const existing = canSyncWithServer()
+    ? (await listHomeMaintenanceSource()).find((t) => t.id === taskId)
+    : await db.homeMaintenanceTasks.get(taskId);
   if (!existing) throw new Error('Maintenance task not found.');
   const transition = applyMaintenanceCompletion(existing, completedDate, notes);
   const updated: HomeMaintenanceTask = {
@@ -732,12 +905,15 @@ export async function completeHomeMaintenanceTask(
     updatedAt: new Date().toISOString(),
   };
   await syncHomeTaskToPostgres(updated);
-  await db.homeMaintenanceTasks.put(updated);
+  if (!canSyncWithServer()) await db.homeMaintenanceTasks.put(updated);
+  notifyModuleUpdated('home-inventory');
   return updated;
 }
 
 export async function archiveHomeMaintenanceTask(taskId: string): Promise<void> {
-  const current = await db.homeMaintenanceTasks.get(taskId);
+  const current = canSyncWithServer()
+    ? (await listHomeMaintenanceSource()).find((t) => t.id === taskId)
+    : await db.homeMaintenanceTasks.get(taskId);
   if (!current) return;
   const updated: HomeMaintenanceTask = {
     ...current,
@@ -745,11 +921,14 @@ export async function archiveHomeMaintenanceTask(taskId: string): Promise<void> 
     updatedAt: new Date().toISOString(),
   };
   await syncHomeTaskToPostgres(updated);
-  await db.homeMaintenanceTasks.put(updated);
+  if (!canSyncWithServer()) await db.homeMaintenanceTasks.put(updated);
+  notifyModuleUpdated('home-inventory');
 }
 
 export async function restoreHomeMaintenanceTask(taskId: string): Promise<void> {
-  const current = await db.homeMaintenanceTasks.get(taskId);
+  const current = canSyncWithServer()
+    ? (await listHomeMaintenanceSource()).find((t) => t.id === taskId)
+    : await db.homeMaintenanceTasks.get(taskId);
   if (!current) return;
   const updated: HomeMaintenanceTask = {
     ...current,
@@ -757,16 +936,22 @@ export async function restoreHomeMaintenanceTask(taskId: string): Promise<void> 
     updatedAt: new Date().toISOString(),
   };
   await syncHomeTaskToPostgres(updated);
-  await db.homeMaintenanceTasks.put(updated);
+  if (!canSyncWithServer()) await db.homeMaintenanceTasks.put(updated);
+  notifyModuleUpdated('home-inventory');
 }
 
 export async function applyStudyDefaultsToItem(itemId: string): Promise<HomeMaintenanceTask[]> {
-  const item = await db.homeItems.get(itemId);
+  const useRemote = canSyncWithServer();
+  const item = useRemote
+    ? (await listHomeItemsSource()).find((i) => i.id === itemId)
+    : await db.homeItems.get(itemId);
   if (!item || !item.itDetails?.deviceType) return [];
   const specs = getDefaultStudyMaintenanceSpecs(item.itDetails.deviceType);
-  const existing = (await db.homeMaintenanceTasks.where('itemId').equals(itemId).toArray()).filter(
-    (t) => !t.archived,
-  );
+  const existing = useRemote
+    ? (await listHomeMaintenanceSource()).filter((t) => t.itemId === itemId && !t.archived)
+    : (await db.homeMaintenanceTasks.where('itemId').equals(itemId).toArray()).filter(
+        (t) => !t.archived,
+      );
   const existingTitles = new Set(existing.map((t) => t.title.toLowerCase()));
   const today = toDateString();
   const created: HomeMaintenanceTask[] = [];
@@ -789,20 +974,37 @@ export async function applyStudyDefaultsToItem(itemId: string): Promise<HomeMain
 // Room Inventory Checklist Audit Mode (Persisted per room)
 // ---------------------------------------------------------------------------
 
+async function getAllRoomAudits(): Promise<Record<string, RoomChecklistAuditState>> {
+  if (canSyncWithServer()) {
+    const meta = await fetchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG).catch(() => null);
+    return meta?.roomAudits ?? {};
+  }
+  return getSetting<Record<string, RoomChecklistAuditState>>(AUDIT_STATE_KEY, {});
+}
+
 export async function getRoomAuditState(roomId: string): Promise<RoomChecklistAuditState | null> {
-  const all = await getSetting<Record<string, RoomChecklistAuditState>>(AUDIT_STATE_KEY, {});
+  const all = await getAllRoomAudits();
   return all[roomId] ?? null;
 }
 
 export async function saveRoomAuditState(state: RoomChecklistAuditState): Promise<void> {
-  const all = await getSetting<Record<string, RoomChecklistAuditState>>(AUDIT_STATE_KEY, {});
-  await setSetting(AUDIT_STATE_KEY, { ...all, [state.roomId]: state });
+  const all = await getAllRoomAudits();
+  const next = { ...all, [state.roomId]: state };
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG, { roomAudits: next });
+    return;
+  }
+  await setSetting(AUDIT_STATE_KEY, next);
 }
 
 export async function clearRoomAuditState(roomId: string): Promise<void> {
-  const all = await getSetting<Record<string, RoomChecklistAuditState>>(AUDIT_STATE_KEY, {});
+  const all = await getAllRoomAudits();
   const next = { ...all };
   delete next[roomId];
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG, { roomAudits: next });
+    return;
+  }
   await setSetting(AUDIT_STATE_KEY, next);
 }
 
@@ -826,24 +1028,31 @@ export async function createHomeWishlistItem(draft: HomeWishlistDraft): Promise<
     updatedAt: now,
   };
   await syncHomeWishlistToPostgres(wish);
-  await db.homeWishlists.put(wish);
+  if (!canSyncWithServer()) await db.homeWishlists.put(wish);
+  notifyModuleUpdated('home-inventory');
   return wish;
 }
 
 export async function archiveHomeWishlistItem(id: string): Promise<void> {
-  const existing = await db.homeWishlists.get(id);
+  const existing = canSyncWithServer()
+    ? (await listHomeWishlistsSource()).find((w) => w.id === id)
+    : await db.homeWishlists.get(id);
   if (!existing) return;
   const updated = { ...existing, archived: true, updatedAt: new Date().toISOString() };
   await syncHomeWishlistToPostgres(updated);
-  await db.homeWishlists.put(updated);
+  if (!canSyncWithServer()) await db.homeWishlists.put(updated);
+  notifyModuleUpdated('home-inventory');
 }
 
 export async function restoreHomeWishlistItem(id: string): Promise<void> {
-  const existing = await db.homeWishlists.get(id);
+  const existing = canSyncWithServer()
+    ? (await listHomeWishlistsSource()).find((w) => w.id === id)
+    : await db.homeWishlists.get(id);
   if (!existing) return;
   const updated = { ...existing, archived: false, updatedAt: new Date().toISOString() };
   await syncHomeWishlistToPostgres(updated);
-  await db.homeWishlists.put(updated);
+  if (!canSyncWithServer()) await db.homeWishlists.put(updated);
+  notifyModuleUpdated('home-inventory');
 }
 
 function mapHomeCategoryToShopping(category: string): string {
@@ -858,9 +1067,14 @@ export async function sendHomeWishToShopping(
   wishId: string,
   options?: { toWishlist?: boolean },
 ) {
-  const wish = await db.homeWishlists.get(wishId);
+  const useRemote = canSyncWithServer();
+  const wish = useRemote
+    ? (await listHomeWishlistsSource()).find((w) => w.id === wishId)
+    : await db.homeWishlists.get(wishId);
   if (!wish) throw new Error('Needed item not found.');
-  const room = await db.homeRooms.get(wish.roomId);
+  const room = useRemote
+    ? (await listHomeRoomsSource()).find((r) => r.id === wish.roomId)
+    : await db.homeRooms.get(wish.roomId);
 
   const result = await addToShopping({
     name: wish.name,
@@ -875,10 +1089,16 @@ export async function sendHomeWishToShopping(
     tags: wish.tags,
   });
 
-  await db.homeWishlists.update(wishId, {
+  const updatedWish: HomeWishlistItem = {
+    ...wish,
     addedToShoppingAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
-  });
+  };
+  await syncHomeWishlistToPostgres(updatedWish);
+  if (!useRemote) {
+    await db.homeWishlists.put(updatedWish);
+  }
+  notifyModuleUpdated('home-inventory');
 
   return result;
 }
@@ -889,11 +1109,11 @@ export async function sendHomeWishToShopping(
 
 export async function exportHomeInventoryJson(): Promise<string> {
   const [rooms, items, maintenanceTasks, moveLogs, wishlists, categories] = await Promise.all([
-    db.homeRooms.toArray(),
-    db.homeItems.toArray(),
-    db.homeMaintenanceTasks.toArray(),
-    db.homeMoveLogs.toArray(),
-    db.homeWishlists.toArray(),
+    listHomeRoomsSource(),
+    listHomeItemsSource(),
+    listHomeMaintenanceSource(),
+    listHomeMoveLogsSource(),
+    listHomeWishlistsSource(),
     getHomeCategories(),
   ]);
 
@@ -917,23 +1137,47 @@ export async function importHomeInventoryJson(rawJson: string): Promise<{
 }> {
   const parsed = parseHomeInventoryBundle(rawJson);
 
-  await db.transaction(
-    'rw',
-    [db.homeRooms, db.homeItems, db.homeMaintenanceTasks, db.homeMoveLogs, db.homeWishlists],
-    async () => {
-      if (parsed.rooms.length) await db.homeRooms.bulkPut(parsed.rooms);
-      if (parsed.items.length) await db.homeItems.bulkPut(parsed.items);
-      if (parsed.maintenanceTasks.length) await db.homeMaintenanceTasks.bulkPut(parsed.maintenanceTasks);
-      if (parsed.moveLogs.length) await db.homeMoveLogs.bulkPut(parsed.moveLogs);
-      if (parsed.wishlists.length) await db.homeWishlists.bulkPut(parsed.wishlists);
-    },
-  );
+  for (const r of parsed.rooms) await syncHomeRoomToPostgres(r);
+  for (const it of parsed.items) await syncHomeItemToPostgres(it);
+  for (const t of parsed.maintenanceTasks) await syncHomeTaskToPostgres(t);
+  for (const w of parsed.wishlists) await syncHomeWishlistToPostgres(w);
 
-  if (parsed.rooms.length > 0) await setSetting(SEEDED_KEY, true);
-  if (parsed.categories?.length) {
-    const existing = await getHomeCategories();
-    await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
+  if (canSyncWithServer()) {
+    const patchMeta: Partial<HomeInventoryMetaState> = {};
+    if (parsed.rooms.length > 0) patchMeta.seeded = true;
+    if (parsed.moveLogs.length > 0) {
+      const existingLogs = await listHomeMoveLogsSource();
+      const map = new Map(existingLogs.map((l) => [l.id, l]));
+      for (const l of parsed.moveLogs) map.set(l.id, l);
+      patchMeta.moveLogs = Array.from(map.values()).slice(0, 200);
+    }
+    if (parsed.categories?.length) {
+      const existing = await getHomeCategories();
+      patchMeta.categories = Array.from(new Set([...existing, ...parsed.categories]));
+    }
+    if (Object.keys(patchMeta).length > 0) {
+      await patchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG, patchMeta);
+    }
+  } else {
+    await db.transaction(
+      'rw',
+      [db.homeRooms, db.homeItems, db.homeMaintenanceTasks, db.homeMoveLogs, db.homeWishlists],
+      async () => {
+        if (parsed.rooms.length) await db.homeRooms.bulkPut(parsed.rooms);
+        if (parsed.items.length) await db.homeItems.bulkPut(parsed.items);
+        if (parsed.maintenanceTasks.length) await db.homeMaintenanceTasks.bulkPut(parsed.maintenanceTasks);
+        if (parsed.moveLogs.length) await db.homeMoveLogs.bulkPut(parsed.moveLogs);
+        if (parsed.wishlists.length) await db.homeWishlists.bulkPut(parsed.wishlists);
+      },
+    );
+
+    if (parsed.rooms.length > 0) await setSetting(SEEDED_KEY, true);
+    if (parsed.categories?.length) {
+      const existing = await getHomeCategories();
+      await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
+    }
   }
+  notifyModuleUpdated('home-inventory');
 
   return {
     rooms: parsed.rooms.length,
@@ -948,11 +1192,11 @@ export async function importHomeInventoryJson(rawJson: string): Promise<{
 export async function exportHomeInventoryZip(): Promise<Blob> {
   const [rooms, items, maintenanceTasks, moveLogs, wishlists, attachments, categories] =
     await Promise.all([
-      db.homeRooms.toArray(),
-      db.homeItems.toArray(),
-      db.homeMaintenanceTasks.toArray(),
-      db.homeMoveLogs.toArray(),
-      db.homeWishlists.toArray(),
+      listHomeRoomsSource(),
+      listHomeItemsSource(),
+      listHomeMaintenanceSource(),
+      listHomeMoveLogsSource(),
+      listHomeWishlistsSource(),
       db.homeAttachments.toArray(),
       getHomeCategories(),
     ]);
@@ -1044,31 +1288,56 @@ export async function importHomeInventoryZip(
     }
   }
 
-  await db.transaction(
-    'rw',
-    [
-      db.homeRooms,
-      db.homeItems,
-      db.homeMaintenanceTasks,
-      db.homeMoveLogs,
-      db.homeWishlists,
-      db.homeAttachments,
-    ],
-    async () => {
-      if (parsed.rooms.length) await db.homeRooms.bulkPut(parsed.rooms);
-      if (parsed.items.length) await db.homeItems.bulkPut(parsed.items);
-      if (parsed.maintenanceTasks.length) await db.homeMaintenanceTasks.bulkPut(parsed.maintenanceTasks);
-      if (parsed.moveLogs.length) await db.homeMoveLogs.bulkPut(parsed.moveLogs);
-      if (parsed.wishlists.length) await db.homeWishlists.bulkPut(parsed.wishlists);
-      if (attachmentsToStore.length) await db.homeAttachments.bulkPut(attachmentsToStore);
-    },
-  );
+  for (const r of parsed.rooms) await syncHomeRoomToPostgres(r);
+  for (const it of parsed.items) await syncHomeItemToPostgres(it);
+  for (const t of parsed.maintenanceTasks) await syncHomeTaskToPostgres(t);
+  for (const w of parsed.wishlists) await syncHomeWishlistToPostgres(w);
 
-  if (parsed.rooms.length > 0) await setSetting(SEEDED_KEY, true);
-  if (parsed.categories?.length) {
-    const existing = await getHomeCategories();
-    await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
+  if (canSyncWithServer()) {
+    const patchMeta: Partial<HomeInventoryMetaState> = {};
+    if (parsed.rooms.length > 0) patchMeta.seeded = true;
+    if (parsed.moveLogs.length > 0) {
+      const existingLogs = await listHomeMoveLogsSource();
+      const map = new Map(existingLogs.map((l) => [l.id, l]));
+      for (const l of parsed.moveLogs) map.set(l.id, l);
+      patchMeta.moveLogs = Array.from(map.values()).slice(0, 200);
+    }
+    if (parsed.categories?.length) {
+      const existing = await getHomeCategories();
+      patchMeta.categories = Array.from(new Set([...existing, ...parsed.categories]));
+    }
+    if (Object.keys(patchMeta).length > 0) {
+      await patchModuleMetaState<HomeInventoryMetaState>(HOME_META_SLUG, patchMeta);
+    }
+    if (attachmentsToStore.length) await db.homeAttachments.bulkPut(attachmentsToStore);
+  } else {
+    await db.transaction(
+      'rw',
+      [
+        db.homeRooms,
+        db.homeItems,
+        db.homeMaintenanceTasks,
+        db.homeMoveLogs,
+        db.homeWishlists,
+        db.homeAttachments,
+      ],
+      async () => {
+        if (parsed.rooms.length) await db.homeRooms.bulkPut(parsed.rooms);
+        if (parsed.items.length) await db.homeItems.bulkPut(parsed.items);
+        if (parsed.maintenanceTasks.length) await db.homeMaintenanceTasks.bulkPut(parsed.maintenanceTasks);
+        if (parsed.moveLogs.length) await db.homeMoveLogs.bulkPut(parsed.moveLogs);
+        if (parsed.wishlists.length) await db.homeWishlists.bulkPut(parsed.wishlists);
+        if (attachmentsToStore.length) await db.homeAttachments.bulkPut(attachmentsToStore);
+      },
+    );
+
+    if (parsed.rooms.length > 0) await setSetting(SEEDED_KEY, true);
+    if (parsed.categories?.length) {
+      const existing = await getHomeCategories();
+      await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
+    }
   }
+  notifyModuleUpdated('home-inventory');
 
   return {
     rooms: parsed.rooms.length,

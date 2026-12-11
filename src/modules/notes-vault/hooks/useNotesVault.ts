@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { useDbModuleCollection } from '../../../hooks/useDbModuleCollection';
+import { notifyModuleUpdated } from '../../../lib/postgres-sync-helper';
 import {
   addNoteCategory,
   archiveNoteEntry,
@@ -15,13 +17,26 @@ import {
   updateNoteEntry,
   verifyVaultPassphrase,
 } from '../storage';
-import { fetchNotesVaultFromPostgres } from '../postgresSync';
+import { mapNoteEntryToPgPayload, mapPgRowToNoteEntry } from '../postgresSync';
 import type { NoteEntry, NoteEntryDraft } from '../types';
 
 export const VAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes idle auto-lock
 
 export function useNotesVault() {
-  const [allEntries, setAllEntries] = useState<NoteEntry[]>([]);
+  const {
+    items: allEntries,
+    loaded,
+    syncing,
+    dbError,
+    reload: reloadCollection,
+  } = useDbModuleCollection<NoteEntry>({
+    moduleId: 'notes-vault',
+    apiSlug: 'notes-vault',
+    toApiPayload: mapNoteEntryToPgPayload,
+    fromApiRow: mapPgRowToNoteEntry,
+    mirrorToDexie: false,
+    includeArchived: true,
+  });
   const [hasPassphrase, setHasPassphrase] = useState(false);
   const [passphrase, setPassphrase] = useState<string | null>(null);
   const [decryptedMap, setDecryptedMap] = useState<Record<string, NoteEntry>>({});
@@ -33,25 +48,28 @@ export function useNotesVault() {
 
   const reloadNotes = useCallback(async () => {
     try {
-      const [remote, hasPass, cats] = await Promise.all([
-        fetchNotesVaultFromPostgres(),
+      const [, hasPass, cats] = await Promise.all([
+        reloadCollection({ includeArchived: true }),
         hasVaultPassphrase(),
         getNoteCategories(),
       ]);
-      setAllEntries(remote);
       setHasPassphrase(hasPass);
       setCategories(cats);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load Notes Vault from Postgres.');
     }
-  }, []);
+  }, [reloadCollection]);
 
   useEffect(() => {
-    void reloadNotes();
-    const onUnlocked = () => void reloadNotes();
-    window.addEventListener('pr:level2-unlocked', onUnlocked);
-    return () => window.removeEventListener('pr:level2-unlocked', onUnlocked);
-  }, [reloadNotes]);
+    void hasVaultPassphrase().then(setHasPassphrase).catch(() => {});
+    void getNoteCategories().then(setCategories).catch(() => {});
+    const onLevel2 = () => {
+      void hasVaultPassphrase().then(setHasPassphrase).catch(() => {});
+      void getNoteCategories().then(setCategories).catch(() => {});
+    };
+    window.addEventListener('pr:level2-unlocked', onLevel2);
+    return () => window.removeEventListener('pr:level2-unlocked', onLevel2);
+  }, []);
 
   const lockVault = useCallback((reason?: string) => {
     setPassphrase(null);
@@ -142,8 +160,9 @@ export function useNotesVault() {
 
   const createEntry = useCallback(
     async (draft: NoteEntryDraft) => {
-      const created = await createNoteEntry(draft, passphrase ?? undefined);
+    const created = await createNoteEntry(draft, passphrase ?? undefined);
       await reloadNotes();
+      notifyModuleUpdated('notes-vault');
       return created;
     },
     [passphrase, reloadNotes],
@@ -276,6 +295,9 @@ export function useNotesVault() {
     rawEntries: allEntries,
     entries: hydratedEntries,
     decryptedMap,
+    loaded,
+    syncing,
+    dbError,
     isUnlocked: Boolean(passphrase),
     hasPassphrase,
     idleRemainingSec,

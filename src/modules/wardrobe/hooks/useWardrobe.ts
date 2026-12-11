@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { db } from '../../../lib/db';
+import { useDbModuleCollection } from '../../../hooks/useDbModuleCollection';
 import { computeCareReminders, computeWardrobeInsights } from '../engine';
-import { hydrateWardrobeFromPostgres } from '../postgresSync';
+import {
+  mapOutfitToPgPayload,
+  mapPgRowToOutfit,
+  mapPgRowToWardrobeItem,
+  mapPgRowToWardrobeWishlist,
+  mapPgRowToWearLog,
+  mapWardrobeItemToPgPayload,
+  mapWardrobeWishlistToPgPayload,
+  mapWearLogToPgPayload,
+} from '../postgresSync';
 import {
   addWardrobeCategory,
   archiveOutfit,
@@ -30,28 +39,65 @@ import {
 } from '../storage';
 import {
   DEFAULT_WARDROBE_CATEGORIES,
+  type Outfit,
   type OutfitDraft,
+  type WardrobeItem,
   type WardrobeItemDraft,
   type WardrobeStatus,
   type WardrobeWishlistDraft,
+  type WardrobeWishlistItem,
+  type WearLog,
 } from '../types';
 
 export function useWardrobe() {
+  const itemsCol = useDbModuleCollection<WardrobeItem>({
+    moduleId: 'wardrobe',
+    apiSlug: 'wardrobe',
+    toApiPayload: mapWardrobeItemToPgPayload,
+    fromApiRow: mapPgRowToWardrobeItem,
+    mirrorToDexie: true,
+    dexieCacheTable: db.wardrobeItems,
+    includeArchived: true,
+  });
+  const outfitsCol = useDbModuleCollection<Outfit>({
+    moduleId: 'wardrobe-outfits',
+    apiSlug: 'wardrobe-outfits',
+    toApiPayload: mapOutfitToPgPayload,
+    fromApiRow: mapPgRowToOutfit,
+    mirrorToDexie: true,
+    dexieCacheTable: db.wardrobeOutfits,
+    includeArchived: true,
+  });
+  const wearLogsCol = useDbModuleCollection<WearLog>({
+    moduleId: 'wardrobe-wear-logs',
+    apiSlug: 'wardrobe-wear-logs',
+    toApiPayload: mapWearLogToPgPayload,
+    fromApiRow: mapPgRowToWearLog,
+    mirrorToDexie: true,
+    dexieCacheTable: db.wardrobeWearLogs,
+    includeArchived: true,
+  });
+  const wishlistCol = useDbModuleCollection<WardrobeWishlistItem>({
+    moduleId: 'wardrobe-wishlist',
+    apiSlug: 'wardrobe-wishlist',
+    toApiPayload: mapWardrobeWishlistToPgPayload,
+    fromApiRow: mapPgRowToWardrobeWishlist,
+    mirrorToDexie: true,
+    dexieCacheTable: db.wardrobeWishlist,
+    includeArchived: true,
+  });
+
+  const [categories, setCategories] = useState<string[]>([...DEFAULT_WARDROBE_CATEGORIES]);
+
   useEffect(() => {
-    void hydrateWardrobeFromPostgres().catch((err) => {
-      toast.error(err instanceof Error ? err.message : 'Failed to load Wardrobe from database.');
-    });
+    void getWardrobeCategories().then(setCategories).catch(() => {});
   }, []);
 
-  const items = useLiveQuery(() => db.wardrobeItems.toArray(), [], []);
-  const outfits = useLiveQuery(() => db.wardrobeOutfits.toArray(), [], []);
-  const wearLogs = useLiveQuery(() => db.wardrobeWearLogs.toArray(), [], []);
-  const wishlist = useLiveQuery(() => db.wardrobeWishlist.toArray(), [], []);
-  const categories = useLiveQuery(
-    () => getWardrobeCategories(),
-    [],
-    [...DEFAULT_WARDROBE_CATEGORIES],
-  );
+  const items = itemsCol.items;
+  const outfits = outfitsCol.items;
+  const wearLogs = wearLogsCol.items;
+  const wishlist = wishlistCol.items;
+  const dbError = itemsCol.dbError || outfitsCol.dbError || wearLogsCol.dbError || wishlistCol.dbError;
 
   const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
 
@@ -266,12 +312,14 @@ export function useWardrobe() {
   );
 
   const handleAddCategory = useCallback(async (cat: string) => {
-    await addWardrobeCategory(cat);
+    const next = await addWardrobeCategory(cat);
+    setCategories(next);
   }, []);
 
   return {
     items,
     itemsById,
+    dbError,
     outfits,
     wearLogs,
     wishlist,

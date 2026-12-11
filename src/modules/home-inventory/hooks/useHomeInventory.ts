@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { db } from '../../../lib/db';
+import { useDbModuleCollection } from '../../../hooks/useDbModuleCollection';
+import { fetchCollectionFromPostgresApi } from '../../../lib/postgres-sync-helper';
 import {
   buildHomeWarrantyReport,
   buildNetworkDeviceTable,
@@ -25,9 +27,9 @@ import {
   createHomeMaintenanceTask,
   createHomeRoom,
   createHomeWishlistItem,
-  ensureDefaultHomeRooms,
   getHomeCategories,
   hasHomeSecureNotePassphrase,
+  listHomeMoveLogsSource,
   moveHomeItemToRoom,
   removeInvoiceFromHomeItem,
   removePhotoFromHomeItem,
@@ -42,35 +44,130 @@ import {
   updateHomeRoom,
   verifyHomeSecureNotePassphrase,
 } from '../storage';
-import { hydrateHomeInventoryFromPostgres } from '../postgresSync';
+import {
+  mapItemToPgPayload,
+  mapMaintenanceTaskToPgPayload,
+  mapPgRowToItem,
+  mapPgRowToMaintenanceTask,
+  mapPgRowToRoom,
+  mapPgRowToWishlist,
+  mapRoomToPgPayload,
+} from '../postgresSync';
+import { mapPgRowToKitchenItem } from '../../kitchen/postgresSync';
+import { mapPgRowToNoteEntry } from '../../notes-vault/postgresSync';
+import { mapPgRowToWardrobeItem } from '../../wardrobe/postgresSync';
 import type {
   HomeAttachment,
   HomeItem,
   HomeItemDraft,
+  HomeMaintenanceTask,
   HomeMaintenanceTaskDraft,
+  HomeMoveLog,
   HomeRoom,
   HomeRoomDraft,
   HomeWishlistDraft,
+  HomeWishlistItem,
 } from '../types';
 
 const AUTO_LOCK_MS = 10 * 60 * 1000; // 10 minutes idle auto-lock
+type RawHomeItemRow = Record<string, unknown> & { id: string; isWishlist?: boolean; is_wishlist?: boolean };
+type NullableMaintenanceRow = Record<string, unknown> & { id: string };
 
 export function useHomeInventory() {
-  const [seeded, setSeeded] = useState(false);
+  const roomsCol = useDbModuleCollection<HomeRoom>({
+    moduleId: 'home-rooms',
+    apiSlug: 'home-rooms',
+    toApiPayload: mapRoomToPgPayload,
+    fromApiRow: mapPgRowToRoom,
+    mirrorToDexie: false,
+    includeArchived: true,
+  });
+  const itemsRawCol = useDbModuleCollection<RawHomeItemRow>({
+    moduleId: 'home-items',
+    apiSlug: 'home-items',
+    toApiPayload: (row) => mapItemToPgPayload(mapPgRowToItem(row)),
+    mirrorToDexie: false,
+    includeArchived: true,
+  });
+  const tasksRawCol = useDbModuleCollection<NullableMaintenanceRow>({
+    moduleId: 'home-maintenance',
+    apiSlug: 'home-maintenance',
+    toApiPayload: (row) => {
+      const parsed = mapPgRowToMaintenanceTask(row);
+      return parsed ? mapMaintenanceTaskToPgPayload(parsed) : row;
+    },
+    mirrorToDexie: false,
+    includeArchived: true,
+  });
+
   const [categories, setCategories] = useState<string[]>([]);
   const [sessionPassphrase, setSessionPassphrase] = useState<string | null>(null);
   const [hasSecurePassphrase, setHasSecurePassphrase] = useState(false);
+  const [moveLogs, setMoveLogs] = useState<HomeMoveLog[]>([]);
+  const [kitchenLiveSummary, setKitchenLiveSummary] = useState<{ total: number; attention: number }>({
+    total: 0,
+    attention: 0,
+  });
+  const [wardrobeLocations, setWardrobeLocations] = useState<Array<{ location: string; count: number }>>([]);
+  const [notesVaultEntries, setNotesVaultEntries] = useState<
+    Array<{ id: string; title: string; type: string; sensitive: boolean }>
+  >([]);
   const lockTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    void hydrateHomeInventoryFromPostgres()
-      .catch((err) => {
-        toast.error(err instanceof Error ? err.message : 'Failed to load Home Inventory from database.');
-      })
-      .finally(() => setSeeded(true));
-    void getHomeCategories().then(setCategories);
-    void hasHomeSecureNotePassphrase().then(setHasSecurePassphrase);
+  const loadAuxFromPostgres = useCallback(async () => {
+    const [cats, hasPass, logs, pgKitchen, pgWardrobe, pgNotes] = await Promise.all([
+      getHomeCategories().catch(() => []),
+      hasHomeSecureNotePassphrase().catch(() => false),
+      listHomeMoveLogsSource().catch(() => []),
+      fetchCollectionFromPostgresApi('kitchen').catch(() => null),
+      fetchCollectionFromPostgresApi('wardrobe').catch(() => null),
+      fetchCollectionFromPostgresApi('notes-vault').catch(() => null),
+    ]);
+    setCategories(cats);
+    setHasSecurePassphrase(hasPass);
+    setMoveLogs(logs);
+
+    if (pgKitchen) {
+      const kList = pgKitchen.map(mapPgRowToKitchenItem).filter((i) => !i.archived);
+      const out = kList.filter((i) => i.currentQuantity <= 0).length;
+      const low = kList.filter((i) => i.currentQuantity > 0 && i.currentQuantity <= i.minimumQuantity).length;
+      setKitchenLiveSummary({ total: kList.length, attention: out + low });
+    }
+    if (pgWardrobe) {
+      const wList = pgWardrobe.map(mapPgRowToWardrobeItem).filter((i) => !i.archived);
+      const counts = new Map<string, number>();
+      for (const item of wList) {
+        const loc = item.location?.trim();
+        if (loc) counts.set(loc, (counts.get(loc) ?? 0) + 1);
+      }
+      setWardrobeLocations(
+        Array.from(counts.entries())
+          .map(([location, count]) => ({ location, count }))
+          .sort((a, b) => b.count - a.count || a.location.localeCompare(b.location)),
+      );
+    }
+    if (pgNotes) {
+      const nList = pgNotes
+        .map(mapPgRowToNoteEntry)
+        .filter((n) => !n.archived && !n.deletedAt)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map((n) => ({ id: n.id, title: n.title, type: n.type, sensitive: n.sensitive }));
+      setNotesVaultEntries(nList);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadAuxFromPostgres();
+    const onRefresh = () => void loadAuxFromPostgres();
+    window.addEventListener('pr:module-updated', onRefresh);
+    window.addEventListener('pr:level2-unlocked', onRefresh);
+    window.addEventListener('pr:dexie-import-completed', onRefresh);
+    return () => {
+      window.removeEventListener('pr:module-updated', onRefresh);
+      window.removeEventListener('pr:level2-unlocked', onRefresh);
+      window.removeEventListener('pr:dexie-import-completed', onRefresh);
+    };
+  }, [loadAuxFromPostgres]);
 
   const touchSecureSession = useCallback(() => {
     if (lockTimerRef.current !== null) window.clearTimeout(lockTimerRef.current);
@@ -104,79 +201,39 @@ export function useHomeInventory() {
     toast.info('Encrypted network notes locked.');
   }, []);
 
-  const rooms = useLiveQuery(
-    async () => {
-      const list = await db.homeRooms.toArray();
-      return list.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
-    },
-    [],
-    [] as HomeRoom[],
+  const rooms = useMemo(
+    () =>
+      [...roomsCol.items].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name)),
+    [roomsCol.items],
   );
 
-  const items = useLiveQuery(
-    async () => {
-      const list = await db.homeItems.toArray();
-      return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    },
-    [],
-    [] as HomeItem[],
-  );
+  const { items, wishlists } = useMemo(() => {
+    const regular: HomeItem[] = [];
+    const wishes: HomeWishlistItem[] = [];
+    for (const row of itemsRawCol.items) {
+      if (Boolean(row.isWishlist ?? row.is_wishlist)) {
+        wishes.push(mapPgRowToWishlist(row));
+      } else {
+        regular.push(mapPgRowToItem(row));
+      }
+    }
+    regular.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    wishes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return { items: regular, wishlists: wishes };
+  }, [itemsRawCol.items]);
 
-  const maintenanceTasks = useLiveQuery(
-    async () => {
-      const list = await db.homeMaintenanceTasks.toArray();
-      return list.sort((a, b) => a.nextDue.localeCompare(b.nextDue));
-    },
-    [],
-    [],
-  );
-
-  const moveLogs = useLiveQuery(
-    async () => {
-      const list = await db.homeMoveLogs.toArray();
-      return list.sort((a, b) => b.movedAt.localeCompare(a.movedAt));
-    },
-    [],
-    [],
-  );
-
-  const wishlists = useLiveQuery(
-    async () => {
-      const list = await db.homeWishlists.toArray();
-      return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    },
-    [],
-    [],
+  const maintenanceTasks = useMemo(
+    () =>
+      tasksRawCol.items
+        .map(mapPgRowToMaintenanceTask)
+        .filter((t): t is HomeMaintenanceTask => t !== null)
+        .sort((a, b) => a.nextDue.localeCompare(b.nextDue)),
+    [tasksRawCol.items],
   );
 
   const attachments = useLiveQuery(() => db.homeAttachments.toArray(), [], [] as HomeAttachment[]);
-
-  // Live summaries from linked modules (Kitchen & Wardrobe locations & Notes Vault entries)
-  const kitchenLiveSummary = useLiveQuery(async () => {
-    const list = (await db.kitchenItems.toArray()).filter((i) => !i.archived);
-    const out = list.filter((i) => i.currentQuantity <= 0).length;
-    const low = list.filter((i) => i.currentQuantity > 0 && i.currentQuantity <= i.minimumQuantity).length;
-    return { total: list.length, attention: out + low };
-  }, [], { total: 0, attention: 0 });
-
-  const wardrobeLocations = useLiveQuery(async () => {
-    const list = (await db.wardrobeItems.toArray()).filter((i) => !i.archived);
-    const counts = new Map<string, number>();
-    for (const item of list) {
-      const loc = item.location?.trim();
-      if (loc) counts.set(loc, (counts.get(loc) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .map(([location, count]) => ({ location, count }))
-      .sort((a, b) => b.count - a.count || a.location.localeCompare(b.location));
-  }, [], [] as Array<{ location: string; count: number }>);
-
-  const notesVaultEntries = useLiveQuery(async () => {
-    const list = (await db.notesEntries.toArray()).filter((n) => !n.archived && !n.deletedAt);
-    return list
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((n) => ({ id: n.id, title: n.title, type: n.type, sensitive: n.sensitive }));
-  }, [], [] as Array<{ id: string; title: string; type: string; sensitive: boolean }>);
+  const seeded = roomsCol.loaded && itemsRawCol.loaded && tasksRawCol.loaded;
+  const dbError = roomsCol.dbError || itemsRawCol.dbError || tasksRawCol.dbError;
 
   const attachmentMap = useMemo(() => {
     const m = new Map<string, HomeAttachment>();
@@ -394,6 +451,7 @@ export function useHomeInventory() {
 
   return {
     seeded,
+    dbError,
     rooms,
     activeRooms,
     items,

@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { db } from '../../../lib/db';
-import { hydrateKitchenFromPostgres } from '../postgresSync';
+import { useDbModuleCollection } from '../../../hooks/useDbModuleCollection';
+import {
+  mapKitchenItemToPgPayload,
+  mapKitchenLogToPgPayload,
+  mapKitchenRecipeToPgPayload,
+  mapLpgEntryToPgPayload,
+  mapPgRowToKitchenItem,
+  mapPgRowToKitchenLog,
+  mapPgRowToKitchenRecipe,
+  mapPgRowToLpgEntry,
+} from '../postgresSync';
 import {
   computeKitchenInsights,
   estimateLpgCylinder,
@@ -34,35 +43,93 @@ import {
   undoKitchenLog,
   updateKitchenItem,
   updateKitchenRecipe,
+  type PendingRestockTrip,
 } from '../storage';
 import {
   DEFAULT_KITCHEN_CATEGORIES,
   type KitchenItem,
   type KitchenItemDraft,
+  type KitchenLog,
   type KitchenLogReason,
+  type KitchenRecipe,
   type KitchenRecipeDraft,
+  type LpgCylinderEntry,
   type LpgEntryDraft,
 } from '../types';
 import type { RecipeCheckResult } from '../engine';
 
 export function useKitchen() {
-  useEffect(() => {
-    void hydrateKitchenFromPostgres().catch((err) => {
-      toast.error(err instanceof Error ? err.message : 'Failed to load Kitchen stock from database.');
-    });
+  const itemsCol = useDbModuleCollection<KitchenItem>({
+    moduleId: 'kitchen',
+    apiSlug: 'kitchen',
+    toApiPayload: mapKitchenItemToPgPayload,
+    fromApiRow: mapPgRowToKitchenItem,
+    mirrorToDexie: true,
+    dexieCacheTable: db.kitchenItems,
+    includeArchived: true,
+  });
+  const logsCol = useDbModuleCollection<KitchenLog>({
+    moduleId: 'kitchen-logs',
+    apiSlug: 'kitchen-logs',
+    toApiPayload: mapKitchenLogToPgPayload,
+    fromApiRow: mapPgRowToKitchenLog,
+    mirrorToDexie: true,
+    dexieCacheTable: db.kitchenLogs,
+    includeArchived: true,
+  });
+  const lpgCol = useDbModuleCollection<LpgCylinderEntry>({
+    moduleId: 'kitchen-lpg',
+    apiSlug: 'kitchen-lpg',
+    toApiPayload: mapLpgEntryToPgPayload,
+    fromApiRow: mapPgRowToLpgEntry,
+    mirrorToDexie: true,
+    dexieCacheTable: db.kitchenLpgEntries,
+    includeArchived: true,
+  });
+  const recipesCol = useDbModuleCollection<KitchenRecipe>({
+    moduleId: 'kitchen-recipes',
+    apiSlug: 'kitchen-recipes',
+    toApiPayload: mapKitchenRecipeToPgPayload,
+    fromApiRow: mapPgRowToKitchenRecipe,
+    mirrorToDexie: true,
+    dexieCacheTable: db.kitchenRecipes,
+    includeArchived: true,
+  });
+
+  const [categories, setCategories] = useState<string[]>([...DEFAULT_KITCHEN_CATEGORIES]);
+  const [activeShoppingKeys, setActiveShoppingKeys] = useState<Set<string>>(new Set());
+  const [pendingRestockTrips, setPendingRestockTrips] = useState<PendingRestockTrip[]>([]);
+
+  const reloadLinked = useCallback(async () => {
+    const [cats, keys, restock] = await Promise.all([
+      getKitchenCategories().catch(() => [...DEFAULT_KITCHEN_CATEGORIES]),
+      getActiveShoppingItemKeys().catch(() => new Set<string>()),
+      getPendingRestockTrips().catch(() => []),
+    ]);
+    setCategories(cats);
+    setActiveShoppingKeys(keys);
+    setPendingRestockTrips(restock);
   }, []);
 
-  const items = useLiveQuery(() => db.kitchenItems.toArray(), [], []) ?? [];
-  const logs = useLiveQuery(() => db.kitchenLogs.orderBy('date').reverse().toArray(), [], []) ?? [];
-  const lpgEntries = useLiveQuery(() => db.kitchenLpgEntries.toArray(), [], []) ?? [];
-  const recipes = useLiveQuery(() => db.kitchenRecipes.toArray(), [], []) ?? [];
-  const categories =
-    useLiveQuery(() => getKitchenCategories(), [], [...DEFAULT_KITCHEN_CATEGORIES]) ?? [
-      ...DEFAULT_KITCHEN_CATEGORIES,
-    ];
-  const activeShoppingKeys =
-    useLiveQuery(() => getActiveShoppingItemKeys(), [], new Set<string>()) ?? new Set<string>();
-  const pendingRestockTrips = useLiveQuery(() => getPendingRestockTrips(), [], []) ?? [];
+  useEffect(() => {
+    void reloadLinked();
+    const onRefresh = () => void reloadLinked();
+    window.addEventListener('pr:module-updated', onRefresh);
+    window.addEventListener('pr:dexie-import-completed', onRefresh);
+    return () => {
+      window.removeEventListener('pr:module-updated', onRefresh);
+      window.removeEventListener('pr:dexie-import-completed', onRefresh);
+    };
+  }, [reloadLinked]);
+
+  const items = itemsCol.items;
+  const logs = useMemo(
+    () => [...logsCol.items].sort((a, b) => b.date.localeCompare(a.date)),
+    [logsCol.items],
+  );
+  const lpgEntries = lpgCol.items;
+  const recipes = recipesCol.items;
+  const dbError = itemsCol.dbError || logsCol.dbError || lpgCol.dbError || recipesCol.dbError;
 
   const activeItems = useMemo(() => items.filter((i) => !i.archived), [items]);
   const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
@@ -249,6 +316,7 @@ export function useKitchen() {
     activeItems,
     itemsById,
     logs,
+    dbError,
     lpgEntries: lpgEntries.filter((e) => !e.archived).sort((a, b) => b.changedDate.localeCompare(a.changedDate)),
     recipes: recipes.filter((r) => !r.archived),
     recipeChecks,

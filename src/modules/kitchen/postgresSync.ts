@@ -325,17 +325,33 @@ export async function syncKitchenRecipeToPostgres(recipe: KitchenRecipe): Promis
   await syncRecordToPostgresApi('kitchen-recipes', mapKitchenRecipeToPgPayload(recipe));
 }
 
-export async function hydrateKitchenFromPostgres(): Promise<void> {
-  if (!canSyncWithServer()) return;
+export async function fetchKitchenCollectionsFromPostgres(): Promise<{
+  items: KitchenItem[] | null;
+  logs: KitchenLog[] | null;
+  lpgEntries: LpgCylinderEntry[] | null;
+  recipes: KitchenRecipe[] | null;
+}> {
+  if (!canSyncWithServer()) {
+    return { items: null, logs: null, lpgEntries: null, recipes: null };
+  }
   const [pgItems, pgLogs, pgLpg, pgRecipes] = await Promise.all([
     fetchCollectionFromPostgresApi('kitchen'),
     fetchCollectionFromPostgresApi('kitchen-logs'),
     fetchCollectionFromPostgresApi('kitchen-lpg'),
     fetchCollectionFromPostgresApi('kitchen-recipes'),
   ]);
+  return {
+    items: pgItems ? pgItems.map(mapPgRowToKitchenItem) : null,
+    logs: pgLogs ? pgLogs.map(mapPgRowToKitchenLog) : null,
+    lpgEntries: pgLpg ? pgLpg.map(mapPgRowToLpgEntry) : null,
+    recipes: pgRecipes ? pgRecipes.map(mapPgRowToKitchenRecipe) : null,
+  };
+}
 
-  if (pgItems) await replaceDexieCache(db.kitchenItems, pgItems.map(mapPgRowToKitchenItem));
-  if (pgLogs) await replaceDexieCache(db.kitchenLogs, pgLogs.map(mapPgRowToKitchenLog));
-  if (pgLpg) await replaceDexieCache(db.kitchenLpgEntries, pgLpg.map(mapPgRowToLpgEntry));
-  if (pgRecipes) await replaceDexieCache(db.kitchenRecipes, pgRecipes.map(mapPgRowToKitchenRecipe));
+export async function hydrateKitchenFromPostgres(): Promise<void> {
+  const { items, logs, lpgEntries, recipes } = await fetchKitchenCollectionsFromPostgres();
+  if (items) await replaceDexieCache(db.kitchenItems, items);
+  if (logs) await replaceDexieCache(db.kitchenLogs, logs);
+  if (lpgEntries) await replaceDexieCache(db.kitchenLpgEntries, lpgEntries);
+  if (recipes) await replaceDexieCache(db.kitchenRecipes, recipes);
 }

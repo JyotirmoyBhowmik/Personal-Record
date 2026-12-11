@@ -1,5 +1,12 @@
 import JSZip from 'jszip';
 import { db, getSetting, setSetting } from '../../lib/db';
+import {
+  canSyncWithServer,
+  fetchCollectionFromPostgresApi,
+  fetchModuleMetaState,
+  notifyModuleUpdated,
+  patchModuleMetaState,
+} from '../../lib/postgres-sync-helper';
 import { recordRecentRecord } from '../../core/moduleRegistry';
 import { addToShopping } from '../../core/shoppingIntegration';
 import { createNoteEntry } from '../notes-vault/storage';
@@ -36,6 +43,10 @@ import {
 import {
   deleteWardrobeItemFromPostgres,
   deleteWearLogFromPostgres,
+  mapPgRowToOutfit,
+  mapPgRowToWardrobeItem,
+  mapPgRowToWardrobeWishlist,
+  mapPgRowToWearLog,
   syncOutfitToPostgres,
   syncWardrobeItemToPostgres,
   syncWardrobeWishlistToPostgres,
@@ -43,6 +54,43 @@ import {
 } from './postgresSync';
 
 const CATEGORIES_KEY = 'wardrobeCategories';
+const WARDROBE_META_SLUG = 'wardrobe-meta';
+
+interface WardrobeMetaState extends Record<string, unknown> {
+  categories?: string[];
+}
+
+async function listWardrobeItemsSource(): Promise<WardrobeItem[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('wardrobe');
+    return rows ? rows.map(mapPgRowToWardrobeItem) : [];
+  }
+  return db.wardrobeItems.toArray();
+}
+
+async function listWardrobeOutfitsSource(): Promise<Outfit[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('wardrobe-outfits');
+    return rows ? rows.map(mapPgRowToOutfit) : [];
+  }
+  return db.wardrobeOutfits.toArray();
+}
+
+async function listWardrobeWearLogsSource(): Promise<WearLog[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('wardrobe-wear-logs');
+    return rows ? rows.map(mapPgRowToWearLog) : [];
+  }
+  return db.wardrobeWearLogs.toArray();
+}
+
+async function listWardrobeWishlistSource(): Promise<WardrobeWishlistItem[]> {
+  if (canSyncWithServer()) {
+    const rows = await fetchCollectionFromPostgresApi('wardrobe-wishlist');
+    return rows ? rows.map(mapPgRowToWardrobeWishlist) : [];
+  }
+  return db.wardrobeWishlist.toArray();
+}
 
 function newId(prefix: string): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
@@ -74,7 +122,17 @@ async function trackWardrobeRecent(recordId: string, title: string, subtitle?: s
 // ---------------------------------------------------------------------------
 
 export async function getWardrobeCategories(): Promise<string[]> {
-  const saved = await getSetting<string[]>(CATEGORIES_KEY, [...DEFAULT_WARDROBE_CATEGORIES]);
+  let saved: string[] | undefined;
+  if (canSyncWithServer()) {
+    const meta = await fetchModuleMetaState<WardrobeMetaState>(WARDROBE_META_SLUG).catch(() => null);
+    if (Array.isArray(meta?.categories)) {
+      saved = meta.categories;
+      await setSetting(CATEGORIES_KEY, saved).catch(() => {});
+    }
+  }
+  if (!saved) {
+    saved = await getSetting<string[]>(CATEGORIES_KEY, [...DEFAULT_WARDROBE_CATEGORIES]);
+  }
   return Array.from(
     new Set([...DEFAULT_WARDROBE_CATEGORIES, ...(Array.isArray(saved) ? saved : [])]),
   );
@@ -86,7 +144,10 @@ export async function addWardrobeCategory(name: string): Promise<string[]> {
   const current = await getWardrobeCategories();
   if (current.some((c) => c.toLowerCase() === clean.toLowerCase())) return current;
   const next = [...current, clean];
-  await setSetting(CATEGORIES_KEY, next);
+  if (canSyncWithServer()) {
+    await patchModuleMetaState<WardrobeMetaState>(WARDROBE_META_SLUG, { categories: next });
+  }
+  await setSetting(CATEGORIES_KEY, next).catch(() => {});
   return next;
 }
 
@@ -183,6 +244,7 @@ export async function createWardrobeItem(
   await db.wardrobeItems.put(item);
   await addWardrobeCategory(item.category);
   await trackWardrobeRecent(item.id, item.name, `${item.category} · ${item.colorName}`);
+  notifyModuleUpdated('wardrobe');
   return item;
 }
 
@@ -196,7 +258,9 @@ export async function updateWardrobeItem(
   },
   options?: { photoFile?: Blob; compressionDeps?: ImageCompressionDeps },
 ): Promise<WardrobeItem> {
-  const existing = await db.wardrobeItems.get(id);
+  const existing = canSyncWithServer()
+    ? (await listWardrobeItemsSource()).find((i) => i.id === id)
+    : await db.wardrobeItems.get(id);
   if (!existing) throw new Error('Wardrobe item not found.');
 
   const now = new Date().toISOString();
@@ -232,6 +296,7 @@ export async function updateWardrobeItem(
   await syncWardrobeItemToPostgres(merged);
   await db.wardrobeItems.put(merged);
   if (patch.category) await addWardrobeCategory(patch.category);
+  notifyModuleUpdated('wardrobe');
   return merged;
 }
 
@@ -244,13 +309,16 @@ export async function restoreWardrobeItem(id: string): Promise<WardrobeItem> {
 }
 
 export async function permanentlyDeleteWardrobeItem(id: string): Promise<void> {
-  const existing = await db.wardrobeItems.get(id);
+  const existing = canSyncWithServer()
+    ? (await listWardrobeItemsSource()).find((i) => i.id === id)
+    : await db.wardrobeItems.get(id);
   await deleteWardrobeItemFromPostgres(id);
   await db.transaction('rw', [db.wardrobeItems, db.wardrobePhotos, db.wardrobeWearLogs], async () => {
     if (existing?.photoId) await db.wardrobePhotos.delete(existing.photoId);
     await db.wardrobeItems.delete(id);
     await db.wardrobeWearLogs.where('itemId').equals(id).delete();
   });
+  notifyModuleUpdated('wardrobe');
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +331,10 @@ export async function bulkUpdateWardrobeStatus(
   statusNote?: string,
 ): Promise<{ updated: WardrobeItem[]; previousStatuses: Record<string, WardrobeStatus> }> {
   const now = new Date().toISOString();
-  const rows = (await db.wardrobeItems.bulkGet(itemIds)).filter((x): x is WardrobeItem => Boolean(x));
+  const idSet = new Set(itemIds);
+  const rows = canSyncWithServer()
+    ? (await listWardrobeItemsSource()).filter((i) => idSet.has(i.id))
+    : (await db.wardrobeItems.bulkGet(itemIds)).filter((x): x is WardrobeItem => Boolean(x));
   if (!rows.length) return { updated: [], previousStatuses: {} };
 
   const previousStatuses: Record<string, WardrobeStatus> = {};
@@ -280,6 +351,7 @@ export async function bulkUpdateWardrobeStatus(
 
   for (const row of nextRows) await syncWardrobeItemToPostgres(row);
   await db.wardrobeItems.bulkPut(nextRows);
+  notifyModuleUpdated('wardrobe');
   return { updated: nextRows, previousStatuses };
 }
 
@@ -288,7 +360,10 @@ export async function restoreWardrobeStatuses(
 ): Promise<void> {
   const now = new Date().toISOString();
   const ids = Object.keys(previousStatuses);
-  const rows = (await db.wardrobeItems.bulkGet(ids)).filter((x): x is WardrobeItem => Boolean(x));
+  const idSet = new Set(ids);
+  const rows = canSyncWithServer()
+    ? (await listWardrobeItemsSource()).filter((i) => idSet.has(i.id))
+    : (await db.wardrobeItems.bulkGet(ids)).filter((x): x is WardrobeItem => Boolean(x));
   const reverted = rows.map((item) => ({
     ...item,
     status: previousStatuses[item.id] ?? item.status,
@@ -296,6 +371,7 @@ export async function restoreWardrobeStatuses(
   }));
   for (const row of reverted) await syncWardrobeItemToPostgres(row);
   await db.wardrobeItems.bulkPut(reverted);
+  notifyModuleUpdated('wardrobe');
 }
 
 /**
@@ -306,11 +382,13 @@ export async function markLaundryItemsBack(
 ): Promise<{ updated: WardrobeItem[]; previousStatuses: Record<string, WardrobeStatus> }> {
   let targetIds = itemIds;
   if (!targetIds || targetIds.length === 0) {
-    const laundryRows = await db.wardrobeItems
-      .where('status')
-      .equals('In laundry')
-      .filter((i) => !i.archived)
-      .toArray();
+    const laundryRows = canSyncWithServer()
+      ? (await listWardrobeItemsSource()).filter((i) => !i.archived && i.status === 'In laundry')
+      : await db.wardrobeItems
+          .where('status')
+          .equals('In laundry')
+          .filter((i) => !i.archived)
+          .toArray();
     targetIds = laundryRows.map((i) => i.id);
   }
   return bulkUpdateWardrobeStatus(targetIds, 'In use', '');
@@ -346,7 +424,9 @@ export async function markItemWornToday(
   dateIso: string = new Date().toISOString(),
   notes?: string,
 ): Promise<{ item: WardrobeItem; log: WearLog }> {
-  const item = await db.wardrobeItems.get(itemId);
+  const item = canSyncWithServer()
+    ? (await listWardrobeItemsSource()).find((i) => i.id === itemId)
+    : await db.wardrobeItems.get(itemId);
   if (!item) throw new Error('Wardrobe item not found.');
 
   const now = new Date().toISOString();
@@ -376,6 +456,7 @@ export async function markItemWornToday(
   });
 
   await trackWardrobeRecent(updated.id, updated.name, `Worn ${updated.wearCount}×`);
+  notifyModuleUpdated('wardrobe');
   return { item: updated, log };
 }
 
@@ -384,7 +465,9 @@ export async function markOutfitWornToday(
   dateIso: string = new Date().toISOString(),
   notes?: string,
 ): Promise<{ outfit: Outfit; log: WearLog; updatedItems: WardrobeItem[] }> {
-  const outfit = await db.wardrobeOutfits.get(outfitId);
+  const outfit = canSyncWithServer()
+    ? (await listWardrobeOutfitsSource()).find((o) => o.id === outfitId)
+    : await db.wardrobeOutfits.get(outfitId);
   if (!outfit) throw new Error('Outfit not found.');
 
   const now = new Date().toISOString();
@@ -406,9 +489,12 @@ export async function markOutfitWornToday(
     createdAt: now,
   };
 
-  const rawItems = (await db.wardrobeItems.bulkGet(outfit.items)).filter(
-    (x): x is WardrobeItem => Boolean(x && !x.archived),
-  );
+  const outfitItemIds = new Set(outfit.items);
+  const rawItems = canSyncWithServer()
+    ? (await listWardrobeItemsSource()).filter((x) => outfitItemIds.has(x.id) && !x.archived)
+    : (await db.wardrobeItems.bulkGet(outfit.items)).filter(
+        (x): x is WardrobeItem => Boolean(x && !x.archived),
+      );
 
   const updatedItems: WardrobeItem[] = [];
   const itemLogs: WearLog[] = [];
@@ -446,20 +532,29 @@ export async function markOutfitWornToday(
   );
 
   await trackWardrobeRecent(updatedOutfit.id, updatedOutfit.name, `Outfit worn ${updatedOutfit.wearCount}×`);
+  notifyModuleUpdated('wardrobe');
   return { outfit: updatedOutfit, log, updatedItems };
 }
 
 export async function deleteWearLog(logId: string): Promise<void> {
-  const log = await db.wardrobeWearLogs.get(logId);
+  const useRemote = canSyncWithServer();
+  const allLogs = useRemote ? await listWardrobeWearLogsSource() : [];
+  const log = useRemote
+    ? allLogs.find((r) => r.id === logId)
+    : await db.wardrobeWearLogs.get(logId);
   if (!log) return;
 
   let syncedItem: WardrobeItem | undefined;
   let syncedOutfit: Outfit | undefined;
 
   if (log.itemId) {
-    const item = await db.wardrobeItems.get(log.itemId);
+    const item = useRemote
+      ? (await listWardrobeItemsSource()).find((i) => i.id === log.itemId)
+      : await db.wardrobeItems.get(log.itemId);
     if (item) {
-      const remaining = (await db.wardrobeWearLogs.where('itemId').equals(log.itemId).toArray()).filter((r) => r.id !== logId);
+      const remaining = useRemote
+        ? allLogs.filter((r) => r.itemId === log.itemId && r.id !== logId)
+        : (await db.wardrobeWearLogs.where('itemId').equals(log.itemId).toArray()).filter((r) => r.id !== logId);
       const latest = remaining
         .map((r) => r.date)
         .sort((a, b) => b.localeCompare(a))[0] ?? null;
@@ -471,13 +566,17 @@ export async function deleteWearLog(logId: string): Promise<void> {
       };
     }
   } else if (log.outfitId) {
-    const outfit = await db.wardrobeOutfits.get(log.outfitId);
+    const outfit = useRemote
+      ? (await listWardrobeOutfitsSource()).find((o) => o.id === log.outfitId)
+      : await db.wardrobeOutfits.get(log.outfitId);
     if (outfit) {
-      const remaining = await db.wardrobeWearLogs
-        .where('outfitId')
-        .equals(log.outfitId)
-        .filter((r) => !r.itemId && r.id !== logId)
-        .toArray();
+      const remaining = useRemote
+        ? allLogs.filter((r) => r.outfitId === log.outfitId && !r.itemId && r.id !== logId)
+        : await db.wardrobeWearLogs
+            .where('outfitId')
+            .equals(log.outfitId)
+            .filter((r) => !r.itemId && r.id !== logId)
+            .toArray();
       const latest = remaining
         .map((r) => r.date)
         .sort((a, b) => b.localeCompare(a))[0] ?? null;
@@ -499,6 +598,7 @@ export async function deleteWearLog(logId: string): Promise<void> {
     if (syncedItem) await db.wardrobeItems.put(syncedItem);
     if (syncedOutfit) await db.wardrobeOutfits.put(syncedOutfit);
   });
+  notifyModuleUpdated('wardrobe');
 }
 
 // ---------------------------------------------------------------------------
@@ -538,6 +638,7 @@ export async function createOutfit(
   await syncOutfitToPostgres(outfit);
   await db.wardrobeOutfits.put(outfit);
   await trackWardrobeRecent(outfit.id, outfit.name, `Outfit · ${outfit.items.length} pieces`);
+  notifyModuleUpdated('wardrobe');
   return outfit;
 }
 
@@ -546,7 +647,9 @@ export async function updateOutfit(
   patch: Partial<OutfitDraft> & { archived?: boolean; removePhoto?: boolean },
   options?: { photoFile?: Blob; compressionDeps?: ImageCompressionDeps },
 ): Promise<Outfit> {
-  const existing = await db.wardrobeOutfits.get(id);
+  const existing = canSyncWithServer()
+    ? (await listWardrobeOutfitsSource()).find((o) => o.id === id)
+    : await db.wardrobeOutfits.get(id);
   if (!existing) throw new Error('Outfit not found.');
 
   let nextPhotoId = existing.photoId;
@@ -574,6 +677,7 @@ export async function updateOutfit(
 
   await syncOutfitToPostgres(merged);
   await db.wardrobeOutfits.put(merged);
+  notifyModuleUpdated('wardrobe');
   return merged;
 }
 
@@ -647,30 +751,39 @@ export async function createWardrobeWishlistItem(
   };
   await syncWardrobeWishlistToPostgres(wish);
   await db.wardrobeWishlist.put(wish);
+  notifyModuleUpdated('wardrobe');
   return wish;
 }
 
 export async function archiveWardrobeWishlistItem(id: string): Promise<void> {
-  const existing = await db.wardrobeWishlist.get(id);
+  const existing = canSyncWithServer()
+    ? (await listWardrobeWishlistSource()).find((w) => w.id === id)
+    : await db.wardrobeWishlist.get(id);
   if (!existing) return;
   const updated: WardrobeWishlistItem = { ...existing, archived: true, updatedAt: new Date().toISOString() };
   await syncWardrobeWishlistToPostgres(updated);
   await db.wardrobeWishlist.put(updated);
+  notifyModuleUpdated('wardrobe');
 }
 
 export async function restoreWardrobeWishlistItem(id: string): Promise<void> {
-  const existing = await db.wardrobeWishlist.get(id);
+  const existing = canSyncWithServer()
+    ? (await listWardrobeWishlistSource()).find((w) => w.id === id)
+    : await db.wardrobeWishlist.get(id);
   if (!existing) return;
   const updated: WardrobeWishlistItem = { ...existing, archived: false, updatedAt: new Date().toISOString() };
   await syncWardrobeWishlistToPostgres(updated);
   await db.wardrobeWishlist.put(updated);
+  notifyModuleUpdated('wardrobe');
 }
 
 export async function sendWardrobeWishToShopping(
   wishId: string,
   options?: { toWishlist?: boolean },
 ) {
-  const wish = await db.wardrobeWishlist.get(wishId);
+  const wish = canSyncWithServer()
+    ? (await listWardrobeWishlistSource()).find((w) => w.id === wishId)
+    : await db.wardrobeWishlist.get(wishId);
   if (!wish) throw new Error('Wishlist item not found.');
 
   const res = await addToShopping({
@@ -695,6 +808,7 @@ export async function sendWardrobeWishToShopping(
   };
   await syncWardrobeWishlistToPostgres(updated);
   await db.wardrobeWishlist.put(updated);
+  notifyModuleUpdated('wardrobe');
 
   return res;
 }
@@ -705,10 +819,10 @@ export async function sendWardrobeWishToShopping(
 
 export async function exportWardrobeJson(): Promise<string> {
   const [items, outfits, wearLogs, wishlist, categories] = await Promise.all([
-    db.wardrobeItems.toArray(),
-    db.wardrobeOutfits.toArray(),
-    db.wardrobeWearLogs.toArray(),
-    db.wardrobeWishlist.toArray(),
+    listWardrobeItemsSource(),
+    listWardrobeOutfitsSource(),
+    listWardrobeWearLogsSource(),
+    listWardrobeWishlistSource(),
     getWardrobeCategories(),
   ]);
 
@@ -723,10 +837,10 @@ export async function exportWardrobeJson(): Promise<string> {
 
 export async function exportWardrobeZip(): Promise<Blob> {
   const [items, outfits, wearLogs, wishlist, photos, categories] = await Promise.all([
-    db.wardrobeItems.toArray(),
-    db.wardrobeOutfits.toArray(),
-    db.wardrobeWearLogs.toArray(),
-    db.wardrobeWishlist.toArray(),
+    listWardrobeItemsSource(),
+    listWardrobeOutfitsSource(),
+    listWardrobeWearLogsSource(),
+    listWardrobeWishlistSource(),
     db.wardrobePhotos.toArray(),
     getWardrobeCategories(),
   ]);
@@ -792,8 +906,13 @@ export async function importWardrobeJson(rawJson: string): Promise<{
 
   if (parsed.categories?.length) {
     const existing = await getWardrobeCategories();
-    await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
+    const mergedCats = Array.from(new Set([...existing, ...parsed.categories]));
+    if (canSyncWithServer()) {
+      await patchModuleMetaState<WardrobeMetaState>(WARDROBE_META_SLUG, { categories: mergedCats });
+    }
+    await setSetting(CATEGORIES_KEY, mergedCats).catch(() => {});
   }
+  notifyModuleUpdated('wardrobe');
 
   return {
     items: parsed.items.length,
@@ -899,8 +1018,13 @@ export async function importWardrobeZip(
 
   if (parsed.categories?.length) {
     const existing = await getWardrobeCategories();
-    await setSetting(CATEGORIES_KEY, Array.from(new Set([...existing, ...parsed.categories])));
+    const mergedCats = Array.from(new Set([...existing, ...parsed.categories]));
+    if (canSyncWithServer()) {
+      await patchModuleMetaState<WardrobeMetaState>(WARDROBE_META_SLUG, { categories: mergedCats });
+    }
+    await setSetting(CATEGORIES_KEY, mergedCats).catch(() => {});
   }
+  notifyModuleUpdated('wardrobe');
 
   return {
     items: parsed.items.length,
@@ -961,7 +1085,7 @@ function parseCsvRows(text: string): string[][] {
 }
 
 export async function exportWardrobeCsv(): Promise<string> {
-  const items = await db.wardrobeItems.toArray();
+  const items = await listWardrobeItemsSource();
   const headers = [
     'id',
     'name',
@@ -1104,6 +1228,7 @@ export async function importWardrobeCsv(rawCsv: string): Promise<{ items: number
   if (imported.length > 0) {
     for (const item of imported) await syncWardrobeItemToPostgres(item);
     await db.wardrobeItems.bulkPut(imported);
+    notifyModuleUpdated('wardrobe');
   }
 
   return { items: imported.length };

@@ -364,8 +364,16 @@ export async function syncShoppingTripToPostgres(trip: ShoppingTrip): Promise<vo
   await syncRecordToPostgresApi('shopping-trips', mapShoppingTripToPgPayload(trip));
 }
 
-export async function hydrateShoppingFromPostgres(): Promise<void> {
-  if (!canSyncWithServer()) return;
+export async function fetchShoppingCollectionsFromPostgres(): Promise<{
+  lists: ShoppingList[] | null;
+  items: ShoppingItem[] | null;
+  wishlist: WishlistItem[] | null;
+  catalogue: CatalogueItem[] | null;
+  trips: ShoppingTrip[] | null;
+}> {
+  if (!canSyncWithServer()) {
+    return { lists: null, items: null, wishlist: null, catalogue: null, trips: null };
+  }
   const [pgLists, pgItems, pgCatalogue, pgTrips] = await Promise.all([
     fetchCollectionFromPostgresApi('shopping-lists'),
     fetchCollectionFromPostgresApi('shopping-items'),
@@ -373,26 +381,34 @@ export async function hydrateShoppingFromPostgres(): Promise<void> {
     fetchCollectionFromPostgresApi('shopping-trips'),
   ]);
 
-  if (pgLists) {
-    await replaceDexieCache(db.shoppingLists, pgLists.map(mapPgRowToShoppingList));
-  }
+  let items: ShoppingItem[] | null = null;
+  let wishlist: WishlistItem[] | null = null;
   if (pgItems) {
-    const regularItems: ShoppingItem[] = [];
-    const wishlistItems: WishlistItem[] = [];
+    items = [];
+    wishlist = [];
     for (const row of pgItems) {
       if (Boolean(row.isWishlist ?? row.is_wishlist)) {
-        wishlistItems.push(mapPgRowToWishlistItem(row));
+        wishlist.push(mapPgRowToWishlistItem(row));
       } else {
-        regularItems.push(mapPgRowToShoppingItem(row));
+        items.push(mapPgRowToShoppingItem(row));
       }
     }
-    await replaceDexieCache(db.shoppingItems, regularItems);
-    await replaceDexieCache(db.shoppingWishlist, wishlistItems);
   }
-  if (pgCatalogue) {
-    await replaceDexieCache(db.shoppingCatalogue, pgCatalogue.map(mapPgRowToCatalogueItem));
-  }
-  if (pgTrips) {
-    await replaceDexieCache(db.shoppingTrips, pgTrips.map(mapPgRowToShoppingTrip));
-  }
+
+  return {
+    lists: pgLists ? pgLists.map(mapPgRowToShoppingList) : null,
+    items,
+    wishlist,
+    catalogue: pgCatalogue ? pgCatalogue.map(mapPgRowToCatalogueItem) : null,
+    trips: pgTrips ? pgTrips.map(mapPgRowToShoppingTrip) : null,
+  };
+}
+
+export async function hydrateShoppingFromPostgres(): Promise<void> {
+  const { lists, items, wishlist, catalogue, trips } = await fetchShoppingCollectionsFromPostgres();
+  if (lists) await replaceDexieCache(db.shoppingLists, lists);
+  if (items) await replaceDexieCache(db.shoppingItems, items);
+  if (wishlist) await replaceDexieCache(db.shoppingWishlist, wishlist);
+  if (catalogue) await replaceDexieCache(db.shoppingCatalogue, catalogue);
+  if (trips) await replaceDexieCache(db.shoppingTrips, trips);
 }

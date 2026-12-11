@@ -414,8 +414,15 @@ export async function syncPersonalThingWishlistToPostgres(
   await syncRecordToPostgresApi('personal-thing-wishlist', mapPersonalThingWishlistToPgPayload(wish));
 }
 
-export async function hydratePersonalThingsFromPostgres(): Promise<void> {
-  if (!canSyncWithServer()) return;
+export async function fetchPersonalThingsCollectionsFromPostgres(): Promise<{
+  things: PersonalThing[] | null;
+  lends: LendRecord[] | null;
+  checklists: CarryChecklist[] | null;
+  wishlist: PersonalThingWishlistItem[] | null;
+}> {
+  if (!canSyncWithServer()) {
+    return { things: null, lends: null, checklists: null, wishlist: null };
+  }
   const [pgThings, pgLends, pgChecklists, pgWishlist] = await Promise.all([
     fetchCollectionFromPostgresApi('personal-things'),
     fetchCollectionFromPostgresApi('personal-thing-lends'),
@@ -423,16 +430,17 @@ export async function hydratePersonalThingsFromPostgres(): Promise<void> {
     fetchCollectionFromPostgresApi('personal-thing-wishlist'),
   ]);
 
-  if (pgThings) {
-    await replaceDexieCache(db.personalThings, pgThings.map(mapPgRowToPersonalThing));
-  }
-  if (pgLends) {
-    await replaceDexieCache(db.personalThingLends, pgLends.map(mapPgRowToLendRecord));
-  }
-  if (pgChecklists) {
-    await replaceDexieCache(db.personalThingChecklists, pgChecklists.map(mapPgRowToCarryChecklist));
-  }
-  if (pgWishlist) {
-    await replaceDexieCache(db.personalThingWishlist, pgWishlist.map(mapPgRowToPersonalThingWishlist));
-  }
+  return {
+    things: pgThings ? pgThings.map(mapPgRowToPersonalThing) : null,
+    lends: pgLends ? pgLends.map(mapPgRowToLendRecord) : null,
+    checklists: pgChecklists ? pgChecklists.map(mapPgRowToCarryChecklist) : null,
+    wishlist: pgWishlist ? pgWishlist.map(mapPgRowToPersonalThingWishlist) : null,
+  };
+}
+
+/**
+ * Sensitive Level 2 module: never mirrors Personal Things rows back into browser IndexedDB.
+ */
+export async function hydratePersonalThingsFromPostgres(): Promise<void> {
+  await fetchPersonalThingsCollectionsFromPostgres();
 }
