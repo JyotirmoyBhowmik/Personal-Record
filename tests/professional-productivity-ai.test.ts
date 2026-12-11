@@ -323,6 +323,6 @@ describe('Professional Productivity & AI — Postgres Persistence & Daily Digest
 
     // Cleanup test rows
     await executeSql(`delete from meeting_records where id = $1::uuid`, [meeting.id]);
-    await executeSql(`delete from cert_prep_tracks where id = $1::uuid`, [track.id]);
+    await executeSql(`delete from learn_custom_decks where id = $1::uuid`, [track.id]);
   });
 });

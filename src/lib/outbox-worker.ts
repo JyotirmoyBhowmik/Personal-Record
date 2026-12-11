@@ -1025,13 +1025,14 @@ export async function runDailyAlertScanAndDigest(options?: {
 
   try {
     const todayIso = new Date(nowMs).toISOString().slice(0, 10);
-    const dueCardsRes = await executeSql<{ language_code: string; due_count: string }>(
-      `select language_code, count(*)::text as due_count
-       from language_flashcards
+    const dueCardsRes = await executeSql<{ language_code: string | null; due_count: string }>(
+      `select coalesce(language_code, 'hi') as language_code, count(*)::text as due_count
+       from learn_custom_cards
        where archived_at is null
-         and status = 'learning'
+         and deck_type = 'language'
+         and status in ('active', 'learning')
          and next_review_date <= $1::date
-       group by language_code`,
+       group by coalesce(language_code, 'hi')`,
       [todayIso],
     );
     const totalDue = dueCardsRes.rows.reduce((acc, r) => acc + Number(r.due_count || 0), 0);
@@ -1349,18 +1350,19 @@ export async function runDailyAlertScanAndDigest(options?: {
     // Ignore
   }
 
-  // 6e. Certification Exam Countdown (`cert_prep_tracks`) & Due Flashcards (`cert_prep_flashcards`)
+  // 6e. Certification Exam Countdown (`learn_custom_decks`) & Due Flashcards (`learn_custom_cards`)
   try {
     const certRes = await executeSql<{
-      exam_code: string;
+      exam_code: string | null;
       exam_title: string;
       target_exam_date: string | null;
       readiness_pct: string | null;
     }>(
-      `select exam_code, exam_title, target_exam_date::text as target_exam_date, readiness_pct::text as readiness_pct
-       from cert_prep_tracks
+      `select exam_code, title as exam_title, target_exam_date::text as target_exam_date, readiness_pct::text as readiness_pct
+       from learn_custom_decks
        where archived_at is null
-         and status in ('studying', 'scheduled')
+         and deck_type = 'certification'
+         and status in ('studying', 'scheduled', 'active')
          and target_exam_date is not null`,
     );
     for (const row of certRes.rows) {
@@ -1369,11 +1371,13 @@ export async function runDailyAlertScanAndDigest(options?: {
         const readiness = Math.round(Number(row.readiness_pct || 0));
         alerts.push({
           category: 'Certification Exam Countdown',
-          title: `${row.exam_code} — ${row.exam_title}`,
+          title: `${row.exam_code || 'CERT'} — ${row.exam_title}`,
           detail:
             days < 0
               ? `Target exam date passed ${Math.abs(days)} day(s) ago (${row.target_exam_date}) · Readiness ${readiness}%`
-              : `Exam in ${days} day(s) (${row.target_exam_date}) · Readiness ${readiness}%`,
+              : days === 0
+                ? `Exam is TODAY (${row.target_exam_date}) · Readiness ${readiness}%`
+                : `Exam in ${days} day(s) (${row.target_exam_date}) · Readiness ${readiness}%`,
           daysRemaining: days,
         });
       }
@@ -1382,8 +1386,9 @@ export async function runDailyAlertScanAndDigest(options?: {
     const todayIso = new Date(nowMs).toISOString().slice(0, 10);
     const dueCardsRes = await executeSql<{ due_count: string }>(
       `select count(*)::text as due_count
-       from cert_prep_flashcards
+       from learn_custom_cards
        where archived_at is null
+         and deck_type = 'certification'
          and status <> 'mastered'
          and next_review_date <= $1::date`,
       [todayIso],

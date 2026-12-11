@@ -259,6 +259,26 @@ function normalizeLegacyAliasInput(
     if (out.summary === undefined && out.rootCauseSummary !== undefined) {
       out.summary = out.rootCauseSummary;
     }
+  } else if (slug === 'language-companion') {
+    if (out.deckType === undefined && out.deck_type === undefined) out.deckType = 'language';
+    if (out.domainOrTopic === undefined && out.topic !== undefined) out.domainOrTopic = out.topic;
+    if (out.hint === undefined && out.phonetic !== undefined) out.hint = out.phonetic;
+    if (out.sourceLegacyTable === undefined) out.sourceLegacyTable = 'language_flashcards';
+  } else if (slug === 'cert-prep') {
+    if (out.deckType === undefined && out.deck_type === undefined) out.deckType = 'certification';
+    if (out.title === undefined && out.examTitle !== undefined) out.title = out.examTitle;
+    if (out.topic === undefined && out.provider !== undefined) out.topic = String(out.provider).toUpperCase();
+  } else if (slug === 'cert-prep-flashcards') {
+    if (out.deckType === undefined && out.deck_type === undefined) out.deckType = 'certification';
+    if (out.deckId === undefined && out.deck_id === undefined && (out.trackId || out.track_id)) {
+      out.deckId = out.trackId ?? out.track_id;
+    }
+    if (out.frontText === undefined && out.question !== undefined) out.frontText = out.question;
+    if (out.backText === undefined && out.answer !== undefined) out.backText = out.answer;
+    if (out.domainOrTopic === undefined && (out.domainName !== undefined || out.domain_name !== undefined)) {
+      out.domainOrTopic = out.domainName ?? out.domain_name;
+    }
+    if (out.sourceLegacyTable === undefined) out.sourceLegacyTable = 'cert_prep_flashcards';
   }
   return out;
 }
