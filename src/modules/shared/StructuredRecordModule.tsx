@@ -483,12 +483,14 @@ export interface StructuredRecordModuleProps {
   moduleId: string;
   isSensitive?: boolean;
   tabs: StructuredModuleTab[];
+  topBanner?: React.ReactNode;
 }
 
 export const StructuredRecordModule: React.FC<StructuredRecordModuleProps> = ({
   moduleId,
   isSensitive = false,
   tabs,
+  topBanner,
 }) => {
   const [activeTab, setActiveTab] = useState(tabs[0]?.id ?? '');
   const current = tabs.find((t) => t.id === activeTab) ?? tabs[0];
@@ -536,6 +538,7 @@ export const StructuredRecordModule: React.FC<StructuredRecordModuleProps> = ({
       }
     >
       <div className="space-y-5">
+        {topBanner}
         {tabs.length > 1 && (
           <div className="flex flex-wrap gap-1.5 border-b border-border pb-3">
             {tabs.map((t) => (

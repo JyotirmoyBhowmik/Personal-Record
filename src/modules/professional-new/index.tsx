@@ -1,5 +1,6 @@
 import React from 'react';
 import { StructuredRecordModule } from '../shared/StructuredRecordModule';
+import { AssetNetworkDevicesBanner } from '../shared/AssetNetworkDevicesBanner';
 import { formatINR } from '../../lib/utils';
 
 const CIDR_RE = /^(\d{1,3}\.){3}\d{1,3}\/([0-9]|[12][0-9]|3[0-2])$/;
@@ -9,6 +10,7 @@ export const IpamVlanModule: React.FC = () => (
   <StructuredRecordModule
     moduleId="ipam-vlan"
     isSensitive
+    topBanner={<AssetNetworkDevicesBanner />}
     tabs={[
       {
         id: 'vlans',

@@ -45,6 +45,7 @@ interface NewOrMergedDef {
   subtitleField?: string;
   dueDateField?: string;
   attentionCategory?: string;
+  attentionWindowDays?: number;
   helpSummary: string;
   helpTips: string[];
 }
@@ -115,13 +116,14 @@ const CATALOG_DEFS: NewOrMergedDef[] = [
     accentColor: 'indigo',
     sensitive: true,
     keywords: ['home', 'rooms', 'assets', 'personal things', 'maintenance', 'amc', 'carry', 'lending', 'wishlist'],
-    searchableFields: ['name', 'category', 'brand', 'currentLocation'],
+    searchableFields: ['name', 'category', 'brand', 'currentLocation', 'zone', 'lanIp', 'vlan'],
     emptyText: 'No assets logged',
     countUnit: 'asset',
     primaryField: 'name',
     subtitleField: 'category',
     dueDateField: 'warrantyExpiryDate',
     attentionCategory: 'Asset Warranty',
+    attentionWindowDays: 60,
     helpSummary: 'Consolidated home inventory, personal items, carry lists, maintenance AMCs, lend tracking, and wishlist.',
     helpTips: [
       'Browse assets By Room or By Category depending on whether they live at home or travel with you.',
@@ -673,7 +675,8 @@ export const RESTRUCTURED_MODULE_ENTRIES: ModuleRegistryEntry[] = CATALOG_DEFS.m
       const ms = Date.parse(rawDate);
       if (!Number.isFinite(ms)) continue;
       const days = Math.round((ms - todayMs) / 86_400_000);
-      if (days <= 30) {
+      const windowDays = def.attentionWindowDays ?? 30;
+      if (days <= windowDays) {
         const recordId = String(item.id ?? '');
         alerts.push({
           id: `${def.id}:${recordId}`,

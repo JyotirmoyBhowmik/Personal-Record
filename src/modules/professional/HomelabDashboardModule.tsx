@@ -20,6 +20,7 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recha
 import { toast } from 'sonner';
 import { apiFetch } from '../../lib/csrf-client';
 import { ModuleShell } from '../../components/layout/ModuleShell';
+import { AssetNetworkDevicesBanner } from '../shared/AssetNetworkDevicesBanner';
 import {
   Badge,
   Button,
@@ -417,6 +418,7 @@ export const HomelabDashboardModule: React.FC = () => {
         if (Array.isArray(inc)) handleImportArray(inc);
       }}
     >
+      <AssetNetworkDevicesBanner />
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="p-4">
           <div className="text-xs text-muted-foreground">Fleet Status</div>
