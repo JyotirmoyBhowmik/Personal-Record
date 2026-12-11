@@ -167,6 +167,9 @@ const DEFAULT_FALLBACK_BY_COL: Record<string, unknown> = {
   destination: 'Destination',
   item_name: 'Packing Item',
   full_name: 'Contact',
+  plaza_or_label: 'Toll Plaza',
+  vaccine_name: 'Vaccine',
+  doctor_name: 'Doctor',
   cidr_block: '10.0.0.0/24',
   subnet_name: 'Subnet',
   ip_address: '10.0.0.1',
@@ -176,6 +179,9 @@ const DEFAULT_FALLBACK_BY_COL: Record<string, unknown> = {
   vendor: 'Vendor',
   project_name: 'Client Project',
   control_code: 'CTRL-001',
+  description: 'Work entry',
+  domain: 'General',
+  code: 'SITE-01',
 };
 
 function normalizeLegacyAliasInput(

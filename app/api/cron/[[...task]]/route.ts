@@ -9,6 +9,7 @@ import {
 } from '../../../../src/lib/auth-server';
 import { runDailyAlertScanAndDigest } from '../../../../src/lib/outbox-worker';
 import { parseAmfiNavText } from '../../../../src/lib/engines/moneyCalculators';
+import { captureNetWorthSnapshot } from '../../../../src/lib/net-worth-server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -58,14 +59,50 @@ async function handleCronRequest(
   );
 
   if (taskName === 'daily') {
-    const digestResult = await runDailyAlertScanAndDigest({ ip });
+    const [digestResult, netWorthSnapshot] = await Promise.all([
+      runDailyAlertScanAndDigest({ ip }),
+      captureNetWorthSnapshot({ source: 'cron' }).catch(() => null),
+    ]);
     return NextResponse.json(
       {
         ok: true,
         task: 'daily',
         expiredSessionsRevoked: expiredSessions.rowCount,
+        netWorthSnapshot: netWorthSnapshot
+          ? {
+              id: netWorthSnapshot.id,
+              snapshotMonth: netWorthSnapshot.snapshotMonth,
+              netWorth: netWorthSnapshot.breakdown.netWorth,
+              updatedExisting: netWorthSnapshot.updatedExisting,
+            }
+          : null,
         ...digestResult,
         executedAt: digestResult.scannedAt,
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  if (taskName === 'net-worth-snapshot') {
+    const snap = await captureNetWorthSnapshot({ source: 'cron' });
+    await writeDatabaseAuditLog({
+      actor: 'cron',
+      action: 'cron.net_worth_snapshot',
+      target: `net_worth_snapshots:${snap.id}`,
+      meta: { snapshotMonth: snap.snapshotMonth, updatedExisting: snap.updatedExisting },
+      ip,
+    });
+    return NextResponse.json(
+      {
+        ok: true,
+        task: 'net-worth-snapshot',
+        id: snap.id,
+        snapshotMonth: snap.snapshotMonth,
+        netWorth: snap.breakdown.netWorth,
+        totalAssets: snap.breakdown.assets.total,
+        totalLiabilities: snap.breakdown.liabilities.total,
+        updatedExisting: snap.updatedExisting,
+        executedAt: new Date().toISOString(),
       },
       { headers: { 'Cache-Control': 'no-store' } },
     );

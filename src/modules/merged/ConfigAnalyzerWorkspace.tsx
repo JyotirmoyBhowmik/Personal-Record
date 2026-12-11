@@ -27,6 +27,7 @@ import {
 } from './configAnalyzerEngine';
 import type { FirewallFormat } from '../../lib/engines/firewallParser';
 import type { LogFormat } from '../../lib/engines/configLogEngine';
+import { buildRiskPayloadFromConfigReview } from '../../lib/engines/professionalModulesEngine';
 
 function resolveConfigTab(search: string): ConfigAnalyzerTab {
   const tab = new URLSearchParams(search).get('tab');
@@ -178,9 +179,41 @@ const ConfigLintDiffPanel: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-foreground">{f.title}</span>
-                    <Badge tone={f.severity === 'critical' || f.severity === 'high' ? 'danger' : 'warn'}>
-                      {f.severity.toUpperCase()}
-                    </Badge>
+                    <div className="flex items-center gap-2">
+                      <Badge tone={f.severity === 'critical' || f.severity === 'high' ? 'danger' : 'warn'}>
+                        {f.severity.toUpperCase()}
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={async () => {
+                          try {
+                            const payload = buildRiskPayloadFromConfigReview({
+                              reviewId: generateId(),
+                              reviewTitle: title.trim() || `Config Lint (${vendor})`,
+                              vendorOrFormat: vendor,
+                              findingTitle: f.title,
+                              findingSeverity: f.severity,
+                              findingDetail: f.detail,
+                              remediation: f.remediation,
+                            });
+                            const res = await apiFetch('/api/risk-compliance', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify(payload),
+                            });
+                            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                            toast.success('Risk finding created in Risk & Compliance.');
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : 'Unable to create risk entry.');
+                          }
+                        }}
+                      >
+                        Create Risk Finding
+                      </Button>
+                    </div>
                   </div>
                   <p className="text-muted-foreground">{f.detail}</p>
                   <p className="text-emerald-700 dark:text-emerald-400">Fix: {f.remediation}</p>
@@ -392,10 +425,43 @@ const QuickSaveAndCompareBar: React.FC<{
                   {comparison.added.length === 0 ? (
                     <p className="text-muted-foreground">No new findings introduced.</p>
                   ) : (
-                    <ul className="space-y-1">
+                    <ul className="space-y-1.5">
                       {comparison.added.map((f) => (
-                        <li key={f.fingerprint} className="leading-snug">
-                          <span className="font-medium text-foreground">[{f.severity.toUpperCase()}]</span> {f.title}
+                        <li key={f.fingerprint} className="leading-snug flex items-start justify-between gap-2">
+                          <span>
+                            <span className="font-medium text-foreground">[{f.severity.toUpperCase()}]</span> {f.title}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-[10px] shrink-0"
+                            onClick={async () => {
+                              const cand = savedReviews.find((r) => r.id === candidateId);
+                              try {
+                                const payload = buildRiskPayloadFromConfigReview({
+                                  reviewId: cand?.id || candidateId,
+                                  reviewTitle: cand?.title || 'Config Review',
+                                  vendorOrFormat: cand?.vendorOrFormat || undefined,
+                                  findingTitle: f.title,
+                                  findingSeverity: f.severity,
+                                  findingDetail: f.detail,
+                                  remediation: f.remediation,
+                                });
+                                const res = await apiFetch('/api/risk-compliance', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify(payload),
+                                });
+                                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                                toast.success('Finding promoted to Risk & Compliance.');
+                              } catch (err) {
+                                toast.error(err instanceof Error ? err.message : 'Unable to create risk entry.');
+                              }
+                            }}
+                          >
+                            + Risk
+                          </Button>
                         </li>
                       ))}
                     </ul>

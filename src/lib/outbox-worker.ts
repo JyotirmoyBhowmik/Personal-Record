@@ -1145,7 +1145,7 @@ export async function runDailyAlertScanAndDigest(options?: {
     );
     for (const row of insRes.rows) {
       const days = daysBetween(nowMs, row.renewal_date);
-      if (days !== null && shouldTriggerForDaysLeft(days, [30, 7, 1])) {
+      if (days !== null && shouldTriggerForDaysLeft(days, [60, 30, 7])) {
         alerts.push({
           category: 'Insurance Renewal',
           title: `${row.insurer} (${row.policy_type})`,
@@ -1188,6 +1188,49 @@ export async function runDailyAlertScanAndDigest(options?: {
           title: row.name,
           detail: `PUC certificate due in ${pucDays} day(s) (${row.puc_expiry_date})`,
           daysRemaining: pucDays,
+        });
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 5d. People & Occasions (7 & 1 day ahead) and Health Medicine/Vaccination reminders
+  try {
+    const occRes = await executeSql<{ title: string; occasion_date: string }>(
+      `select title, occasion_date::text as occasion_date
+       from occasion_reminders
+       where archived_at is null and gift_status not in ('gifted', 'na')`,
+    );
+    for (const row of occRes.rows) {
+      const days = daysBetween(nowMs, row.occasion_date);
+      if (days !== null && shouldTriggerForDaysLeft(days, [7, 1])) {
+        alerts.push({
+          category: 'Upcoming Occasion',
+          title: row.title,
+          detail: days === 1 ? `Tomorrow (${row.occasion_date})` : `In ${days} day(s) (${row.occasion_date})`,
+          daysRemaining: days,
+        });
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const medRes = await executeSql<{ medication_name: string; next_refill_date: string | null }>(
+      `select medication_name, next_refill_date::text as next_refill_date
+       from health_prescriptions
+       where archived_at is null and status = 'active' and next_refill_date is not null`,
+    );
+    for (const row of medRes.rows) {
+      const days = daysBetween(nowMs, row.next_refill_date);
+      if (days !== null && shouldTriggerForDaysLeft(days, [7, 1])) {
+        alerts.push({
+          category: 'Medicine Refill',
+          title: row.medication_name,
+          detail: `Refill due in ${days} day(s) (${row.next_refill_date})`,
+          daysRemaining: days,
         });
       }
     }

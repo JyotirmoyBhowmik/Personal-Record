@@ -87,5 +87,5 @@
    - Respects `ip_allowlist` so allowlisted CIDRs never lock.
    - Emergency unlock is documented in `docs/RUNBOOK.md` and executable via `npm run db:unlock -- <cidr>`.
 3. **End-to-End Client Encryption for Sensitive Data:**
-   - Sensitive Vault records (`vault_documents`, `vault_notes`), sensitive device serials (`home_items`, `personal_things`), and Vault file attachments are encrypted in the browser with **AES-256-GCM** using **PBKDF2 (`310,000` iterations)** and a random 16-byte salt per record before being sent to `/api/<module>`.
+   - Sensitive Vault records (`vault_documents`, `vault_notes`), Insurance policy numbers (`insurance_policies`), Vehicle registration plates (`vehicles`), Health clinical fields (`health_*`), Payslip file attachments (`payslip_entries`), and Vault file attachments are encrypted in the browser with **AES-256-GCM** using **PBKDF2 (`310,000` iterations)** and a random 16-byte salt per record before being sent to `/api/<module>` or `/api/attachments`.
    - Sensitive modules bypass the IndexedDB read-through cache (`isSensitiveModule()`) and clear all client caches on logout via `clearOfflineCacheOnLogout()`.
