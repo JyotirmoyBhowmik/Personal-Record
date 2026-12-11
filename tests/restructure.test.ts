@@ -170,7 +170,7 @@ describe('One-Hop 301 Permanent Redirects for Legacy & Superseded Routes', () =>
       '/professional/network-security/config-analyzer?tab=logs',
     );
     expect(resolveLegacyRedirect('/personal/money/fd-sip-ladder')).toBe(
-      '/personal/money/investments?tab=fds-sips',
+      '/personal/money/investments?tab=fds-rds',
     );
 
     // Preserve query strings cleanly without double `?`

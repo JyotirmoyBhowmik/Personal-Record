@@ -390,6 +390,9 @@ function serializeSqlColumnValue(
 
 function coerceValueForColumn(colName: string, val: unknown): unknown {
   if (val === null) return null;
+  if ((colName.endsWith('_id') || colName.endsWith('_date')) && typeof val === 'string' && !val.trim()) {
+    return null;
+  }
   if (
     colName === 'tags' ||
     colName === 'attendees' ||

@@ -1333,3 +1333,84 @@ export function computeGroupSettlementsDecimal(
     shareableSummary: summaryLines.join('\n'),
   };
 }
+
+// =============================================================================
+// 7. INVESTMENT GOAL SIP & PORTFOLIO XIRR HELPERS (Decimal precision)
+// =============================================================================
+
+export interface GoalSipCalculation {
+  monthsRemaining: number;
+  projectedExistingValue: number;
+  shortfallAmount: number;
+  requiredMonthlySip: number;
+  progressPct: number;
+}
+
+/**
+ * Computes future value of current corpus and required monthly SIP (ordinary annuity)
+ * to achieve `targetAmount` by `targetDate` assuming `expectedAnnualReturnPct`.
+ */
+export function calculateGoalSipRequirementDecimal(params: {
+  targetAmount: number;
+  currentFundedAmount: number;
+  targetDate?: string | null;
+  expectedAnnualReturnPct?: number;
+  nowIso?: string;
+}): GoalSipCalculation {
+  const target = nonNeg(params.targetAmount);
+  const funded = nonNeg(params.currentFundedAmount);
+  const annualRate = nonNeg(params.expectedAnnualReturnPct ?? 12).div(100);
+  const monthlyRate = annualRate.div(12);
+
+  const nowStr = (params.nowIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  let monthsRemaining = 12;
+  if (params.targetDate) {
+    const s = new Date(`${nowStr}T00:00:00Z`);
+    const e = new Date(`${params.targetDate.slice(0, 10)}T00:00:00Z`);
+    if (Number.isFinite(s.getTime()) && Number.isFinite(e.getTime())) {
+      const diffMonths =
+        (e.getUTCFullYear() - s.getUTCFullYear()) * 12 +
+        (e.getUTCMonth() - s.getUTCMonth()) +
+        (e.getUTCDate() > s.getUTCDate() ? 1 : 0);
+      monthsRemaining = Math.max(0, diffMonths);
+    }
+  }
+
+  const progressPct = target.gt(0)
+    ? Decimal.min(100, funded.div(target).times(100)).toDecimalPlaces(1).toNumber()
+    : 0;
+
+  if (monthsRemaining <= 0) {
+    const shortfall = Decimal.max(0, target.minus(funded));
+    return {
+      monthsRemaining: 0,
+      projectedExistingValue: funded.toDecimalPlaces(0).toNumber(),
+      shortfallAmount: shortfall.toDecimalPlaces(0).toNumber(),
+      requiredMonthlySip: shortfall.toDecimalPlaces(0).toNumber(),
+      progressPct,
+    };
+  }
+
+  const growthFactor = new Decimal(1).plus(monthlyRate).pow(monthsRemaining);
+  const projectedExisting = funded.times(growthFactor);
+  const shortfall = Decimal.max(0, target.minus(projectedExisting));
+
+  let reqSip = new Decimal(0);
+  if (shortfall.gt(0)) {
+    if (monthlyRate.lte(0)) {
+      reqSip = shortfall.div(monthsRemaining);
+    } else {
+      // FV = P * [((1+r)^n - 1) / r] * (1+r) -> P = FV / ((((1+r)^n - 1)/r) * (1+r))
+      const annuityFactor = growthFactor.minus(1).div(monthlyRate).times(new Decimal(1).plus(monthlyRate));
+      reqSip = annuityFactor.gt(0) ? shortfall.div(annuityFactor) : shortfall.div(monthsRemaining);
+    }
+  }
+
+  return {
+    monthsRemaining,
+    projectedExistingValue: projectedExisting.toDecimalPlaces(0).toNumber(),
+    shortfallAmount: shortfall.toDecimalPlaces(0).toNumber(),
+    requiredMonthlySip: reqSip.toDecimalPlaces(0).toNumber(),
+    progressPct,
+  };
+}

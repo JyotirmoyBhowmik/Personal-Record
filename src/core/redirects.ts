@@ -9,8 +9,8 @@ export const LEGACY_ROUTE_REDIRECTS: Readonly<Record<string, string>> = {
   // Personal -> Money
   // ---------------------------------------------------------------------------
   '/personal/tax-tds': '/personal/money/tax-tds',
-  '/personal/fd-sip-ladder': '/personal/money/investments?tab=fds-sips',
-  '/personal/money/fd-sip-ladder': '/personal/money/investments?tab=fds-sips',
+  '/personal/fd-sip-ladder': '/personal/money/investments?tab=fds-rds',
+  '/personal/money/fd-sip-ladder': '/personal/money/investments?tab=fds-rds',
   '/personal/portfolio-tracker': '/personal/money/investments?tab=mutual-funds',
   '/personal/money/portfolio': '/personal/money/investments?tab=mutual-funds',
   '/personal/card-optimizer': '/personal/money/cards-rewards',
