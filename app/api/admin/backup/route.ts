@@ -211,7 +211,7 @@ export async function POST(request: NextRequest) {
     const branding = await getResolvedSiteBranding(request.headers);
     const exportedAt = new Date().toISOString();
     const plaintextPayload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       app: 'personal-record',
       origin: branding.siteDomain,
       exportedAt,
@@ -244,7 +244,7 @@ export async function POST(request: NextRequest) {
       {
         ok: true,
         backup: {
-          schemaVersion: 2,
+          schemaVersion: 3,
           format: 'personal-record-encrypted-backup',
           encrypted: true,
           exportedAt,

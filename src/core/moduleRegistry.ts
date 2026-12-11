@@ -56,6 +56,7 @@ import type {
   PersonalThing,
 } from '../modules/personal-things/types';
 import { getHomeInventoryAttentionEntries } from '../modules/home-inventory/engine';
+import { RESTRUCTURED_MODULE_ENTRIES } from './module-catalog-extensions';
 import type {
   HomeItem,
   HomeMaintenanceTask,
@@ -3330,7 +3331,18 @@ export const PLANNED_MODULES: ModuleRegistryEntry[] = [];
 // 3. UNIFIED REGISTRY & HELPERS
 // ---------------------------------------------------------------------------
 
-export const MODULE_REGISTRY: ModuleRegistryEntry[] = [...EXISTING_MODULES, ...PLANNED_MODULES];
+const _mergedById = new Map<string, ModuleRegistryEntry>();
+for (const entry of EXISTING_MODULES) {
+  _mergedById.set(entry.id, entry);
+}
+for (const entry of RESTRUCTURED_MODULE_ENTRIES) {
+  _mergedById.set(entry.id, entry);
+}
+for (const entry of PLANNED_MODULES) {
+  _mergedById.set(entry.id, entry);
+}
+
+export const MODULE_REGISTRY: ModuleRegistryEntry[] = Array.from(_mergedById.values());
 
 export const MODULE_REGISTRY_BY_ID: Record<string, ModuleRegistryEntry> = Object.fromEntries(
   MODULE_REGISTRY.map((m) => [m.id, m]),

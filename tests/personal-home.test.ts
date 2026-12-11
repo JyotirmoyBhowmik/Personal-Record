@@ -282,8 +282,8 @@ describe('Personal Group 2: Home — Postgres Persistence & Outbox Reminders', (
     expect(categories).toContain('Maintenance Due');
 
     // Cleanup test rows
-    await executeSql(`delete from home_maintenance_tasks where id = $1::uuid`, [maint.id]);
-    await executeSql(`delete from home_items where id = $1::uuid`, [item.id]);
+    await executeSql(`delete from asset_maintenance_tasks where id = $1::uuid`, [maint.id]);
+    await executeSql(`delete from asset_items where id = $1::uuid`, [item.id]);
     await executeSql(`delete from home_rooms where id = $1::uuid`, [room.id]);
   });
 });

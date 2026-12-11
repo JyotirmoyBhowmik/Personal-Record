@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ChevronRight, Download, HelpCircle, Lock, Star, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -23,6 +23,12 @@ interface ModuleShellProps {
   children: React.ReactNode;
 }
 
+const EmbeddedModuleContext = createContext(false);
+
+export const EmbeddedModuleProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <EmbeddedModuleContext.Provider value={true}>{children}</EmbeddedModuleContext.Provider>
+);
+
 export const ModuleShell: React.FC<ModuleShellProps> = ({
   moduleId,
   exportData,
@@ -32,6 +38,7 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
   actions,
   children,
 }) => {
+  const embedded = useContext(EmbeddedModuleContext);
   const mod = MODULE_BY_ID[moduleId];
   const location = useLocation();
   const registryEntry =
@@ -84,7 +91,7 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
       filename,
       JSON.stringify(
         {
-          schemaVersion: 2,
+          schemaVersion: 3,
           moduleId,
           exportedAt: new Date().toISOString(),
           data: exportData,
@@ -137,6 +144,46 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
   };
 
   const Icon = registryEntry?.icon ?? mod?.icon;
+
+  if (embedded) {
+    return (
+      <div className="space-y-4">
+        {(actions || exportData !== undefined || getCsvRows || onImportData || onImportCsv) && (
+          <div className="no-print flex flex-wrap items-center justify-end gap-2">
+            {actions}
+            {exportData !== undefined && (
+              <Button variant="outline" size="sm" onClick={handleExport}>
+                <Download className="h-3.5 w-3.5" />
+                <span>JSON</span>
+              </Button>
+            )}
+            {getCsvRows && (
+              <Button variant="outline" size="sm" onClick={handleExportCsv}>
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </Button>
+            )}
+            {(onImportData || onImportCsv) && (
+              <>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept={onImportCsv ? 'application/json,.json,.csv,text/csv' : 'application/json,.json'}
+                  onChange={(e) => void handleImportFile(e)}
+                  className="hidden"
+                />
+                <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Import</span>
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+        {children}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -248,10 +295,12 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
         {/* Sub-Item Tabs when registered on this module */}
         {registryEntry && registryEntry.subItems.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            {registryEntry.subItems.map((sub) => {
+            {registryEntry.subItems.map((sub, idx) => {
               const currentFull = `${location.pathname}${location.search}`;
               const isActive =
-                currentFull === sub.route || location.pathname === sub.route;
+                currentFull === sub.route ||
+                location.pathname === sub.route ||
+                (idx === 0 && !location.search && location.pathname === registryEntry.route);
               return (
                 <Link
                   key={sub.id}

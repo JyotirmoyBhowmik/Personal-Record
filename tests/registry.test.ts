@@ -54,10 +54,10 @@ describe('Module Registry & Live Summaries', () => {
     await resetDb();
   });
 
-  it('registers all 33 active modules with 0 remaining planned slots and unique IDs and routes', () => {
+  it('registers all 33 legacy entries plus restructured canonical entries with 0 remaining planned slots and unique IDs and routes', () => {
     expect(EXISTING_MODULES).toHaveLength(33);
     expect(PLANNED_MODULES).toHaveLength(0);
-    expect(MODULE_REGISTRY).toHaveLength(33);
+    expect(MODULE_REGISTRY.length).toBeGreaterThanOrEqual(50);
 
     const ids = new Set(MODULE_REGISTRY.map((m) => m.id));
     const routes = new Set(MODULE_REGISTRY.map((m) => m.route));

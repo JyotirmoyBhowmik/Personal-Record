@@ -16,6 +16,7 @@ import {
   MODULE_REGISTRY_BY_ID,
   type ModuleRegistryEntry,
 } from './moduleRegistry';
+import { canonicalizeRoute } from './redirects';
 
 export type SearchHitKind = 'record' | 'module' | 'action';
 
@@ -119,7 +120,7 @@ export function buildIndexedDocuments(
       title: mod.title,
       subtitle: mod.shortDescription,
       body: [mod.title, mod.shortDescription, groupTitle, mod.category, ...mod.keywords].join(' '),
-      route: mod.route,
+      route: canonicalizeRoute(mod.route),
     });
 
     // 2. Quick-add action ("Add ...")
@@ -133,7 +134,7 @@ export function buildIndexedDocuments(
         title: mod.quickAdd.label,
         subtitle: `Quick add in ${mod.title}`,
         body: [mod.quickAdd.label, 'add', 'new', 'create', mod.title, ...mod.keywords].join(' '),
-        route: mod.quickAdd.route,
+        route: canonicalizeRoute(mod.quickAdd.route),
       });
     }
 
@@ -174,7 +175,7 @@ export function buildIndexedDocuments(
               title: rec.title,
               subtitle: rec.subtitle ?? mod.title,
               body: [rec.title, rec.subtitle ?? '', ...fieldValues].join(' '),
-              route: rec.route,
+              route: canonicalizeRoute(rec.route),
             });
           }
         } catch {
@@ -273,7 +274,7 @@ export class GlobalSearchEngine {
         group = {
           moduleId: doc.moduleId,
           moduleTitle: mod?.title ?? doc.moduleTitle,
-          moduleRoute: mod?.route ?? doc.route,
+          moduleRoute: canonicalizeRoute(mod?.route ?? doc.route),
           hits: [],
         };
         groupMap.set(doc.moduleId, group);

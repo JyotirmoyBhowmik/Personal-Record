@@ -465,10 +465,10 @@ describe('Personal Group 4: Postgres Migration 0017 & Daily Outbox Reminders', (
     expect(careAlert?.detail).toContain('Dry clean before reception');
 
     // Cleanup seeded rows so other test suites stay isolated
-    await executeSql(`delete from personal_thing_lends where id = $1`, [lendId]);
-    await executeSql(`delete from personal_thing_checklists where id = $1`, [checklistId]);
-    await executeSql(`delete from personal_thing_wishlist where id = $1`, [ptWishId]);
-    await executeSql(`delete from personal_things where id = $1`, [thingId]);
+    await executeSql(`delete from asset_lends where id = $1`, [lendId]);
+    await executeSql(`delete from asset_carry_checklists where id = $1`, [checklistId]);
+    await executeSql(`delete from asset_items where id = $1`, [ptWishId]);
+    await executeSql(`delete from asset_items where id = $1`, [thingId]);
     await executeSql(`delete from wardrobe_wear_logs where id = $1`, [wearLogId]);
     await executeSql(`delete from wardrobe_wishlist where id = $1`, [wWishId]);
     await executeSql(`delete from wardrobe_outfits where id = $1`, [outfitId]);

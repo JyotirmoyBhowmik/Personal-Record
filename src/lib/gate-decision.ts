@@ -568,16 +568,6 @@ export async function evaluateGateDecision(
       };
     }
 
-    // 2b. Canonical 301 redirect for legacy routes to their gated canonical paths (no content served)
-    const legacyTarget = resolveLegacyRedirect(pathname, search);
-    if (legacyTarget) {
-      return {
-        action: 'redirect_permanent',
-        status: 301,
-        location: legacyTarget,
-      };
-    }
-
     // 3. Explicit local-only dev escape hatch (ignored on Vercel)
     if (isLocalDevNoGateAllowed(env)) {
       return { action: 'allow' };
@@ -655,6 +645,16 @@ export async function evaluateGateDecision(
         if (scope !== 'admin' || validActiveSession.role === 'admin') {
           return { action: 'redirect_lock', status: 307, location: nextPath || '/' };
         }
+      }
+
+      // Canonical 301 one-hop redirect for legacy & superseded routes AFTER Level 1 auth
+      const legacyTarget = resolveLegacyRedirect(pathname, search);
+      if (legacyTarget) {
+        return {
+          action: 'redirect_permanent',
+          status: 301,
+          location: legacyTarget,
+        };
       }
 
       // Redirect authenticated /settings*, /admin/email-alerts, /admin/audit-log to canonical /admin/* paths

@@ -153,16 +153,125 @@ const DEFAULT_FALLBACK_BY_COL: Record<string, unknown> = {
   file_name: 'attachment.bin',
   blob_path: 'memory://blob',
   module_id: 'document-vault',
+  insurer: 'Insurer',
+  counterparty: 'Counterparty',
+  account_name: 'Account',
+  source_name: 'Income Source',
+  employer: 'Employer',
+  pay_period: '2026-12',
+  member_name: 'Self',
+  reading_value: '0',
+  medication_name: 'Prescription',
+  checkup_title: 'Annual Checkup',
+  trip_name: 'Planned Trip',
+  destination: 'Destination',
+  item_name: 'Packing Item',
+  full_name: 'Contact',
+  cidr_block: '10.0.0.0/24',
+  subnet_name: 'Subnet',
+  ip_address: '10.0.0.1',
+  budget_name: 'Monthly Budget',
+  certification_name: 'Certification',
+  activity_title: 'Learning Activity',
+  vendor: 'Vendor',
+  project_name: 'Client Project',
+  control_code: 'CTRL-001',
 };
+
+function normalizeLegacyAliasInput(
+  meta: ModuleTableMeta,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const out = { ...input };
+  const slug = meta.slug;
+
+  if (slug === 'fd-sip-ladder') {
+    if (out.kind === undefined) out.kind = out.instrumentType ?? out.instrument_type ?? 'fd';
+    if (out.principalOrInvested === undefined && out.principal_or_invested === undefined) {
+      out.principalOrInvested = out.principalAmount ?? out.principal_amount ?? 0;
+    }
+    if (out.currentValue === undefined && out.current_value === undefined) {
+      out.currentValue = out.maturityAmount ?? out.maturity_amount ?? out.principalOrInvested ?? 0;
+    }
+  } else if (slug === 'portfolio-tracker') {
+    if (out.kind === undefined) out.kind = out.assetClass ?? out.asset_class ?? 'mutual_fund';
+    if (out.folioOrSymbol === undefined && out.folio_or_symbol === undefined) {
+      out.folioOrSymbol = out.symbol;
+    }
+    if (out.principalOrInvested === undefined && out.principal_or_invested === undefined) {
+      out.principalOrInvested = out.investedAmount ?? out.invested_amount ?? 0;
+    }
+    if (out.nav === undefined) out.nav = out.currentPrice ?? out.current_price ?? 0;
+    if (out.units === undefined) out.units = out.quantity ?? 0;
+  } else if (slug === 'home-items' || slug === 'home-inventory') {
+    if (out.scope === undefined) out.scope = 'home';
+    if (out.sourceLegacyTable === undefined) out.sourceLegacyTable = 'home_items';
+  } else if (slug === 'personal-things') {
+    if (out.scope === undefined) out.scope = 'personal';
+    if (out.modelNumber === undefined && out.model_number === undefined && out.model !== undefined) {
+      out.modelNumber = out.model;
+    }
+    if (
+      out.currentLocation === undefined &&
+      out.current_location === undefined &&
+      (out.locationLabel !== undefined || out.location_label !== undefined)
+    ) {
+      out.currentLocation = out.locationLabel ?? out.location_label;
+    }
+    if (out.sourceLegacyTable === undefined) out.sourceLegacyTable = 'personal_things';
+  } else if (slug === 'personal-thing-wishlist') {
+    if (out.scope === undefined) out.scope = 'personal';
+    if (out.isWishlist === undefined && out.is_wishlist === undefined) out.isWishlist = true;
+    if (out.currentValue === undefined && out.targetPrice !== undefined) out.currentValue = out.targetPrice;
+    if (out.sourceLegacyTable === undefined) out.sourceLegacyTable = 'personal_thing_wishlist';
+  } else if (slug === 'personal-thing-lends') {
+    if (out.itemId === undefined && out.item_id === undefined && (out.thingId || out.thing_id)) {
+      out.itemId = out.thingId ?? out.thing_id;
+    }
+  } else if (slug === 'firewall-reviewer') {
+    if (out.analysisKind === undefined && out.analysis_kind === undefined) {
+      out.analysisKind = 'firewall_audit';
+    }
+    if (out.title === undefined && out.rulesetName !== undefined) out.title = out.rulesetName;
+    if (out.vendorOrFormat === undefined && out.platform !== undefined) out.vendorOrFormat = out.platform;
+    if (out.ruleOrLineCount === undefined && out.ruleCount !== undefined) {
+      out.ruleOrLineCount = out.ruleCount;
+    }
+    if (out.highOrErrorCount === undefined && out.highCount !== undefined) {
+      out.highOrErrorCount = out.highCount;
+    }
+    if (out.targetSnapshot === undefined && out.rawRules !== undefined) {
+      out.targetSnapshot = out.rawRules;
+    }
+  } else if (slug === 'config-log-analyzer') {
+    if (out.analysisKind === undefined && out.analysis_kind === undefined) {
+      out.analysisKind = 'syslog';
+    }
+    if (out.vendorOrFormat === undefined && out.logSource !== undefined) {
+      out.vendorOrFormat = out.logSource;
+    }
+    if (out.ruleOrLineCount === undefined && out.totalLines !== undefined) {
+      out.ruleOrLineCount = out.totalLines;
+    }
+    if (out.highOrErrorCount === undefined && out.errorCount !== undefined) {
+      out.highOrErrorCount = out.errorCount;
+    }
+    if (out.summary === undefined && out.rootCauseSummary !== undefined) {
+      out.summary = out.rootCauseSummary;
+    }
+  }
+  return out;
+}
 
 /**
  * Maps an incoming client/import JSON object into validated column values for a module table.
  */
 function prepareColumnValues(
   meta: ModuleTableMeta,
-  input: Record<string, unknown>,
+  rawInput: Record<string, unknown>,
   isCreate: boolean,
 ): { id: string; columns: Record<string, unknown>; colMap: Map<string, ColumnDescriptor> } {
+  const input = normalizeLegacyAliasInput(meta, rawInput);
   const colMap = getColumnMap(meta);
   const rawId = typeof input.id === 'string' ? input.id : undefined;
   const id = toDeterministicUuid(rawId);
@@ -281,7 +390,13 @@ function serializeSqlColumnValue(
 
 function coerceValueForColumn(colName: string, val: unknown): unknown {
   if (val === null) return null;
-  if (colName === 'tags' || colName === 'attendees' || colName === 'allowlist_patterns' || colName === 'item_ids') {
+  if (
+    colName === 'tags' ||
+    colName === 'attendees' ||
+    colName === 'allowlist_patterns' ||
+    colName === 'item_ids' ||
+    colName === 'linked_article_ids'
+  ) {
     if (Array.isArray(val)) return val.map((v) => String(v));
     return [];
   }

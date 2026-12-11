@@ -1,90 +1,202 @@
 /**
- * Canonical module slug normalization and Level 2 sensitive-module resolution.
+ * Canonical module slug normalization, alias resolution, and Level 2 sensitive-module rules.
  * Kept pure (no React/lucide imports) so both server API routes and client helpers can share it.
  */
 
-export const DEFAULT_SENSITIVE_MODULE_IDS = new Set<string>([
-  'document-vault',
-  'notes-vault',
-  'secrets-scanner',
-  'file-attachments',
-  'personal-things',
-  'home-inventory',
-  'tax-tds',
-  'portfolio-tracker',
-  'card-optimizer',
-  'homelab-dashboard',
-  'dr-readiness',
-]);
-
-const SENSITIVE_DOMAIN_PATTERN =
-  /(?:^|[-_])(id|ids|identity|passport|license|aadhaar|pan|vault|secret|secrets|finance|financial|tax|tds|bank|card|cards|portfolio|ledger|network|firewall|cert|homelab|vpn|dns|health|medical|clinical|prescription)(?:$|[-_])/i;
-
-const SUBSLUG_TO_CANONICAL_MODULE: Record<string, string> = {
-  // Vault & Sensitive
-  'document-vault': 'document-vault',
-  vaultitems: 'document-vault',
-  'vault-documents': 'document-vault',
-  'notes-vault': 'notes-vault',
-  notes: 'notes-vault',
-  notesentries: 'notes-vault',
-  'secrets-scanner': 'secrets-scanner',
-  'file-attachments': 'file-attachments',
-  // Finance & Money
+export const MODULE_ID_ALIASES: Readonly<Record<string, string>> = {
+  // Money merges
   'tax-tds': 'tax-tds',
-  'tax-tds-entries': 'tax-tds',
-  'fd-sip-ladder': 'fd-sip-ladder',
-  'portfolio-tracker': 'portfolio-tracker',
+  'fd-sip-ladder': 'investments',
+  'portfolio-tracker': 'investments',
+  investments: 'investments',
   'card-optimizer': 'card-optimizer',
   bills: 'bills',
   subscriptions: 'bills',
   'utility-meters': 'bills',
   'expense-splitter': 'expense-splitter',
-  'expense-entries': 'expense-splitter',
-  // Home, Kitchen, Shopping, Wardrobe, Personal Things
-  'home-inventory': 'home-inventory',
-  'home-rooms': 'home-inventory',
-  'home-items': 'home-inventory',
-  'home-maintenance': 'home-inventory',
-  kitchen: 'kitchen',
-  'kitchen-recipes': 'kitchen',
-  'kitchen-logs': 'kitchen',
-  'kitchen-lpg': 'kitchen',
-  'meal-planner': 'meal-planner',
-  shopping: 'shopping',
-  'shopping-lists': 'shopping',
-  'shopping-items': 'shopping',
-  'shopping-catalogue': 'shopping',
-  'shopping-trips': 'shopping',
+  insurance: 'insurance',
+  'loans-lending': 'loans-lending',
+  'net-worth': 'net-worth',
+  'income-payslips': 'income-payslips',
+  // Home & Things merges
+  'home-inventory': 'assets-items',
+  'home-maintenance': 'assets-items',
+  'personal-things': 'assets-items',
+  'assets-items': 'assets-items',
   wardrobe: 'wardrobe',
-  'wardrobe-outfits': 'wardrobe',
-  'wardrobe-wear-logs': 'wardrobe',
-  'wardrobe-wishlist': 'wardrobe',
-  'personal-things': 'personal-things',
-  'personal-thing-lends': 'personal-things',
-  'personal-thing-checklists': 'personal-things',
-  'personal-thing-wishlist': 'personal-things',
-  // Learn & AI
-  'language-companion': 'language-companion',
-  'inbox-triage': 'inbox-triage',
-  'inbox-writing-samples': 'inbox-triage',
-  // Professional
-  'firewall-reviewer': 'firewall-reviewer',
+  vehicles: 'vehicles',
+  // Kitchen & Food merges
+  kitchen: 'kitchen',
+  'meal-planner': 'kitchen',
+  shopping: 'kitchen',
+  // Vault & Health merges
+  'document-vault': 'vault',
+  'notes-vault': 'vault',
+  vault: 'vault',
+  health: 'health',
+  // Plan & Learn merges
+  'calendar-reminders': 'calendar-reminders',
+  travel: 'travel',
+  'people-occasions': 'people-occasions',
+  'language-companion': 'learn',
+  'cert-prep': 'learn',
+  learn: 'learn',
+  // Professional Network & Security merges
+  'firewall-reviewer': 'config-analyzer',
+  'config-log-analyzer': 'config-analyzer',
+  'config-analyzer': 'config-analyzer',
   'cert-domain-tracker': 'cert-domain-tracker',
-  'network-change-planner': 'network-change-planner',
-  'phishing-checker': 'phishing-checker',
-  'config-log-analyzer': 'config-log-analyzer',
+  'phishing-checker': 'security-toolbox',
+  'secrets-scanner': 'security-toolbox',
+  'security-toolbox': 'security-toolbox',
+  'ipam-vlan': 'ipam-vlan',
+  'risk-compliance': 'risk-compliance',
+  // Professional Cloud & Platform merges
   'iac-drift-cost': 'iac-drift-cost',
-  'runbook-assistant': 'runbook-assistant',
-  'dr-readiness': 'dr-readiness',
+  'runbook-assistant': 'operations',
+  'network-change-planner': 'operations',
+  'dr-readiness': 'operations',
+  operations: 'operations',
   'homelab-dashboard': 'homelab-dashboard',
-  'meeting-actions': 'meeting-actions',
-  'meeting-action-items': 'meeting-actions',
-  'cert-prep': 'cert-prep',
-  'cert-prep-flashcards': 'cert-prep',
+  // Professional Productivity & Knowledge merges
+  'inbox-triage': 'ai-assistant',
+  'meeting-actions': 'ai-assistant',
+  'ai-assistant': 'ai-assistant',
+  'knowledge-base': 'knowledge-base',
+  'certifications-cpe': 'certifications-cpe',
+  'work-journal': 'work-journal',
+  // Professional Business
   'gst-invoice': 'gst-invoice',
   'appointment-booking': 'appointment-booking',
   'inventory-tracker': 'inventory-tracker',
+  'clients-projects': 'clients-projects',
+  'business-expenses': 'business-expenses',
+};
+
+export const DEFAULT_SENSITIVE_MODULE_IDS = new Set<string>([
+  // Vault, Health, IDs
+  'vault',
+  'vault-contacts',
+  'health',
+  'health-vitals',
+  'health-prescriptions',
+  'health-checkups',
+  'file-attachments',
+  'document-vault',
+  'notes-vault',
+  // Financial & Tax
+  'tax-tds',
+  'investments',
+  'investment-goals',
+  'card-optimizer',
+  'insurance',
+  'insurance-claims',
+  'loans-lending',
+  'loan-repayments',
+  'net-worth',
+  'net-worth-snapshots',
+  'income-payslips',
+  'payslip-entries',
+  'fd-sip-ladder',
+  'portfolio-tracker',
+  // Assets, Vehicles & Travel (serials/RC/passports/PNRs)
+  'assets-items',
+  'asset-maintenance',
+  'asset-lends',
+  'asset-carry-checklists',
+  'personal-things',
+  'home-inventory',
+  'home-items',
+  'home-maintenance',
+  'vehicles',
+  'vehicle-service-logs',
+  'vehicle-fuel-logs',
+  'travel',
+  'travel-itinerary',
+  'travel-packing',
+  // Network, Security & Infrastructure
+  'config-analyzer',
+  'security-toolbox',
+  'ipam-vlan',
+  'ipam-subnets',
+  'ipam-allocations',
+  'risk-compliance',
+  'compliance-controls',
+  'operations',
+  'homelab-dashboard',
+  'firewall-reviewer',
+  'config-log-analyzer',
+  'phishing-checker',
+  'secrets-scanner',
+  'network-change-planner',
+  'dr-readiness',
+  // Business Financial
+  'gst-invoice',
+  'business-expenses',
+]);
+
+const SENSITIVE_DOMAIN_PATTERN =
+  /(?:^|[-_])(id|ids|identity|passport|license|aadhaar|pan|vault|secret|secrets|finance|financial|tax|tds|bank|card|cards|portfolio|investment|investments|insurance|loan|loans|net-worth|income|payslip|payslips|vehicle|vehicles|travel|ledger|network|firewall|vlan|ipam|risk|compliance|homelab|vpn|dns|health|medical|clinical|prescription|business-expense|business-expenses)(?:$|[-_])/i;
+
+const SUBSLUG_TO_CANONICAL_MODULE: Record<string, string> = {
+  ...MODULE_ID_ALIASES,
+  // Vault & Sensitive
+  vaultitems: 'vault',
+  'vault-documents': 'vault',
+  notes: 'vault',
+  notesentries: 'vault',
+  'vault-contacts': 'vault',
+  'file-attachments': 'file-attachments',
+  // Finance & Money
+  'tax-tds-entries': 'tax-tds',
+  'investment-goals': 'investments',
+  'expense-entries': 'expense-splitter',
+  'insurance-claims': 'insurance',
+  'loan-repayments': 'loans-lending',
+  'net-worth-snapshots': 'net-worth',
+  'payslip-entries': 'income-payslips',
+  // Home & Things + Vehicles
+  'home-rooms': 'assets-items',
+  'home-items': 'assets-items',
+  'asset-maintenance': 'assets-items',
+  'asset-lends': 'assets-items',
+  'asset-carry-checklists': 'assets-items',
+  'personal-thing-lends': 'assets-items',
+  'personal-thing-checklists': 'assets-items',
+  'personal-thing-wishlist': 'assets-items',
+  'wardrobe-outfits': 'wardrobe',
+  'wardrobe-wear-logs': 'wardrobe',
+  'wardrobe-wishlist': 'wardrobe',
+  'vehicle-service-logs': 'vehicles',
+  'vehicle-fuel-logs': 'vehicles',
+  // Kitchen & Food (unified)
+  'kitchen-recipes': 'kitchen',
+  'kitchen-logs': 'kitchen',
+  'kitchen-lpg': 'kitchen',
+  'shopping-lists': 'kitchen',
+  'shopping-items': 'kitchen',
+  'shopping-catalogue': 'kitchen',
+  'shopping-trips': 'kitchen',
+  // Health & Plan & Learn
+  'health-vitals': 'health',
+  'health-prescriptions': 'health',
+  'health-checkups': 'health',
+  'recurring-reminders': 'calendar-reminders',
+  'travel-itinerary': 'travel',
+  'travel-packing': 'travel',
+  'occasion-reminders': 'people-occasions',
+  'learn-custom-decks': 'learn',
+  'learn-custom-cards': 'learn',
+  'cert-prep-flashcards': 'learn',
+  // Professional
+  'ipam-subnets': 'ipam-vlan',
+  'ipam-allocations': 'ipam-vlan',
+  'compliance-controls': 'risk-compliance',
+  'finops-budgets': 'iac-drift-cost',
+  'inbox-writing-samples': 'ai-assistant',
+  'meeting-action-items': 'ai-assistant',
+  'ai-assistant-runs': 'ai-assistant',
+  'business-projects': 'clients-projects',
   'inventory-movements': 'inventory-tracker',
 };
 
@@ -110,9 +222,7 @@ export function isSensitiveModuleSlug(
       return true;
     }
     if (overrides[canonical]?.sensitive === false || overrides[raw]?.sensitive === false) {
-      return DEFAULT_SENSITIVE_MODULE_IDS.has(raw) || DEFAULT_SENSITIVE_MODULE_IDS.has(canonical)
-        ? false
-        : false;
+      return false;
     }
   }
   if (DEFAULT_SENSITIVE_MODULE_IDS.has(raw) || DEFAULT_SENSITIVE_MODULE_IDS.has(canonical)) {

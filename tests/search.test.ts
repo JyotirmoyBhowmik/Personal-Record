@@ -220,7 +220,7 @@ describe('Global Search Engine (MiniSearch)', () => {
     const group = res.groups.find((g) => g.moduleId === 'home-maintenance');
     expect(group).toBeDefined();
     expect(group?.hits[0].kind).toBe('record');
-    expect(group?.hits[0].route).toBe('/personal/home-maintenance?record=ac-living');
+    expect(group?.hits[0].route).toBe('/personal/home-things/assets-items?tab=maintenance&record=ac-living');
   });
 
   it('indexes Document Vault metadata without exposing ciphertext', () => {
@@ -257,7 +257,7 @@ describe('Global Search Engine (MiniSearch)', () => {
       const group = res.groups.find((g) => g.moduleId === 'wardrobe');
       expect(group).toBeDefined();
       expect(group?.hits[0].recordId).toBe('w-kurta-1');
-      expect(group?.hits[0].route).toBe('/personal/wardrobe?record=w-kurta-1');
+      expect(group?.hits[0].route).toBe('/personal/home-things/wardrobe?record=w-kurta-1');
     }
   });
 
@@ -267,7 +267,7 @@ describe('Global Search Engine (MiniSearch)', () => {
       const group = res.groups.find((g) => g.moduleId === 'kitchen');
       expect(group).toBeDefined();
       expect(group?.hits[0].recordId).toBe('k-spice-1');
-      expect(group?.hits[0].route).toBe('/personal/kitchen?record=k-spice-1');
+      expect(group?.hits[0].route).toBe('/personal/kitchen-food/kitchen?tab=pantry&record=k-spice-1');
     }
   });
 
@@ -277,7 +277,7 @@ describe('Global Search Engine (MiniSearch)', () => {
       const group = res.groups.find((g) => g.moduleId === 'personal-things');
       expect(group).toBeDefined();
       expect(group?.hits[0].recordId).toBe('pt-earbuds-1');
-      expect(group?.hits[0].route).toBe('/personal/personal-things?record=pt-earbuds-1');
+      expect(group?.hits[0].route).toBe('/personal/home-things/assets-items?tab=categories&record=pt-earbuds-1');
     }
 
     const secretHit = engine.search('c2VubmhlaXNlci1zZWNyZXQ=');
@@ -290,7 +290,7 @@ describe('Global Search Engine (MiniSearch)', () => {
       const group = res.groups.find((g) => g.moduleId === 'home-inventory');
       expect(group).toBeDefined();
       expect(group?.hits[0].recordId).toBe('hi-nas-1');
-      expect(group?.hits[0].route).toBe('/personal/home-inventory?record=hi-nas-1');
+      expect(group?.hits[0].route).toBe('/personal/home-things/assets-items?tab=rooms&record=hi-nas-1');
     }
 
     const secretHit = engine.search('c3lub2xvZ3ktc2VjcmV0');

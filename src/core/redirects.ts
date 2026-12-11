@@ -1,50 +1,112 @@
 /**
- * Pure, zero-dependency 301 redirect map from every legacy flat route
- * to its restructured hierarchical route under Personal (6 groups) and Professional (4 groups).
- * Safe to import in Next.js proxy.ts, server components, client components, and unit tests.
+ * Pure, zero-dependency 301/client redirect map enforcing the One-Hop Rule (docs/MERGE-RULES.md):
+ * Every legacy flat route AND every superseded hierarchical route points straight to its
+ * final STEP 3 canonical URL in a single hop, preserving query parameters.
  */
 
 export const LEGACY_ROUTE_REDIRECTS: Readonly<Record<string, string>> = {
+  // ---------------------------------------------------------------------------
   // Personal -> Money
+  // ---------------------------------------------------------------------------
   '/personal/tax-tds': '/personal/money/tax-tds',
-  '/personal/fd-sip-ladder': '/personal/money/fd-sip-ladder',
-  '/personal/portfolio-tracker': '/personal/money/portfolio',
+  '/personal/fd-sip-ladder': '/personal/money/investments?tab=fds-sips',
+  '/personal/money/fd-sip-ladder': '/personal/money/investments?tab=fds-sips',
+  '/personal/portfolio-tracker': '/personal/money/investments?tab=mutual-funds',
+  '/personal/money/portfolio': '/personal/money/investments?tab=mutual-funds',
   '/personal/card-optimizer': '/personal/money/cards-rewards',
   '/personal/subscriptions': '/personal/money/bills/subscriptions',
   '/personal/utility-meters': '/personal/money/bills/utilities',
   '/personal/expense-splitter': '/personal/money/expense-splitter',
-  // Personal -> Home
-  '/personal/home-inventory': '/personal/home/rooms-items',
-  '/personal/home-maintenance': '/personal/home/maintenance',
-  // Personal -> Kitchen & Food
-  '/personal/kitchen': '/personal/kitchen-food/pantry',
-  '/personal/meal-planner': '/personal/kitchen-food/meal-planner',
-  '/personal/shopping': '/personal/kitchen-food/shopping',
-  // Personal -> Wardrobe & Things
-  '/personal/wardrobe': '/personal/wardrobe-things/wardrobe',
-  '/personal/personal-things': '/personal/wardrobe-things/personal-things',
-  // Personal -> Vault
-  '/personal/document-vault': '/personal/vault/documents',
-  '/personal/notes-vault': '/personal/vault/notes',
-  // Personal -> Learn & AI
-  '/personal/language-companion': '/personal/learn-ai/language-companion',
-  '/personal/inbox-triage': '/personal/learn-ai/inbox-triage',
+
+  // ---------------------------------------------------------------------------
+  // Personal -> Home & Things (merged from Home + Wardrobe & Things)
+  // ---------------------------------------------------------------------------
+  '/personal/home': '/personal/home-things',
+  '/personal/wardrobe-things': '/personal/home-things',
+  '/personal/home-inventory': '/personal/home-things/assets-items?tab=rooms',
+  '/personal/home/rooms-items': '/personal/home-things/assets-items?tab=rooms',
+  '/personal/home-maintenance': '/personal/home-things/assets-items?tab=maintenance',
+  '/personal/home/maintenance': '/personal/home-things/assets-items?tab=maintenance',
+  '/personal/personal-things': '/personal/home-things/assets-items?tab=categories',
+  '/personal/wardrobe-things/personal-things': '/personal/home-things/assets-items?tab=categories',
+  '/personal/wardrobe': '/personal/home-things/wardrobe',
+  '/personal/wardrobe-things/wardrobe': '/personal/home-things/wardrobe',
+
+  // ---------------------------------------------------------------------------
+  // Personal -> Kitchen & Food (merged Kitchen + Meal Plan + Shopping + LPG)
+  // ---------------------------------------------------------------------------
+  '/personal/kitchen': '/personal/kitchen-food/kitchen?tab=pantry',
+  '/personal/kitchen-food/pantry': '/personal/kitchen-food/kitchen?tab=pantry',
+  '/personal/meal-planner': '/personal/kitchen-food/kitchen?tab=meals',
+  '/personal/kitchen-food/meal-planner': '/personal/kitchen-food/kitchen?tab=meals',
+  '/personal/shopping': '/personal/kitchen-food/kitchen?tab=shopping',
+  '/personal/kitchen-food/shopping': '/personal/kitchen-food/kitchen?tab=shopping',
+
+  // ---------------------------------------------------------------------------
+  // Personal -> Vault & Health
+  // ---------------------------------------------------------------------------
+  '/personal/vault': '/personal/vault-health',
+  '/personal/document-vault': '/personal/vault-health/vault?tab=documents',
+  '/personal/vault/documents': '/personal/vault-health/vault?tab=documents',
+  '/personal/notes-vault': '/personal/vault-health/vault?tab=notes',
+  '/personal/vault/notes': '/personal/vault-health/vault?tab=notes',
+
+  // ---------------------------------------------------------------------------
+  // Personal -> Plan & Learn (merged Language Companion + Cert Prep + Custom Decks)
+  // ---------------------------------------------------------------------------
+  '/personal/learn-ai': '/personal/plan-learn',
+  '/personal/language-companion': '/personal/plan-learn/learn?tab=languages',
+  '/personal/learn-ai/language-companion': '/personal/plan-learn/learn?tab=languages',
+  '/professional/cert-prep': '/personal/plan-learn/learn?tab=certifications',
+  '/professional/productivity-ai/cert-prep': '/personal/plan-learn/learn?tab=certifications',
+
+  // ---------------------------------------------------------------------------
   // Professional -> Network & Security
-  '/professional/firewall-reviewer': '/professional/network-security/firewall-reviewer',
+  // ---------------------------------------------------------------------------
+  '/professional/firewall-reviewer': '/professional/network-security/config-analyzer?tab=firewall',
+  '/professional/network-security/firewall-reviewer':
+    '/professional/network-security/config-analyzer?tab=firewall',
+  '/professional/config-log-analyzer': '/professional/network-security/config-analyzer?tab=logs',
+  '/professional/network-security/config-log-analyzer':
+    '/professional/network-security/config-analyzer?tab=logs',
   '/professional/cert-domain-tracker': '/professional/network-security/cert-domain-tracker',
-  '/professional/network-change-planner': '/professional/network-security/network-change-planner',
-  '/professional/phishing-checker': '/professional/network-security/phishing-checker',
-  '/professional/secrets-scanner': '/professional/network-security/secrets-scanner',
-  '/professional/config-log-analyzer': '/professional/network-security/config-log-analyzer',
-  // Professional -> Cloud & Platform
+  '/professional/phishing-checker':
+    '/professional/network-security/security-toolbox?tab=phishing',
+  '/professional/network-security/phishing-checker':
+    '/professional/network-security/security-toolbox?tab=phishing',
+  '/professional/secrets-scanner': '/professional/network-security/security-toolbox?tab=secrets',
+  '/professional/network-security/secrets-scanner':
+    '/professional/network-security/security-toolbox?tab=secrets',
+
+  // ---------------------------------------------------------------------------
+  // Professional -> Cloud & Platform (Runbooks + Change Plans + DR Tests)
+  // ---------------------------------------------------------------------------
   '/professional/iac-drift-cost': '/professional/cloud-platform/iac-drift-cost',
-  '/professional/runbook-assistant': '/professional/cloud-platform/runbook-assistant',
-  '/professional/dr-readiness': '/professional/cloud-platform/dr-readiness',
+  '/professional/network-change-planner': '/professional/cloud-platform/operations?tab=changes',
+  '/professional/network-security/network-change-planner':
+    '/professional/cloud-platform/operations?tab=changes',
+  '/professional/runbook-assistant': '/professional/cloud-platform/operations?tab=runbooks',
+  '/professional/cloud-platform/runbook-assistant':
+    '/professional/cloud-platform/operations?tab=runbooks',
+  '/professional/dr-readiness': '/professional/cloud-platform/operations?tab=dr',
+  '/professional/cloud-platform/dr-readiness': '/professional/cloud-platform/operations?tab=dr',
   '/professional/homelab-dashboard': '/professional/cloud-platform/homelab-dashboard',
-  // Professional -> Productivity & AI
-  '/professional/meeting-actions': '/professional/productivity-ai/meeting-actions',
-  '/professional/cert-prep': '/professional/productivity-ai/cert-prep',
+
+  // ---------------------------------------------------------------------------
+  // Professional -> Productivity & Knowledge (AI Assistant: Inbox + Meetings + Summarise + Rewrite)
+  // ---------------------------------------------------------------------------
+  '/professional/productivity-ai': '/professional/productivity-knowledge',
+  '/personal/inbox-triage': '/professional/productivity-knowledge/ai-assistant?tab=inbox',
+  '/personal/learn-ai/inbox-triage':
+    '/professional/productivity-knowledge/ai-assistant?tab=inbox',
+  '/professional/meeting-actions':
+    '/professional/productivity-knowledge/ai-assistant?tab=meetings',
+  '/professional/productivity-ai/meeting-actions':
+    '/professional/productivity-knowledge/ai-assistant?tab=meetings',
+
+  // ---------------------------------------------------------------------------
   // Professional -> Business
+  // ---------------------------------------------------------------------------
   '/professional/gst-invoice': '/professional/business/gst-invoice',
   '/professional/appointment-booking': '/professional/business/appointment-booking',
   '/professional/inventory-tracker': '/professional/business/inventory-tracker',
@@ -62,14 +124,25 @@ export const POST_AUTH_REDIRECTS: Readonly<Record<string, string>> = {
 };
 
 function appendSearchParams(target: string, search: string): string {
-  if (!search) return target;
-  const prefix = search.startsWith('?') ? search : `?${search}`;
-  return `${target}${prefix}`;
+  const cleanSearch = search.replace(/^\?/, '').trim();
+  if (!cleanSearch) return target;
+  if (target.includes('?')) {
+    const [, existingQs] = target.split('?', 2);
+    const merged = new URLSearchParams(existingQs);
+    for (const [k, v] of new URLSearchParams(cleanSearch).entries()) {
+      if (!merged.has(k)) {
+        merged.set(k, v);
+      }
+    }
+    const base = target.slice(0, target.indexOf('?'));
+    return `${base}?${merged.toString()}`;
+  }
+  return `${target}?${cleanSearch}`;
 }
 
 /**
  * Resolves a legacy pathname (with optional trailing slash and query string) to its
- * canonical 301 target URL, preserving query parameters.
+ * canonical one-hop redirect target URL, preserving query parameters safely.
  */
 export function resolveLegacyRedirect(pathname: string, search = ''): string | null {
   const normalized = pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
@@ -87,7 +160,7 @@ export function resolvePostAuthRedirect(pathname: string, search = ''): string |
 
 /**
  * Converts any legacy deep-link URL (e.g. `/personal/kitchen?tab=needed&recordId=abc`)
- * into its canonical restructured route.
+ * into its canonical restructured route in a single hop.
  */
 export function canonicalizeRoute(url: string): string {
   const qIndex = url.indexOf('?');

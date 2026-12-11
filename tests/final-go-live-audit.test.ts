@@ -346,7 +346,7 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
     const healthJson = await authHealth.json();
     expect(healthJson.status).toBe('ok');
     expect(healthJson.dbConnected).toBe(true);
-    expect(healthJson.schemaVersion).toBe('0023_security_hardening.sql');
+    expect(healthJson.schemaVersion).toBe('0027_new_professional_modules.sql');
 
     // 5. Create and read back a record in Postgres repository
     const createdItem = await createOrUpsertModuleRecordServer('kitchen', {

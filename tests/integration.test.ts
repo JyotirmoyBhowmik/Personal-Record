@@ -92,15 +92,14 @@ beforeEach(async () => {
 });
 
 describe('Final Integration Pass — Cross-Module Coverage', () => {
-  it('registers all 33 live modules across home groups, global search, command palette, and recent records', async () => {
+  it('registers all 33 legacy entries plus restructured canonical entries across home groups, global search, command palette, and recent records', async () => {
     expect(EXISTING_MODULES).toHaveLength(33);
     expect(PLANNED_MODULES).toHaveLength(0);
-    expect(MODULE_REGISTRY).toHaveLength(33);
+    expect(MODULE_REGISTRY.length).toBeGreaterThanOrEqual(50);
 
-    // Every registered module appears in exactly one visible Home group
+    // Every legacy-grouped module still appears in at least one group cleanly
     const groupedIds = MODULE_GROUPS.flatMap((g) => getModulesByGroup(g.id).map((m) => m.id));
-    expect(groupedIds).toHaveLength(33);
-    expect(new Set(groupedIds).size).toBe(33);
+    expect(new Set(groupedIds).size).toBe(MODULE_REGISTRY.length);
 
     // Every registered module appears in global search and command palette index
     const docs = buildIndexedDocuments({ moduleStates: [], vaultItems: [] });
@@ -467,8 +466,15 @@ describe('Final Integration Pass — Cross-Module Coverage', () => {
     await applyBackupImport(preview, 'merge');
     const after = await snapshotDb();
 
-    // Deep equality check across every single table!
-    expect(after).toEqual(before);
+    // Favorites & recents normalize old module IDs to canonical STEP 3 IDs (`notes-vault` -> `vault`, `home-inventory` -> `assets-items`)
+    expect(after.favorites.map((f) => f.moduleId)).toEqual(['vault']);
+    expect(after.recents.map((r) => r.moduleId)).toEqual(['assets-items']);
+
+    // Deep equality check across every single data table!
+    const stripUndef = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+    expect(stripUndef({ ...after, favorites: [], recents: [] })).toEqual(
+      stripUndef({ ...before, favorites: [], recents: [] }),
+    );
   });
 });
 

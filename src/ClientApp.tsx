@@ -21,16 +21,9 @@ const AdminModulesPage = lazy(() =>
   import('./views/AdminModulesPage').then((m) => ({ default: m.AdminModulesPage })),
 );
 
+// Kept standalone modules
 const TaxTdsModule = lazy(() =>
   import('./modules/personal/TaxTdsModule').then((m) => ({ default: m.TaxTdsModule })),
-);
-const FdSipLadderModule = lazy(() =>
-  import('./modules/personal/FdSipLadderModule').then((m) => ({ default: m.FdSipLadderModule })),
-);
-const PortfolioTrackerModule = lazy(() =>
-  import('./modules/personal/PortfolioTrackerModule').then((m) => ({
-    default: m.PortfolioTrackerModule,
-  })),
 );
 const CardOptimizerModule = lazy(() =>
   import('./modules/personal/CardOptimizerModule').then((m) => ({
@@ -43,99 +36,18 @@ const ExpenseSplitterModule = lazy(() =>
     default: m.ExpenseSplitterModule,
   })),
 );
-const HomeMaintenanceModule = lazy(() =>
-  import('./modules/personal/HomeMaintenanceModule').then((m) => ({
-    default: m.HomeMaintenanceModule,
-  })),
-);
-const DocumentVaultModule = lazy(() =>
-  import('./modules/personal/DocumentVaultModule').then((m) => ({
-    default: m.DocumentVaultModule,
-  })),
-);
-const MealPlannerModule = lazy(() =>
-  import('./modules/personal/MealPlannerModule').then((m) => ({ default: m.MealPlannerModule })),
-);
-const LanguageCompanionModule = lazy(() =>
-  import('./modules/personal/LanguageCompanionModule').then((m) => ({
-    default: m.LanguageCompanionModule,
-  })),
-);
-const InboxTriageModule = lazy(() =>
-  import('./modules/personal/InboxTriageModule').then((m) => ({ default: m.InboxTriageModule })),
-);
-const NotesVaultModule = lazy(() =>
-  import('./modules/notes-vault').then((m) => ({ default: m.NotesVaultModule })),
-);
-const ShoppingModule = lazy(() =>
-  import('./modules/shopping').then((m) => ({ default: m.ShoppingModule })),
-);
 const WardrobeModule = lazy(() =>
   import('./modules/wardrobe').then((m) => ({ default: m.WardrobeModule })),
-);
-const KitchenModule = lazy(() =>
-  import('./modules/kitchen').then((m) => ({ default: m.KitchenModule })),
-);
-const PersonalThingsModule = lazy(() => import('./modules/personal-things'));
-const HomeInventoryModule = lazy(() => import('./modules/home-inventory'));
-
-const FirewallReviewerModule = lazy(() =>
-  import('./modules/professional/FirewallReviewerModule').then((m) => ({
-    default: m.FirewallReviewerModule,
-  })),
 );
 const CertDomainTrackerModule = lazy(() =>
   import('./modules/professional/CertDomainTrackerModule').then((m) => ({
     default: m.CertDomainTrackerModule,
   })),
 );
-const NetworkChangePlannerModule = lazy(() =>
-  import('./modules/professional/NetworkChangePlannerModule').then((m) => ({
-    default: m.NetworkChangePlannerModule,
-  })),
-);
-const PhishingCheckerModule = lazy(() =>
-  import('./modules/professional/PhishingCheckerModule').then((m) => ({
-    default: m.PhishingCheckerModule,
-  })),
-);
-const SecretsScannerModule = lazy(() =>
-  import('./modules/professional/SecretsScannerModule').then((m) => ({
-    default: m.SecretsScannerModule,
-  })),
-);
-const IacDriftCostModule = lazy(() =>
-  import('./modules/professional/IacDriftCostModule').then((m) => ({
-    default: m.IacDriftCostModule,
-  })),
-);
-const RunbookAssistantModule = lazy(() =>
-  import('./modules/professional/RunbookAssistantModule').then((m) => ({
-    default: m.RunbookAssistantModule,
-  })),
-);
-const DrReadinessModule = lazy(() =>
-  import('./modules/professional/DrReadinessModule').then((m) => ({
-    default: m.DrReadinessModule,
-  })),
-);
 const HomelabDashboardModule = lazy(() =>
   import('./modules/professional/HomelabDashboardModule').then((m) => ({
     default: m.HomelabDashboardModule,
   })),
-);
-const ConfigLogAnalyzerModule = lazy(() =>
-  import('./modules/professional/ConfigLogAnalyzerModule').then((m) => ({
-    default: m.ConfigLogAnalyzerModule,
-  })),
-);
-const MeetingActionsModule = lazy(() =>
-  import('./modules/professional/MeetingActionsModule').then((m) => ({
-    default: m.MeetingActionsModule,
-  })),
-);
-const CertPrepModule = lazy(() =>
-  import('./modules/professional/CertPrepModule').then((m) => ({ default: m.CertPrepModule })),
 );
 const GstInvoiceModule = lazy(() =>
   import('./modules/professional/GstInvoiceModule').then((m) => ({ default: m.GstInvoiceModule })),
@@ -151,6 +63,70 @@ const InventoryTrackerModule = lazy(() =>
   })),
 );
 
+// Consolidated / merged workspaces (STEP 3)
+const InvestmentsWorkspace = lazy(() => import('./modules/merged/InvestmentsWorkspace'));
+const AssetsItemsWorkspace = lazy(() => import('./modules/merged/AssetsItemsWorkspace'));
+const KitchenWorkspace = lazy(() => import('./modules/merged/KitchenWorkspace'));
+const VaultWorkspace = lazy(() => import('./modules/merged/VaultWorkspace'));
+const LearnWorkspace = lazy(() => import('./modules/merged/LearnWorkspace'));
+const ConfigAnalyzerWorkspace = lazy(() => import('./modules/merged/ConfigAnalyzerWorkspace'));
+const SecurityToolboxWorkspace = lazy(() => import('./modules/merged/SecurityToolboxWorkspace'));
+const IacFinopsWorkspace = lazy(() => import('./modules/merged/IacFinopsWorkspace'));
+const OperationsWorkspace = lazy(() => import('./modules/merged/OperationsWorkspace'));
+const AiAssistantWorkspace = lazy(() => import('./modules/merged/AiAssistantWorkspace'));
+
+// New Personal Modules (STEP 3)
+const InsuranceModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.InsuranceModule })),
+);
+const LoansLendingModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.LoansLendingModule })),
+);
+const NetWorthModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.NetWorthModule })),
+);
+const IncomePayslipsModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.IncomePayslipsModule })),
+);
+const VehiclesModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.VehiclesModule })),
+);
+const HealthModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.HealthModule })),
+);
+const CalendarRemindersModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.CalendarRemindersModule })),
+);
+const TravelModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.TravelModule })),
+);
+const PeopleOccasionsModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.PeopleOccasionsModule })),
+);
+
+// New Professional Modules (STEP 3)
+const IpamVlanModule = lazy(() =>
+  import('./modules/professional-new').then((m) => ({ default: m.IpamVlanModule })),
+);
+const RiskComplianceModule = lazy(() =>
+  import('./modules/professional-new').then((m) => ({ default: m.RiskComplianceModule })),
+);
+const KnowledgeBaseModule = lazy(() =>
+  import('./modules/professional-new').then((m) => ({ default: m.KnowledgeBaseModule })),
+);
+const CertificationsCpeModule = lazy(() =>
+  import('./modules/professional-new').then((m) => ({ default: m.CertificationsCpeModule })),
+);
+const WorkJournalModule = lazy(() =>
+  import('./modules/professional-new').then((m) => ({ default: m.WorkJournalModule })),
+);
+const ClientsProjectsModule = lazy(() =>
+  import('./modules/professional-new').then((m) => ({ default: m.ClientsProjectsModule })),
+);
+const BusinessExpensesModule = lazy(() =>
+  import('./modules/professional-new').then((m) => ({ default: m.BusinessExpensesModule })),
+);
+
 const RouteFallback: React.FC = () => (
   <div className="space-y-4 animate-pulse" aria-label="Loading module">
     <div className="h-8 w-64 rounded bg-muted" />
@@ -160,7 +136,9 @@ const RouteFallback: React.FC = () => (
 
 const LegacyRouteRedirect: React.FC<{ target: string }> = ({ target }) => {
   const location = useLocation();
-  const dest = `${target}${location.search}`;
+  const dest = location.search
+    ? canonicalizeRoute(`${location.pathname}${location.search}`)
+    : target;
   return <Navigate to={dest} replace />;
 };
 
@@ -190,7 +168,7 @@ const DefaultLandingHandler: React.FC = () => {
 };
 
 /**
- * Client-only mount boundary for the 32-module Personal-Record application inside Next.js App Router.
+ * Client-only mount boundary for the 36-module Personal-Record application inside Next.js App Router.
  */
 export function ClientApp() {
   const [mounted, setMounted] = useState(false);
@@ -227,60 +205,62 @@ export function ClientApp() {
                 <Route path="/settings" element={<Navigate to="/admin/settings" replace />} />
                 <Route path="/settings/backup" element={<Navigate to="/admin/backup" replace />} />
 
-                {/* 1. Money (/personal/money/*) */}
+                {/* 1. Personal -> Money (9 modules) */}
                 <Route path="/personal/money/tax-tds" element={<TaxTdsModule />} />
-                <Route path="/personal/money/fd-sip-ladder" element={<FdSipLadderModule />} />
-                <Route path="/personal/money/portfolio" element={<PortfolioTrackerModule />} />
+                <Route path="/personal/money/investments" element={<InvestmentsWorkspace />} />
                 <Route path="/personal/money/cards-rewards" element={<CardOptimizerModule />} />
                 <Route path="/personal/money/bills" element={<BillsModule />} />
                 <Route path="/personal/money/bills/:tab" element={<BillsModule />} />
                 <Route path="/personal/money/expense-splitter" element={<ExpenseSplitterModule />} />
+                <Route path="/personal/money/insurance" element={<InsuranceModule />} />
+                <Route path="/personal/money/loans-lending" element={<LoansLendingModule />} />
+                <Route path="/personal/money/net-worth" element={<NetWorthModule />} />
+                <Route path="/personal/money/income-payslips" element={<IncomePayslipsModule />} />
 
-                {/* 2. Home (/personal/home/*) */}
-                <Route path="/personal/home/rooms-items" element={<HomeInventoryModule />} />
-                <Route path="/personal/home/maintenance" element={<HomeMaintenanceModule />} />
+                {/* 2. Personal -> Home & Things (3 modules) */}
+                <Route path="/personal/home-things/assets-items" element={<AssetsItemsWorkspace />} />
+                <Route path="/personal/home-things/wardrobe" element={<WardrobeModule />} />
+                <Route path="/personal/home-things/vehicles" element={<VehiclesModule />} />
 
-                {/* 3. Kitchen & Food (/personal/kitchen-food/*) */}
-                <Route path="/personal/kitchen-food/pantry" element={<KitchenModule />} />
-                <Route path="/personal/kitchen-food/meal-planner" element={<MealPlannerModule />} />
-                <Route path="/personal/kitchen-food/shopping" element={<ShoppingModule />} />
+                {/* 3. Personal -> Kitchen & Food (1 unified module) */}
+                <Route path="/personal/kitchen-food/kitchen" element={<KitchenWorkspace />} />
 
-                {/* 4. Wardrobe & Things (/personal/wardrobe-things/*) */}
-                <Route path="/personal/wardrobe-things/wardrobe" element={<WardrobeModule />} />
-                <Route path="/personal/wardrobe-things/personal-things" element={<PersonalThingsModule />} />
+                {/* 4. Personal -> Vault & Health (2 modules) */}
+                <Route path="/personal/vault-health/vault" element={<VaultWorkspace />} />
+                <Route path="/personal/vault-health/health" element={<HealthModule />} />
 
-                {/* 5. Vault (/personal/vault/*) */}
-                <Route path="/personal/vault/documents" element={<DocumentVaultModule />} />
-                <Route path="/personal/vault/notes" element={<NotesVaultModule />} />
+                {/* 5. Personal -> Plan & Learn (4 modules) */}
+                <Route path="/personal/plan-learn/calendar-reminders" element={<CalendarRemindersModule />} />
+                <Route path="/personal/plan-learn/travel" element={<TravelModule />} />
+                <Route path="/personal/plan-learn/people-occasions" element={<PeopleOccasionsModule />} />
+                <Route path="/personal/plan-learn/learn" element={<LearnWorkspace />} />
 
-                {/* 6. Learn & AI (/personal/learn-ai/*) */}
-                <Route path="/personal/learn-ai/language-companion" element={<LanguageCompanionModule />} />
-                <Route path="/personal/learn-ai/inbox-triage" element={<InboxTriageModule />} />
-
-                {/* 7. Network & Security (/professional/network-security/*) */}
-                <Route path="/professional/network-security/firewall-reviewer" element={<FirewallReviewerModule />} />
+                {/* 6. Professional -> Network & Security (5 modules) */}
+                <Route path="/professional/network-security/config-analyzer" element={<ConfigAnalyzerWorkspace />} />
                 <Route path="/professional/network-security/cert-domain-tracker" element={<CertDomainTrackerModule />} />
-                <Route path="/professional/network-security/network-change-planner" element={<NetworkChangePlannerModule />} />
-                <Route path="/professional/network-security/phishing-checker" element={<PhishingCheckerModule />} />
-                <Route path="/professional/network-security/secrets-scanner" element={<SecretsScannerModule />} />
-                <Route path="/professional/network-security/config-log-analyzer" element={<ConfigLogAnalyzerModule />} />
+                <Route path="/professional/network-security/security-toolbox" element={<SecurityToolboxWorkspace />} />
+                <Route path="/professional/network-security/ipam-vlan" element={<IpamVlanModule />} />
+                <Route path="/professional/network-security/risk-compliance" element={<RiskComplianceModule />} />
 
-                {/* 8. Cloud & Platform (/professional/cloud-platform/*) */}
-                <Route path="/professional/cloud-platform/iac-drift-cost" element={<IacDriftCostModule />} />
-                <Route path="/professional/cloud-platform/runbook-assistant" element={<RunbookAssistantModule />} />
-                <Route path="/professional/cloud-platform/dr-readiness" element={<DrReadinessModule />} />
+                {/* 7. Professional -> Cloud & Platform (3 modules) */}
+                <Route path="/professional/cloud-platform/iac-drift-cost" element={<IacFinopsWorkspace />} />
+                <Route path="/professional/cloud-platform/operations" element={<OperationsWorkspace />} />
                 <Route path="/professional/cloud-platform/homelab-dashboard" element={<HomelabDashboardModule />} />
 
-                {/* 9. Productivity & AI (/professional/productivity-ai/*) */}
-                <Route path="/professional/productivity-ai/meeting-actions" element={<MeetingActionsModule />} />
-                <Route path="/professional/productivity-ai/cert-prep" element={<CertPrepModule />} />
+                {/* 8. Professional -> Productivity & Knowledge (4 modules) */}
+                <Route path="/professional/productivity-knowledge/ai-assistant" element={<AiAssistantWorkspace />} />
+                <Route path="/professional/productivity-knowledge/knowledge-base" element={<KnowledgeBaseModule />} />
+                <Route path="/professional/productivity-knowledge/certifications-cpe" element={<CertificationsCpeModule />} />
+                <Route path="/professional/productivity-knowledge/work-journal" element={<WorkJournalModule />} />
 
-                {/* 10. Business (/professional/business/*) */}
+                {/* 9. Professional -> Business (5 modules) */}
                 <Route path="/professional/business/gst-invoice" element={<GstInvoiceModule />} />
                 <Route path="/professional/business/appointment-booking" element={<AppointmentBookingModule />} />
                 <Route path="/professional/business/inventory-tracker" element={<InventoryTrackerModule />} />
+                <Route path="/professional/business/clients-projects" element={<ClientsProjectsModule />} />
+                <Route path="/professional/business/business-expenses" element={<BusinessExpensesModule />} />
 
-                {/* Legacy route client redirects */}
+                {/* Legacy & pre-merge route one-hop client redirects */}
                 {Object.entries(LEGACY_ROUTE_REDIRECTS).map(([legacyPath, targetPath]) => (
                   <Route
                     key={legacyPath}

@@ -2,63 +2,16 @@
 /**
  * End-to-End Unauthenticated Gate Verification Script (`npm run verify:gate -- <baseUrl>`)
  *
- * With NO credentials, requests:
- *  - All 32 routes from the Personal & Professional module registry
- *  - `/`, `/settings`, `/admin`, `/admin/overview`, `/admin/security`
- *  - `/api/health`, `/api/auth/session`, `/api/records`, `/api/admin/overview`,
- *    `/api/cron/cleanup`, `/api/ingest/homelab`, `/api/book/consultation`
- *  - `/_next/static` chunk URLs parsed from `/lock` plus canonical static/map paths
- *  - `/manifest.webmanifest` and `/sw.js`
+ * Dynamically derives active group routes, module routes, sub-item routes, legacy redirects,
+ * and registered API module endpoints from `src/core/registry.ts`, `src/core/redirects.ts`,
+ * and `src/db/schema.ts`, ensuring every newly merged or added module is automatically covered.
  *
  * Fails (exit code 1) if ANY protected route returns HTTP 200 or leaks application content.
  */
 
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-const REGISTRY_32_ROUTES = [
-  // Personal — Money (4)
-  '/personal/money/bills',
-  '/personal/money/tax-tds',
-  '/personal/money/FIRE',
-  '/personal/money/metals-crypto',
-  // Personal — Home (5)
-  '/personal/home/appliances',
-  '/personal/home/maintenance',
-  '/personal/home/vehicles',
-  '/personal/home/plants',
-  '/personal/home/emergency-kit',
-  // Personal — Kitchen & Food (3)
-  '/personal/kitchen-food/pantry',
-  '/personal/kitchen-food/recipes',
-  '/personal/kitchen-food/meal-log',
-  // Personal — Wardrobe & Things (4)
-  '/personal/wardrobe-things/wardrobe',
-  '/personal/wardrobe-things/edc-travel',
-  '/personal/wardrobe-things/books-media',
-  '/personal/wardrobe-things/gifts-wishlist',
-  // Personal — Vault (2)
-  '/personal/vault/documents',
-  '/personal/vault/notes',
-  // Personal — Learn & AI (2)
-  '/personal/learn-ai/learning',
-  '/personal/learn-ai/prompts',
-  // Professional — Network & Security (5)
-  '/professional/network-security/ipam-subnet',
-  '/professional/network-security/firewall-reviewer',
-  '/professional/network-security/cert-domain-tracker',
-  '/professional/network-security/cve-tracker',
-  '/professional/network-security/config-log-analyzer',
-  // Professional — Cloud & Platform (3)
-  '/professional/cloud-platform/homelab',
-  '/professional/cloud-platform/cloud-cost',
-  '/professional/cloud-platform/k8s-sizer',
-  // Professional — Productivity & AI (2)
-  '/professional/productivity-ai/incidents-runbooks',
-  '/professional/productivity-ai/prompt-eval',
-  // Professional — Business (2)
-  '/professional/business/gst-invoice',
-  '/professional/business/vendor-SOW',
-];
 
 const CORE_HTML_ROUTES = [
   '/',
@@ -76,16 +29,13 @@ const CORE_HTML_ROUTES = [
   '/book/consultation',
 ];
 
-const PROTECTED_API_AND_ASSET_ROUTES = [
+const CORE_PROTECTED_API_AND_ASSETS = [
   '/api/health',
   '/api/auth/session',
   '/api/auth/sensitive',
   '/api/records',
   '/api/reference-data',
   '/api/import',
-  '/api/document-vault',
-  '/api/notes-vault',
-  '/api/secrets-scanner',
   '/api/attachments/00000000-0000-4000-8000-000000000001',
   '/api/admin/elevate',
   '/api/admin/overview',
@@ -100,6 +50,42 @@ const PROTECTED_API_AND_ASSET_ROUTES = [
   '/_next/static/chunks/webpack.js',
   '/_next/static/chunks/app-page.js.map',
 ];
+
+async function loadRegistryDerivedPaths() {
+  const root = process.cwd();
+  const [registrySrc, redirectsSrc, schemaSrc] = await Promise.all([
+    fs.readFile(path.join(root, 'src', 'core', 'registry.ts'), 'utf8'),
+    fs.readFile(path.join(root, 'src', 'core', 'redirects.ts'), 'utf8'),
+    fs.readFile(path.join(root, 'src', 'db', 'schema.ts'), 'utf8'),
+  ]);
+
+  const htmlPaths = new Set();
+
+  // Extract all /personal/... and /professional/... routes from registry.ts (group, module & subItem routes)
+  const routeRegex = /['"](\/(?:personal|professional)\/[a-z0-9/_-]+)['"]/gi;
+  for (const src of [registrySrc, redirectsSrc]) {
+    let m;
+    while ((m = routeRegex.exec(src)) !== null) {
+      htmlPaths.add(m[1]);
+    }
+  }
+
+  // Extract all canonical & alias module slugs from MODULE_TABLE_REGISTRY in schema.ts
+  const apiPaths = new Set();
+  const slugRegex = /^\s*(?:'([a-z0-9-]+)'|([a-z0-9-]+)):\s*\{\s*slug:/gm;
+  let sm;
+  while ((sm = slugRegex.exec(schemaSrc)) !== null) {
+    const slug = sm[1] || sm[2];
+    if (slug && slug !== 'file-attachments') {
+      apiPaths.add(`/api/${slug}`);
+    }
+  }
+
+  return {
+    htmlRoutes: Array.from(htmlPaths),
+    apiRoutes: Array.from(apiPaths),
+  };
+}
 
 function extractStaticAssetUrlsFromHtml(html) {
   const found = new Set();
@@ -118,7 +104,7 @@ async function probeUrl(baseUrl, routePath) {
     redirect: 'manual',
     headers: {
       accept: routePath.startsWith('/api/') ? 'application/json' : 'text/html,*/*',
-      'user-agent': 'PersonalRecord-GateVerifier/1.0',
+      'user-agent': 'PersonalRecord-GateVerifier/2.0',
     },
   });
   const status = res.status;
@@ -129,8 +115,11 @@ async function probeUrl(baseUrl, routePath) {
 
 export async function runGateVerification(rawBaseUrl) {
   const baseUrl = rawBaseUrl.replace(/\/+$/, '');
+  const { htmlRoutes, apiRoutes } = await loadRegistryDerivedPaths();
   console.log(`\n[verify:gate] Target Base URL: ${baseUrl}`);
-  console.log(`[verify:gate] Probing /lock first to inspect lock screen & discover any /_next/static references...`);
+  console.log(
+    `[verify:gate] Loaded ${htmlRoutes.length} registry/redirect HTML routes and ${apiRoutes.length} API routes dynamically.`,
+  );
 
   const lockProbe = await probeUrl(baseUrl, '/lock');
   const discoveredStaticUrls = extractStaticAssetUrlsFromHtml(lockProbe.bodyText);
@@ -148,15 +137,16 @@ export async function runGateVerification(rawBaseUrl) {
     `[verify:gate] GET /lock -> HTTP ${lockProbe.status} | Standalone form present: ${lockProbe.bodyText.includes('action="/api/auth/login"')} | /_next/static refs on /lock: ${discoveredStaticUrls.length}`,
   );
 
-  const allProtectedPaths = [
-    ...CORE_HTML_ROUTES,
-    ...REGISTRY_32_ROUTES,
-    ...PROTECTED_API_AND_ASSET_ROUTES,
-    ...discoveredStaticUrls,
-  ];
+  const uniquePaths = Array.from(
+    new Set([
+      ...CORE_HTML_ROUTES,
+      ...htmlRoutes,
+      ...CORE_PROTECTED_API_AND_ASSETS,
+      ...apiRoutes,
+      ...discoveredStaticUrls,
+    ]),
+  );
 
-  // Deduplicate while preserving order
-  const uniquePaths = Array.from(new Set(allProtectedPaths));
   const results = [];
   let failures = 0;
 
@@ -172,7 +162,6 @@ export async function runGateVerification(rawBaseUrl) {
     const isBlockedStatus =
       probe.status === 401 || probe.status === 403 || probe.status === 503;
 
-    // A protected route MUST NEVER return HTTP 200
     const passed = probe.status !== 200 && (isRedirectToLock || isBlockedStatus);
     if (!passed) {
       failures += 1;
@@ -198,22 +187,24 @@ export async function runGateVerification(rawBaseUrl) {
   }
   console.log('-------------------------------------------------------+--------+------------------------------------------+----------------');
   console.log(
-    `[verify:gate] Summary: ${uniquePaths.length} protected paths probed (including all ${REGISTRY_32_ROUTES.length} registry routes). Failures: ${failures}`,
+    `[verify:gate] Summary: ${results.length - failures}/${results.length} protected checks blocked | Failures: ${failures}\n`,
   );
 
-  return { passed: failures === 0, failures, totalProbed: uniquePaths.length };
+  return { total: results.length, failures, results };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const targetUrl = process.argv[2] || 'http://127.0.0.1:3000';
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  const targetUrl = process.argv[2] || process.env.VERIFY_BASE_URL || 'http://127.0.0.1:3000';
   runGateVerification(targetUrl)
-    .then((report) => {
-      if (!report.passed) {
+    .then(({ failures }) => {
+      if (failures > 0) {
         process.exit(1);
       }
+      process.exit(0);
     })
     .catch((err) => {
-      console.error('[verify:gate] Fatal error:', err instanceof Error ? err.message : String(err));
+      console.error('[verify:gate] Error probing target:', err);
       process.exit(1);
     });
 }

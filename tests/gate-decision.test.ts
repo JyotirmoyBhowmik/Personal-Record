@@ -212,7 +212,7 @@ describe('STEP 3: Fail-Closed Gate Decision Engine & Form Login Verification', (
 
     const revokedDecision = await evaluateGateDecision(
       {
-        pathname: '/personal/vault/documents',
+        pathname: '/personal/vault-health/vault',
         search: '',
         method: 'GET',
         headers: new Headers(),
@@ -227,7 +227,7 @@ describe('STEP 3: Fail-Closed Gate Decision Engine & Form Login Verification', (
 
     const activeDecision = await evaluateGateDecision(
       {
-        pathname: '/personal/vault/documents',
+        pathname: '/personal/vault-health/vault',
         search: '',
         method: 'GET',
         headers: new Headers(),

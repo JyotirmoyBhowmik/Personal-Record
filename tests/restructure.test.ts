@@ -41,11 +41,14 @@ import {
   recordAuditEvent,
 } from '../src/core/audit';
 import { db } from '../src/lib/db';
+import { executeSql } from '../src/db/index';
+import { ensureDatabaseMigrated } from '../src/db/migrate';
+import { SESSION_COOKIE_NAME, signSessionToken } from '../src/lib/auth-token';
 import { isPasswordGateEnforced, proxy } from '../proxy';
 
 describe('Target IA Central Registry (src/core/registry.ts)', () => {
-  it('defines the 10 target groups across Personal (6) and Professional (4) sections', () => {
-    expect(TARGET_GROUPS).toHaveLength(10);
+  it('defines the 9 target groups across Personal (5) and Professional (4) sections', () => {
+    expect(TARGET_GROUPS).toHaveLength(9);
     const personalGroups = TARGET_GROUPS.filter((g) => g.section === 'personal').map((g) => g.id);
     const professionalGroups = TARGET_GROUPS.filter((g) => g.section === 'professional').map(
       (g) => g.id,
@@ -53,22 +56,21 @@ describe('Target IA Central Registry (src/core/registry.ts)', () => {
 
     expect(personalGroups).toEqual([
       'money',
-      'home',
+      'home-things',
       'kitchen-food',
-      'wardrobe-things',
-      'vault',
-      'learn-ai',
+      'vault-health',
+      'plan-learn',
     ]);
     expect(professionalGroups).toEqual([
       'network-security',
       'cloud-platform',
-      'productivity-ai',
+      'productivity-knowledge',
       'business',
     ]);
   });
 
-  it('registers all 32 target modules with required fields, unique routes, and merged Bills sub-items', async () => {
-    expect(REGISTRY).toHaveLength(32);
+  it('registers all 36 target modules with required fields, unique routes, and merged Bills sub-items', async () => {
+    expect(REGISTRY).toHaveLength(36);
 
     const seenIds = new Set<string>();
     const seenRoutes = new Set<string>();
@@ -130,7 +132,7 @@ describe('Target IA Central Registry (src/core/registry.ts)', () => {
     const sections = getRegistrySections();
     expect(sections).toHaveLength(2);
     expect(sections[0].section).toBe('personal');
-    expect(sections[0].groups).toHaveLength(6);
+    expect(sections[0].groups).toHaveLength(5);
     expect(sections[1].section).toBe('professional');
     expect(sections[1].groups).toHaveLength(4);
 
@@ -146,11 +148,18 @@ describe('Target IA Central Registry (src/core/registry.ts)', () => {
   });
 });
 
-describe('301 Permanent Redirects for All 33 Legacy Routes', () => {
-  it('maps all 33 legacy routes to their exact restructured canonical target routes', () => {
-    expect(Object.keys(LEGACY_ROUTE_REDIRECTS)).toHaveLength(33);
+describe('One-Hop 301 Permanent Redirects for Legacy & Superseded Routes', () => {
+  it('maps every legacy and pre-merge route directly in 1 hop to its canonical STEP 3 URL', () => {
+    expect(Object.keys(LEGACY_ROUTE_REDIRECTS).length).toBeGreaterThanOrEqual(50);
 
-    // Explicit prompt redirect requirements:
+    // Zero chaining: no target path appears as a redirect source key
+    for (const [src, target] of Object.entries(LEGACY_ROUTE_REDIRECTS)) {
+      const targetPath = target.split('?')[0];
+      expect(targetPath).not.toBe(src);
+      expect(LEGACY_ROUTE_REDIRECTS[targetPath]).toBeUndefined();
+    }
+
+    // Explicit redirect checks:
     expect(resolveLegacyRedirect('/personal/subscriptions')).toBe(
       '/personal/money/bills/subscriptions',
     );
@@ -158,22 +167,25 @@ describe('301 Permanent Redirects for All 33 Legacy Routes', () => {
       '/personal/money/bills/utilities',
     );
     expect(resolveLegacyRedirect('/professional/config-log-analyzer')).toBe(
-      '/professional/network-security/config-log-analyzer',
+      '/professional/network-security/config-analyzer?tab=logs',
+    );
+    expect(resolveLegacyRedirect('/personal/money/fd-sip-ladder')).toBe(
+      '/personal/money/investments?tab=fds-sips',
     );
 
-    // Preserve query strings and trailing slashes
+    // Preserve query strings cleanly without double `?`
     expect(resolveLegacyRedirect('/personal/kitchen/', '?tab=needed&recordId=abc')).toBe(
-      '/personal/kitchen-food/pantry?tab=needed&recordId=abc',
+      '/personal/kitchen-food/kitchen?tab=pantry&recordId=abc',
     );
     expect(canonicalizeRoute('/personal/notes-vault?recordId=n1')).toBe(
-      '/personal/vault/notes?recordId=n1',
+      '/personal/vault-health/vault?tab=notes&recordId=n1',
     );
 
     // Non-legacy canonical routes return null from resolveLegacyRedirect
     expect(resolveLegacyRedirect('/personal/money/tax-tds')).toBeNull();
   });
 
-  it('emits HTTP 301 Permanent Redirect from proxy.ts for legacy routes', async () => {
+  it('blocks unauthenticated legacy routes to /lock (307) and emits 301 one-hop redirects once authenticated', async () => {
     const origSiteHash = process.env.SITE_PASSWORD_HASH;
     const origAdminHash = process.env.ADMIN_PASSWORD_HASH;
     const origSessionSecret = process.env.SESSION_SECRET;
@@ -189,14 +201,37 @@ describe('301 Permanent Redirects for All 33 Legacy Routes', () => {
       process.env.CONFIG_ENCRYPTION_KEY = Buffer.alloc(32, 4).toString('base64');
       process.env.DATABASE_URL = 'postgresql://pglite@pglite.local:5432/personal_record';
 
-      const req1 = new NextRequest('https://personal.jyotirmoyb.com/personal/subscriptions?new=1');
+      await ensureDatabaseMigrated();
+      const sid = crypto.randomUUID();
+      await executeSql(
+        `insert into sessions (id, is_admin, expires_at) values ($1, false, now() + interval '1 hour')`,
+        [sid],
+      );
+      const token = await signSessionToken('user', {
+        secret: process.env.SESSION_SECRET,
+        sid,
+        sessionVersion: '1',
+      });
+      const authCookie = `${SESSION_COOKIE_NAME}=${token}`;
+
+      // Unauthenticated request to legacy route is gated to /lock (zero route leak)
+      const anonReq = new NextRequest('https://personal.jyotirmoyb.com/personal/subscriptions?new=1');
+      const anonRes = await proxy(anonReq);
+      expect(anonRes.status).toBe(307);
+      expect(anonRes.headers.get('location')).toContain('/lock');
+
+      const req1 = new NextRequest('https://personal.jyotirmoyb.com/personal/subscriptions?new=1', {
+        headers: { cookie: authCookie },
+      });
       const res1 = await proxy(req1);
       expect(res1.status).toBe(301);
       expect(res1.headers.get('location')).toBe(
         'https://personal.jyotirmoyb.com/personal/money/bills/subscriptions?new=1',
       );
 
-      const req2 = new NextRequest('https://personal.jyotirmoyb.com/personal/utility-meters');
+      const req2 = new NextRequest('https://personal.jyotirmoyb.com/personal/utility-meters', {
+        headers: { cookie: authCookie },
+      });
       const res2 = await proxy(req2);
       expect(res2.status).toBe(301);
       expect(res2.headers.get('location')).toBe(
@@ -205,12 +240,15 @@ describe('301 Permanent Redirects for All 33 Legacy Routes', () => {
 
       const req3 = new NextRequest(
         'https://personal.jyotirmoyb.com/professional/config-log-analyzer',
+        { headers: { cookie: authCookie } },
       );
       const res3 = await proxy(req3);
       expect(res3.status).toBe(301);
       expect(res3.headers.get('location')).toBe(
-        'https://personal.jyotirmoyb.com/professional/network-security/config-log-analyzer',
+        'https://personal.jyotirmoyb.com/professional/network-security/config-analyzer?tab=logs',
       );
+
+      await executeSql(`delete from sessions where id = $1`, [sid]);
     } finally {
       if (origSiteHash === undefined) delete process.env.SITE_PASSWORD_HASH;
       else process.env.SITE_PASSWORD_HASH = origSiteHash;
@@ -355,9 +393,9 @@ describe('Shared Engines (src/core/engines.ts) & Global Search', () => {
     const firstHit = res.groups[0]?.hits[0];
     expect(firstHit).toBeDefined();
     const entry = findRegistryEntryByRouteOrId(firstHit.moduleId);
-    expect(entry?.route).toBe('/professional/network-security/firewall-reviewer');
+    expect(entry?.route).toBe('/professional/network-security/config-analyzer');
     expect(canonicalizeRoute(firstHit.route)).toBe(
-      '/professional/network-security/firewall-reviewer',
+      '/professional/network-security/config-analyzer?tab=firewall',
     );
   });
 

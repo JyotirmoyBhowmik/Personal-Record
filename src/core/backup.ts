@@ -8,7 +8,7 @@ import {
   type VaultItemRecord,
 } from '../lib/db';
 import { decryptString, encryptString, type EncryptedEnvelope } from '../lib/crypto';
-import { isSensitiveModuleSlug } from '../lib/sensitive-modules';
+import { isSensitiveModuleSlug, resolveCanonicalModuleId } from '../lib/sensitive-modules';
 import { MODULE_REGISTRY_BY_ID } from './moduleRegistry';
 import { storedNoteEntrySchema, type NoteEntry } from '../modules/notes-vault/types';
 import {
@@ -66,7 +66,7 @@ import {
   type HomeWishlistItem,
 } from '../modules/home-inventory/types';
 
-export const BACKUP_SCHEMA_VERSION = 2;
+export const BACKUP_SCHEMA_VERSION = 3;
 
 export interface VersionedBackupPayload {
   schemaVersion: number;
@@ -405,6 +405,16 @@ export async function previewBackupImport(
     throw new Error('Backup format is invalid or unsupported.');
   }
   const payload = validated.data as VersionedBackupPayload;
+
+  // Normalize favorites & recents module IDs from v1/v2 exports through the canonical alias map
+  payload.favorites = payload.favorites.map((f) => ({
+    ...f,
+    moduleId: resolveCanonicalModuleId(f.moduleId),
+  }));
+  payload.recents = payload.recents.map((r) => ({
+    ...r,
+    moduleId: resolveCanonicalModuleId(r.moduleId),
+  }));
 
   const [
     existingModules,

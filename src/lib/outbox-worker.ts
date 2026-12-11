@@ -678,21 +678,31 @@ export async function runDailyAlertScanAndDigest(options?: {
     }
   }
 
-  // 3. Warranty Expiry (`home_items` & `home_maintenance_tasks`) & Maintenance Due (`home_maintenance_tasks`)
+  // 3. Warranty Expiry (`asset_items` & `asset_maintenance_tasks`) & Maintenance Due
   if (rules.warrantyExpiry.enabled) {
     try {
-      const assetsRes = await executeSql<{ name: string; warranty_expiry_date: string | null }>(
-        `select name, warranty_expiry_date::text as warranty_expiry_date
-         from home_items
-         where archived_at is null and warranty_expiry_date is not null`,
+      const assetsRes = await executeSql<{
+        name: string;
+        scope: string;
+        warranty_expiry_date: string | null;
+      }>(
+        `select name, scope, warranty_expiry_date::text as warranty_expiry_date
+         from asset_items
+         where archived_at is null
+           and is_wishlist = false
+           and status not in ('lost', 'retired')
+           and warranty_expiry_date is not null`,
       );
       for (const row of assetsRes.rows) {
         const days = daysBetween(nowMs, row.warranty_expiry_date);
         if (days !== null && shouldTriggerForDaysLeft(days, rules.warrantyExpiry.leadDays)) {
           alerts.push({
-            category: 'Warranty Expiry',
+            category: row.scope === 'personal' ? 'Personal Asset Warranty' : 'Warranty Expiry',
             title: row.name,
-            detail: `Warranty expires in ${days} day(s) (${row.warranty_expiry_date})`,
+            detail:
+              days < 0
+                ? `Warranty expired ${Math.abs(days)} day(s) ago (${row.warranty_expiry_date})`
+                : `Warranty expires in ${days} day(s) (${row.warranty_expiry_date})`,
             daysRemaining: days,
           });
         }
@@ -704,7 +714,7 @@ export async function runDailyAlertScanAndDigest(options?: {
     try {
       const amcRes = await executeSql<{ title: string; warranty_expiry_date: string | null }>(
         `select title, warranty_expiry_date::text as warranty_expiry_date
-         from home_maintenance_tasks
+         from asset_maintenance_tasks
          where archived_at is null and warranty_expiry_date is not null`,
       );
       for (const row of amcRes.rows) {
@@ -730,7 +740,7 @@ export async function runDailyAlertScanAndDigest(options?: {
     try {
       const maintRes = await executeSql<{ title: string; next_due_date: string | null }>(
         `select title, next_due_date::text as next_due_date
-         from home_maintenance_tasks
+         from asset_maintenance_tasks
          where archived_at is null
            and status not in ('paused', 'completed')
            and next_due_date is not null`,
@@ -872,34 +882,6 @@ export async function runDailyAlertScanAndDigest(options?: {
   }
 
   // 3c. Personal Things Warranty, Overdue Lends, Maintenance & Wardrobe Care
-  if (rules.warrantyExpiry.enabled) {
-    try {
-      const ptWarRes = await executeSql<{ name: string; warranty_expiry_date: string | null }>(
-        `select name, warranty_expiry_date::text as warranty_expiry_date
-         from personal_things
-         where archived_at is null
-           and status not in ('lost', 'retired')
-           and warranty_expiry_date is not null`,
-      );
-      for (const row of ptWarRes.rows) {
-        const days = daysBetween(nowMs, row.warranty_expiry_date);
-        if (days !== null && shouldTriggerForDaysLeft(days, rules.warrantyExpiry.leadDays)) {
-          alerts.push({
-            category: 'Personal Asset Warranty',
-            title: row.name,
-            detail:
-              days < 0
-                ? `Warranty expired ${Math.abs(days)} day(s) ago (${row.warranty_expiry_date})`
-                : `Warranty expires in ${days} day(s) (${row.warranty_expiry_date})`,
-            daysRemaining: days,
-          });
-        }
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
   try {
     const lendsRes = await executeSql<{
       direction: string;
@@ -911,8 +893,8 @@ export async function runDailyAlertScanAndDigest(options?: {
               l.person,
               l.expected_return_date::text as expected_return_date,
               coalesce(t.name, l.meta->>'thingName', 'Personal Item') as thing_name
-       from personal_thing_lends l
-       left join personal_things t on t.id = l.thing_id
+       from asset_lends l
+       left join asset_items t on t.id = l.item_id
        where l.archived_at is null
          and l.returned_on is null
          and l.expected_return_date is not null`,
@@ -940,8 +922,9 @@ export async function runDailyAlertScanAndDigest(options?: {
     try {
       const ptMaintRes = await executeSql<{ name: string; meta: Record<string, unknown> | null }>(
         `select name, meta
-         from personal_things
+         from asset_items
          where archived_at is null
+           and scope = 'personal'
            and status not in ('lost', 'retired')`,
       );
       for (const row of ptMaintRes.rows) {
@@ -1121,19 +1104,19 @@ export async function runDailyAlertScanAndDigest(options?: {
     }
   }
 
-  // 5b. FD / RD Maturity Reminders (`fd_sip_instruments`, 30 & 7 days before maturity)
+  // 5b. FD / RD Maturity Reminders (`investment_accounts`, 30 & 7 days before maturity)
   const fdRule = rules.fdMaturity ?? { enabled: true, leadDays: [30, 7] };
   if (fdRule.enabled) {
     try {
       const fdRes = await executeSql<{
         institution: string;
         name: string;
-        instrument_type: string;
+        kind: string;
         maturity_date: string | null;
         maturity_amount: string | null;
       }>(
-        `select institution, name, instrument_type, maturity_date::text as maturity_date, maturity_amount::text as maturity_amount
-         from fd_sip_instruments
+        `select institution, name, kind, maturity_date::text as maturity_date, maturity_amount::text as maturity_amount
+         from investment_accounts
          where archived_at is null and status = 'active' and maturity_date is not null`,
       );
       for (const row of fdRes.rows) {
@@ -1141,7 +1124,7 @@ export async function runDailyAlertScanAndDigest(options?: {
         if (days !== null && shouldTriggerForDaysLeft(days, fdRule.leadDays)) {
           alerts.push({
             category: 'FD / RD Maturity',
-            title: `${row.institution} · ${row.name || row.instrument_type.toUpperCase()}`,
+            title: `${row.institution || 'Investment'} · ${row.name || row.kind.toUpperCase()}`,
             detail: `Matures in ${days} day(s) (${row.maturity_date})${row.maturity_amount ? ` · ₹${Number(row.maturity_amount).toLocaleString('en-IN')}` : ''}`,
             daysRemaining: days,
           });
@@ -1150,6 +1133,65 @@ export async function runDailyAlertScanAndDigest(options?: {
     } catch {
       // Ignore
     }
+  }
+
+  // 5c. Insurance Renewal, Vehicle Expiry, Recurring Reminders & Compliance Reviews (0026/0027)
+  try {
+    const insRes = await executeSql<{ insurer: string; policy_type: string; renewal_date: string | null }>(
+      `select insurer, policy_type, renewal_date::text as renewal_date
+       from insurance_policies
+       where archived_at is null and status = 'active' and renewal_date is not null`,
+    );
+    for (const row of insRes.rows) {
+      const days = daysBetween(nowMs, row.renewal_date);
+      if (days !== null && shouldTriggerForDaysLeft(days, [30, 7, 1])) {
+        alerts.push({
+          category: 'Insurance Renewal',
+          title: `${row.insurer} (${row.policy_type})`,
+          detail:
+            days < 0
+              ? `Policy renewal overdue by ${Math.abs(days)} day(s) (${row.renewal_date})`
+              : `Policy renews in ${days} day(s) (${row.renewal_date})`,
+          daysRemaining: days,
+        });
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const vehRes = await executeSql<{
+      name: string;
+      insurance_expiry_date: string | null;
+      puc_expiry_date: string | null;
+    }>(
+      `select name, insurance_expiry_date::text as insurance_expiry_date, puc_expiry_date::text as puc_expiry_date
+       from vehicles
+       where archived_at is null and status = 'active'`,
+    );
+    for (const row of vehRes.rows) {
+      const insDays = daysBetween(nowMs, row.insurance_expiry_date);
+      if (insDays !== null && shouldTriggerForDaysLeft(insDays, [30, 7])) {
+        alerts.push({
+          category: 'Vehicle Insurance Expiry',
+          title: row.name,
+          detail: `Vehicle insurance due in ${insDays} day(s) (${row.insurance_expiry_date})`,
+          daysRemaining: insDays,
+        });
+      }
+      const pucDays = daysBetween(nowMs, row.puc_expiry_date);
+      if (pucDays !== null && shouldTriggerForDaysLeft(pucDays, [14, 3])) {
+        alerts.push({
+          category: 'Vehicle PUC Expiry',
+          title: row.name,
+          detail: `PUC certificate due in ${pucDays} day(s) (${row.puc_expiry_date})`,
+          daysRemaining: pucDays,
+        });
+      }
+    }
+  } catch {
+    // Ignore
   }
 
   // 6. DR Test Overdue / Breached (`dr_services`)
