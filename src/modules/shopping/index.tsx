@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
+import { restockPantryFromShoppingItems } from '../../core/shoppingIntegration';
 import {
   Button,
   Card,
@@ -58,6 +59,12 @@ export const ShoppingModule: React.FC = () => {
   const [completeModalOpen, setCompleteModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [importExportOpen, setImportExportOpen] = useState(false);
+  const [pendingRestockTrip, setPendingRestockTrip] = useState<{
+    id: string;
+    listName: string;
+    items: Array<{ name: string; quantity: number; unit?: string; category?: string; actualPrice?: number }>;
+  } | null>(null);
+  const [restockingPantry, setRestockingPantry] = useState(false);
   const [bulkMoveTarget, setBulkMoveTarget] = useState('');
   const [catalogueFilter, setCatalogueFilter] = useState('');
   const addInputRef = useRef<HTMLInputElement>(null);
@@ -221,6 +228,39 @@ export const ShoppingModule: React.FC = () => {
               onCreateFromTemplate={shopping.handleCreateFromTemplate}
               onCreateFromLastCompleted={shopping.handleCreateFromLastCompleted}
             />
+
+            {pendingRestockTrip && (
+              <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs">
+                  <strong className="text-foreground">Completed "{pendingRestockTrip.listName}"</strong>
+                  <span className="text-muted-foreground ml-1.5">
+                    ({pendingRestockTrip.items.length} item(s) bought). Restock these quantities directly into Pantry?
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    disabled={restockingPantry}
+                    onClick={() => {
+                      setRestockingPantry(true);
+                      void restockPantryFromShoppingItems(pendingRestockTrip.items)
+                        .then((summary) => {
+                          toast.success(
+                            `Pantry restocked (${summary.updated} updated, ${summary.created} new item(s))`,
+                          );
+                          setPendingRestockTrip(null);
+                        })
+                        .finally(() => setRestockingPantry(false));
+                    }}
+                  >
+                    {restockingPantry ? 'Restocking…' : 'Restock Pantry'}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => setPendingRestockTrip(null)}>
+                    Dismiss
+                  </Button>
+                </div>
+              </div>
+            )}
 
             <QuickAddItemBar
               listId={activeListId}
@@ -564,7 +604,20 @@ export const ShoppingModule: React.FC = () => {
         items={shopping.itemsForActiveList}
         onClose={() => setCompleteModalOpen(false)}
         onConfirmComplete={async (listId, updates, markAll) => {
-          await shopping.handleCompleteList(listId, updates, markAll);
+          const result = await shopping.handleCompleteList(listId, updates, markAll);
+          if (result?.trip?.items?.length) {
+            setPendingRestockTrip({
+              id: result.trip.id,
+              listName: result.trip.listName,
+              items: result.trip.items.map((it) => ({
+                name: it.name,
+                quantity: it.quantity,
+                unit: it.unit,
+                category: it.category,
+                actualPrice: it.actualPrice ?? it.estimatedPrice,
+              })),
+            });
+          }
         }}
       />
 

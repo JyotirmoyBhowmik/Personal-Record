@@ -1,5 +1,9 @@
 import { db } from '../lib/db';
-import { canSyncWithServer, fetchCollectionFromPostgresApi } from '../lib/postgres-sync-helper';
+import {
+  canSyncWithServer,
+  fetchCollectionFromPostgresApi,
+  syncRecordToPostgresApi,
+} from '../lib/postgres-sync-helper';
 import { findDuplicateItem, normalizeItemNameKey } from '../modules/shopping/engine';
 import {
   mapPgRowToCatalogueItem,
@@ -206,4 +210,77 @@ export async function addToShopping(input: AddToShoppingInput): Promise<AddToSho
     listName: targetList.name,
     duplicateMerged: false,
   };
+}
+
+export interface PantryRestockItemInput {
+  name: string;
+  quantity: number;
+  unit?: string;
+  category?: string;
+  actualPrice?: number;
+}
+
+export interface PantryRestockSummary {
+  updated: number;
+  created: number;
+}
+
+/**
+ * Restocks Pantry (`kitchen_items` via Postgres API) from bought Shopping list items.
+ * Matches existing pantry items by normalized lowercase name and increments stock, or
+ * creates new pantry items when absent. Never mutates local storage as source of truth.
+ */
+export async function restockPantryFromShoppingItems(
+  boughtItems: PantryRestockItemInput[],
+): Promise<PantryRestockSummary> {
+  if (!Array.isArray(boughtItems) || boughtItems.length === 0) {
+    return { updated: 0, created: 0 };
+  }
+
+  const existingRows = (await fetchCollectionFromPostgresApi('kitchen')) ?? [];
+  const byName = new Map<string, Record<string, unknown>>();
+  for (const row of existingRows) {
+    if (row.archivedAt || row.archived_at) continue;
+    const key = normalizeItemNameKey(String(row.name ?? ''));
+    if (key) byName.set(key, row);
+  }
+
+  let updated = 0;
+  let created = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const bought of boughtItems) {
+    const cleanName = bought.name.trim();
+    if (!cleanName || !Number.isFinite(bought.quantity) || bought.quantity <= 0) continue;
+    const key = normalizeItemNameKey(cleanName);
+    const match = byName.get(key);
+
+    if (match) {
+      const nextQty = Math.round((Number(match.quantity ?? 0) + bought.quantity) * 100) / 100;
+      const minThreshold = Number(match.minThreshold ?? match.min_threshold ?? 1);
+      const ok = await syncRecordToPostgresApi('kitchen', {
+        id: String(match.id),
+        quantity: nextQty,
+        stockStatus: nextQty <= 0 ? 'out' : nextQty <= minThreshold ? 'low' : 'in_stock',
+        unitPrice: bought.actualPrice ?? match.unitPrice ?? match.unit_price ?? 0,
+        lastRestockedAt: nowIso,
+      });
+      if (ok) updated++;
+    } else {
+      const ok = await syncRecordToPostgresApi('kitchen', {
+        name: cleanName,
+        category: bought.category || 'Grocery',
+        storageZone: 'pantry',
+        quantity: bought.quantity,
+        unit: bought.unit || 'pcs',
+        minThreshold: 1,
+        unitPrice: bought.actualPrice ?? 0,
+        stockStatus: 'in_stock',
+        lastRestockedAt: nowIso,
+      });
+      if (ok) created++;
+    }
+  }
+
+  return { updated, created };
 }
