@@ -153,6 +153,8 @@ export const AdminModulesPage: React.FC = () => {
   const [geminiApiKeyInput, setGeminiApiKeyInput] = useState('');
   const [virusTotalKeyInput, setVirusTotalKeyInput] = useState('');
   const [aiDailyLimitInput, setAiDailyLimitInput] = useState('40');
+  const [aiDailyTokenBudgetInput, setAiDailyTokenBudgetInput] = useState('100000');
+  const [aiMaxRequestCharsInput, setAiMaxRequestCharsInput] = useState('16000');
   const [savingConfigSettings, setSavingConfigSettings] = useState(false);
 
   // Server Backup & Step-Up Restore state
@@ -488,6 +490,8 @@ export const AdminModulesPage: React.FC = () => {
           setSiteNameInput(ovData.settings['app.site_name']?.value || 'Personal Hub');
           setSiteDomainInput(ovData.settings['app.site_domain']?.value || '');
           setAiDailyLimitInput(ovData.settings['ai.daily_limit']?.value || '40');
+          setAiDailyTokenBudgetInput(ovData.settings['ai.daily_token_budget']?.value || '100000');
+          setAiMaxRequestCharsInput(ovData.settings['ai.max_request_chars']?.value || '16000');
         }
         if (ovData.referenceData) setReferenceData(ovData.referenceData);
         if (ovData.envOnlyKeys) setEnvOnlyKeys(ovData.envOnlyKeys);
@@ -870,6 +874,8 @@ export const AdminModulesPage: React.FC = () => {
         { key: 'app.site_name', value: siteNameInput.trim() || 'Personal Hub', isSecret: false },
         { key: 'app.site_domain', value: siteDomainInput.trim(), isSecret: false },
         { key: 'ai.daily_limit', value: aiDailyLimitInput.trim() || '40', isSecret: false },
+        { key: 'ai.daily_token_budget', value: aiDailyTokenBudgetInput.trim() || '100000', isSecret: false },
+        { key: 'ai.max_request_chars', value: aiMaxRequestCharsInput.trim() || '16000', isSecret: false },
       ];
       if (geminiApiKeyInput.trim()) {
         entries.push({ key: 'ai.gemini_api_key', value: geminiApiKeyInput.trim(), isSecret: true });
@@ -1444,6 +1450,32 @@ export const AdminModulesPage: React.FC = () => {
                   max={5000}
                   value={aiDailyLimitInput}
                   onChange={(e) => setAiDailyLimitInput(e.target.value)}
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-foreground">AI Daily Token Budget</label>
+                  <SourceBadge source={settingsMap['ai.daily_token_budget']?.source} />
+                </div>
+                <Input
+                  type="number"
+                  min={1000}
+                  max={10000000}
+                  value={aiDailyTokenBudgetInput}
+                  onChange={(e) => setAiDailyTokenBudgetInput(e.target.value)}
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-foreground">AI Max Request Size (chars)</label>
+                  <SourceBadge source={settingsMap['ai.max_request_chars']?.source} />
+                </div>
+                <Input
+                  type="number"
+                  min={500}
+                  max={200000}
+                  value={aiMaxRequestCharsInput}
+                  onChange={(e) => setAiMaxRequestCharsInput(e.target.value)}
                 />
               </div>
               <div>

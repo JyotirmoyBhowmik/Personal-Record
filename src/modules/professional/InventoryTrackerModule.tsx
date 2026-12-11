@@ -3,6 +3,7 @@ import { Archive, ArchiveRestore, Camera, Check, FileSpreadsheet, History, Minus
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
+import { SharedClientPicker } from '../shared/SharedClientPicker';
 import {
   Badge,
   Button,
@@ -446,6 +447,18 @@ export const InventoryTrackerModule: React.FC = () => {
           {/* Add Item */}
           <Card className="p-5">
             <h2 className="text-sm font-semibold text-foreground mb-3">Add Inventory SKU</h2>
+            <div className="mb-3">
+              <SharedClientPicker
+                roleFilter="supplier"
+                label="Pick Supplier from Shared Directory"
+                onSelect={(supplier) =>
+                  setForm((f) => ({
+                    ...f,
+                    supplierName: supplier.clientName || f.supplierName,
+                  }))
+                }
+              />
+            </div>
             <form onSubmit={handleAdd} className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 items-end">
               <div>
                 <Label htmlFor="iv-sku">SKU</Label>

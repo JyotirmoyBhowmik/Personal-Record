@@ -13,6 +13,9 @@ import {
 import { analyzeUrlStatically } from '../../src/lib/engines/phishingEngine';
 import { getResolvedSetting } from '../../src/lib/admin-settings';
 
+import { executeSql } from '../../src/db/index';
+import { redactAiInput } from '../../src/lib/ai-redaction';
+
 const aiRequestSchema = z.object({
   task: z.enum([
     'language_tutor',
@@ -21,8 +24,12 @@ const aiRequestSchema = z.object({
     'log_analyzer',
     'meeting_actions',
     'cert_prep',
+    'summarise',
+    'rewrite',
   ]),
-  input: z.string().min(1).max(20_000),
+  input: z.string().min(1).max(200_000),
+  redact: z.boolean().optional(),
+  moduleId: z.string().min(1).max(64).optional(),
   options: z.record(z.string(), z.string()).optional(),
   pdfBase64: z.string().max(6_000_000).optional(),
 });
@@ -53,8 +60,9 @@ const notifyRequestSchema = z.object({
   message: z.string().min(1).max(1000),
 });
 
-// Simple per-day counter for AI proxy quota protection
+// Simple per-day fallback counters when DB is unavailable
 const aiDailyUsage = new Map<string, number>();
+const aiDailyTokensFallback = new Map<string, number>();
 
 function checkAiDailyQuota(limit = 100): { allowed: boolean; used: number; limit: number } {
   const dayKey = new Date().toISOString().slice(0, 10);
@@ -64,6 +72,120 @@ function checkAiDailyQuota(limit = 100): { allowed: boolean; used: number; limit
   }
   aiDailyUsage.set(dayKey, used + 1);
   return { allowed: true, used: used + 1, limit };
+}
+
+async function getTodayTokenUsage(): Promise<number> {
+  const dayKey = new Date().toISOString().slice(0, 10);
+  try {
+    const result = await executeSql<{ total?: number }>(
+      `select coalesce(sum(total_tokens), 0)::int as total from ai_usage_logs where usage_date = current_date and archived_at is null`,
+    );
+    const total = Number(result.rows[0]?.total ?? 0);
+    if (Number.isFinite(total)) return total;
+  } catch {
+    // Fallback to in-memory counter if DB is unavailable
+  }
+  return aiDailyTokensFallback.get(dayKey) ?? 0;
+}
+
+async function recordAiUsageLog(entry: {
+  moduleId: string;
+  taskMode: string;
+  model: string;
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  redacted: boolean;
+}): Promise<void> {
+  const dayKey = new Date().toISOString().slice(0, 10);
+  aiDailyTokensFallback.set(dayKey, (aiDailyTokensFallback.get(dayKey) ?? 0) + entry.totalTokens);
+  try {
+    await executeSql(
+      `insert into ai_usage_logs (module_id, task_mode, model, prompt_tokens, output_tokens, total_tokens, redacted, usage_date)
+       values ($1, $2, $3, $4, $5, $6, $7, current_date)`,
+      [
+        entry.moduleId,
+        entry.taskMode,
+        entry.model,
+        entry.promptTokens,
+        entry.outputTokens,
+        entry.totalTokens,
+        entry.redacted,
+      ],
+    );
+  } catch {
+    // Best-effort log; never leak prompt/response text
+  }
+}
+
+export async function handleAiUsageSummary() {
+  let dailyTokenBudget = 100_000;
+  let maxRequestChars = 16_000;
+  let dailyLimit = 100;
+  try {
+    const [b, m, l] = await Promise.all([
+      getResolvedSetting('ai.daily_token_budget'),
+      getResolvedSetting('ai.max_request_chars'),
+      getResolvedSetting('ai.daily_limit'),
+    ]);
+    if (b?.value && Number.isFinite(Number(b.value))) {
+      dailyTokenBudget = Math.max(1000, Math.min(10_000_000, Number(b.value)));
+    }
+    if (m?.value && Number.isFinite(Number(m.value))) {
+      maxRequestChars = Math.max(500, Math.min(200_000, Number(m.value)));
+    }
+    if (l?.value && Number.isFinite(Number(l.value))) {
+      dailyLimit = Math.max(5, Math.min(5000, Number(l.value)));
+    }
+  } catch {
+    // Use defaults
+  }
+
+  const usedTokensToday = await getTodayTokenUsage();
+  let logs: Array<{
+    id: string;
+    moduleId: string;
+    taskMode: string;
+    model: string;
+    totalTokens: number;
+    redacted: boolean;
+    usageDate: string;
+    createdAt: string;
+  }> = [];
+
+  try {
+    const result = await executeSql<Record<string, unknown>>(
+      `select id, module_id, task_mode, model, total_tokens, redacted, usage_date, created_at
+       from ai_usage_logs
+       where archived_at is null
+       order by created_at desc
+       limit 50`,
+    );
+    logs = result.rows.map((r) => ({
+      id: String(r.id),
+      moduleId: String(r.module_id),
+      taskMode: String(r.task_mode),
+      model: String(r.model),
+      totalTokens: Number(r.total_tokens ?? 0),
+      redacted: Boolean(r.redacted),
+      usageDate: String(r.usage_date ?? '').slice(0, 10),
+      createdAt: String(r.created_at ?? ''),
+    }));
+  } catch {
+    logs = [];
+  }
+
+  return {
+    status: 200,
+    json: {
+      dailyTokenBudget,
+      usedTokensToday,
+      remainingTokens: Math.max(0, dailyTokenBudget - usedTokensToday),
+      maxRequestChars,
+      dailyLimit,
+      logs,
+    },
+  };
 }
 
 function buildPrompt(
@@ -106,7 +228,7 @@ function buildPrompt(
             `- "quadrant": one of "do_first", "schedule", "delegate", "eliminate"\n` +
             `- "deadlines": array of objects { "label": string, "date": "YYYY-MM-DD" or "" }\n` +
             `- "actionItems": array of objects { "task": string, "owner": string, "done": false }\n` +
-            `- "draftReply": ready-to-send reply string in a "${tone}" tone preserving any [EMAIL_n] / [PHONE_n] placeholders without inventing real contact info.` +
+            `- "draftReply": ready-to-send reply string in a "${tone}" tone preserving any [REDACTED_*] / [EMAIL_n] / [PHONE_n] placeholders without inventing real contact info.` +
             sampleSection,
           contents: input,
           responseMimeType: 'application/json' as string | undefined,
@@ -146,6 +268,22 @@ function buildPrompt(
         contents: input,
         responseMimeType: undefined as string | undefined,
       };
+    case 'summarise': {
+      const style = options.tone || 'executive_bullets';
+      return {
+        system: `Summarize the provided text in "${style}" style. Preserve concrete numbers, dates, owners, decisions, and any [REDACTED_*] tokens verbatim without inventing personal details.`,
+        contents: input,
+        responseMimeType: undefined as string | undefined,
+      };
+    }
+    case 'rewrite': {
+      const tone = options.tone || 'crisp_professional';
+      return {
+        system: `Rewrite the provided message in a "${tone}" tone while keeping all factual details, commitments, and any [REDACTED_*] tokens completely intact.`,
+        contents: input,
+        responseMimeType: undefined as string | undefined,
+      };
+    }
   }
 }
 
@@ -157,15 +295,51 @@ export async function handleAiRequest(body: unknown) {
 
   let apiKey = process.env.GEMINI_API_KEY?.trim() || '';
   let dailyLimit = 100;
+  let dailyTokenBudget = 100_000;
+  let maxRequestChars = 16_000;
   try {
-    const dbKey = await getResolvedSetting('ai.gemini_api_key');
+    const [dbKey, dbLimit, dbBudget, dbMaxChars] = await Promise.all([
+      getResolvedSetting('ai.gemini_api_key'),
+      getResolvedSetting('ai.daily_limit'),
+      getResolvedSetting('ai.daily_token_budget'),
+      getResolvedSetting('ai.max_request_chars'),
+    ]);
     if (dbKey?.value?.trim()) apiKey = dbKey.value.trim();
-    const dbLimit = await getResolvedSetting('ai.daily_limit');
     if (dbLimit?.value && Number.isFinite(Number(dbLimit.value))) {
-      dailyLimit = Math.max(5, Math.min(1000, Number(dbLimit.value)));
+      dailyLimit = Math.max(5, Math.min(5000, Number(dbLimit.value)));
+    }
+    if (dbBudget?.value && Number.isFinite(Number(dbBudget.value))) {
+      dailyTokenBudget = Math.max(1000, Math.min(10_000_000, Number(dbBudget.value)));
+    }
+    if (dbMaxChars?.value && Number.isFinite(Number(dbMaxChars.value))) {
+      maxRequestChars = Math.max(500, Math.min(200_000, Number(dbMaxChars.value)));
     }
   } catch {
-    // Fallback cleanly to env when DB is unavailable
+    // Fallback cleanly to env/defaults when DB is unavailable
+  }
+
+  // Enforce per-request input size limit (Admin setting ai.max_request_chars)
+  if (parsed.data.input.length > maxRequestChars) {
+    return {
+      status: 413,
+      json: {
+        error: `Input exceeds per-request size limit (${parsed.data.input.length.toLocaleString()} / ${maxRequestChars.toLocaleString()} chars). Shorten the text or raise ai.max_request_chars in Admin.`,
+        maxRequestChars,
+      },
+    };
+  }
+
+  // Enforce daily token budget before calling upstream Gemini API
+  const usedTokensBefore = await getTodayTokenUsage();
+  if (usedTokensBefore >= dailyTokenBudget) {
+    return {
+      status: 429,
+      json: {
+        error: `Daily AI token budget reached (${usedTokensBefore.toLocaleString()}/${dailyTokenBudget.toLocaleString()} tokens). Try again tomorrow or raise ai.daily_token_budget in Admin.`,
+        usedTokensToday: usedTokensBefore,
+        dailyTokenBudget,
+      },
+    };
   }
 
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -190,6 +364,12 @@ export async function handleAiRequest(body: unknown) {
     };
   }
 
+  const shouldRedact = parsed.data.redact !== false;
+  const redaction = shouldRedact
+    ? redactAiInput(parsed.data.input)
+    : { redactedText: parsed.data.input, counts: { emails: 0, phones: 0, ips: 0, hostnames: 0, total: 0 } };
+  const effectiveModuleId = parsed.data.moduleId || (parsed.data.task === 'inbox_triage' || parsed.data.task === 'meeting_actions' || parsed.data.task === 'summarise' || parsed.data.task === 'rewrite' ? 'ai-assistant' : parsed.data.task);
+
   try {
     const ai = new GoogleGenAI({
       apiKey,
@@ -199,7 +379,7 @@ export async function handleAiRequest(body: unknown) {
         },
       },
     });
-    const prompt = buildPrompt(parsed.data.task, parsed.data.input, parsed.data.options);
+    const prompt = buildPrompt(parsed.data.task, redaction.redactedText, parsed.data.options);
 
     const contents =
       parsed.data.task === 'cert_prep' && parsed.data.pdfBase64
@@ -216,19 +396,48 @@ export async function handleAiRequest(body: unknown) {
           }
         : prompt.contents;
 
+    const modelName = 'gemini-4-hydrogen';
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: modelName,
       contents,
       config: {
         systemInstruction: prompt.system,
         ...(prompt.responseMimeType ? { responseMimeType: prompt.responseMimeType } : {}),
       },
     });
+
+    const outText = response.text || '';
+    const usageMeta = (response as unknown as {
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
+    }).usageMetadata;
+    const promptTokens = Number(usageMeta?.promptTokenCount ?? Math.ceil((prompt.system.length + redaction.redactedText.length) / 4));
+    const outputTokens = Number(usageMeta?.candidatesTokenCount ?? Math.ceil(outText.length / 4));
+    const totalTokens = Number(usageMeta?.totalTokenCount ?? promptTokens + outputTokens);
+
+    await recordAiUsageLog({
+      moduleId: effectiveModuleId,
+      taskMode: parsed.data.task,
+      model: modelName,
+      promptTokens,
+      outputTokens,
+      totalTokens,
+      redacted: shouldRedact,
+    });
+
     return {
       status: 200,
       json: {
         provider: 'gemini',
-        text: response.text || '',
+        text: outText,
+        redacted: shouldRedact,
+        redactionCounts: redaction.counts,
+        usage: {
+          promptTokens,
+          outputTokens,
+          totalTokens,
+          usedTokensToday: usedTokensBefore + totalTokens,
+          dailyTokenBudget,
+        },
         quota: { used: quota.used, limit: quota.limit },
       },
     };
@@ -236,7 +445,7 @@ export async function handleAiRequest(body: unknown) {
     const msg = err instanceof Error ? err.message : 'Gemini request failed.';
     return {
       status: 502,
-      json: { error: msg, provider: 'fallback', fallbackText: '' },
+      json: { error: msg, provider: 'error' },
     };
   }
 }

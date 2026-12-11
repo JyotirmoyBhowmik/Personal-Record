@@ -20,7 +20,8 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recha
 import { toast } from 'sonner';
 import { apiFetch } from '../../lib/csrf-client';
 import { ModuleShell } from '../../components/layout/ModuleShell';
-import { AssetNetworkDevicesBanner } from '../shared/AssetNetworkDevicesBanner';
+import { AssetNetworkDevicesBanner, type LinkedAssetDevice } from '../shared/AssetNetworkDevicesBanner';
+import { buildAssetDevicePayloadFromNode } from '../merged/homelabLinkEngine';
 import {
   Badge,
   Button,
@@ -211,6 +212,45 @@ export const HomelabDashboardModule: React.FC = () => {
     return list.sort((a, b) => b.openedAt.localeCompare(a.openedAt));
   }, [nodes]);
 
+  const linkedAssetIds = useMemo(
+    () =>
+      rawItems
+        .map((r) => String(r.assetItemId ?? r.asset_item_id ?? '').trim())
+        .filter(Boolean),
+    [rawItems],
+  );
+
+  const handleTrackAssetDevice = async (device: LinkedAssetDevice) => {
+    const ipClean = (device.lanIp || '').trim();
+    const isValidIp =
+      /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(ipClean) || /^[0-9a-fA-F:]+$/.test(ipClean);
+    await createItem({
+      id: generateId(),
+      assetItemId: device.id,
+      nodeName: device.name,
+      nodeRole: 'proxmox_host',
+      ipAddress: isValidIp ? ipClean : null,
+      cpuUsagePct: 0,
+      ramUsedGb: 0,
+      ramTotalGb: 32,
+      storageUsedTb: 0,
+      storageTotalTb: 2,
+      powerWatts: 35,
+      electricityRateInr: 8.5,
+      uptimeHours: 0,
+      status: 'online',
+      meta: {
+        vlan: device.vlan || 'VLAN 10',
+        notes: `Linked to Asset & Items device (${device.id})`,
+        uptimePct30d: null,
+        uptimeSamples: [],
+        incidents: [],
+      },
+      tags: ['asset-linked', device.vlan || 'homelab'],
+    });
+    toast.success(`Linked "${device.name}" from Assets & Items into Homelab telemetry.`);
+  };
+
   const handleAddNode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.nodeName.trim()) return;
@@ -219,8 +259,33 @@ export const HomelabDashboardModule: React.FC = () => {
     const isValidIp =
       /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(ipClean) || /^[0-9a-fA-F:]+$/.test(ipClean);
 
+    // Ensure the device exists once in Assets & Items (is_device = true) and link via assetItemId
+    let assetItemId: string | null = null;
+    try {
+      const candidateAssetId = generateId();
+      const assetRes = await apiFetch('/api/assets-items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          buildAssetDevicePayloadFromNode({
+            id: candidateAssetId,
+            nodeName: form.nodeName.trim(),
+            ipAddress: isValidIp ? ipClean : null,
+            vlan: form.vlan.trim() || 'VLAN 10',
+            nodeRole: form.nodeRole,
+          }),
+        ),
+      });
+      if (assetRes.ok) {
+        assetItemId = candidateAssetId;
+      }
+    } catch {
+      // Non-fatal if Level 2 assets-items is currently locked; node still saves cleanly
+    }
+
     await createItem({
       id: generateId(),
+      assetItemId,
       nodeName: form.nodeName.trim(),
       nodeRole: form.nodeRole,
       ipAddress: isValidIp ? ipClean : null,
@@ -244,7 +309,11 @@ export const HomelabDashboardModule: React.FC = () => {
       tags: [form.nodeRole, form.vlan.trim() || 'homelab'],
     });
     setForm((f) => ({ ...f, nodeName: '', ipAddress: '', publicCheckUrl: '', notes: '' }));
-    toast.success('Homelab node added to Postgres.');
+    toast.success(
+      assetItemId
+        ? 'Homelab node added and linked to Assets & Items.'
+        : 'Homelab node added to Postgres.',
+    );
   };
 
   const handleCycleStatus = async (node: HomelabNodeRecord) => {
@@ -418,7 +487,10 @@ export const HomelabDashboardModule: React.FC = () => {
         if (Array.isArray(inc)) handleImportArray(inc);
       }}
     >
-      <AssetNetworkDevicesBanner />
+      <AssetNetworkDevicesBanner
+        linkedAssetIds={linkedAssetIds}
+        onLinkDevice={(dev) => void handleTrackAssetDevice(dev)}
+      />
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="p-4">
           <div className="text-xs text-muted-foreground">Fleet Status</div>

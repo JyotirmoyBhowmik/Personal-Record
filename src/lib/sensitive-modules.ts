@@ -70,6 +70,8 @@ export const MODULE_ID_ALIASES: Readonly<Record<string, string>> = {
   'appointment-booking': 'appointment-booking',
   'inventory-tracker': 'inventory-tracker',
   'clients-projects': 'clients-projects',
+  'shared-clients': 'clients-projects',
+  suppliers: 'clients-projects',
   'business-expenses': 'business-expenses',
 };
 
@@ -196,7 +198,9 @@ const SUBSLUG_TO_CANONICAL_MODULE: Record<string, string> = {
   'inbox-writing-samples': 'ai-assistant',
   'meeting-action-items': 'ai-assistant',
   'ai-assistant-runs': 'ai-assistant',
+  'ai-usage-logs': 'ai-assistant',
   'business-projects': 'clients-projects',
+  'client-merge-candidates': 'clients-projects',
   'inventory-movements': 'inventory-tracker',
 };
 

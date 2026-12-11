@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
+import { SharedClientPicker } from '../shared/SharedClientPicker';
 import {
   Badge,
   Button,
@@ -388,6 +389,19 @@ export const AppointmentBookingModule: React.FC = () => {
                   Overlaps with {conflictCheck.conflictingBooking?.clientName} ({form.timeSlot})
                 </Badge>
               )}
+            </div>
+            <div className="mb-3">
+              <SharedClientPicker
+                roleFilter="client"
+                label="Pick Client from Shared Directory"
+                onSelect={(client) =>
+                  setForm((f) => ({
+                    ...f,
+                    clientName: client.clientName || f.clientName,
+                    clientContact: client.email || client.phone || f.clientContact,
+                  }))
+                }
+              />
             </div>
             <form onSubmit={handleBook} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
               <div>

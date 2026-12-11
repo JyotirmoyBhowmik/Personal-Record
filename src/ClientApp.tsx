@@ -121,7 +121,7 @@ const WorkJournalModule = lazy(() =>
   import('./modules/professional-new').then((m) => ({ default: m.WorkJournalModule })),
 );
 const ClientsProjectsModule = lazy(() =>
-  import('./modules/professional-new').then((m) => ({ default: m.ClientsProjectsModule })),
+  import('./modules/merged/SharedClientsWorkspace').then((m) => ({ default: m.SharedClientsWorkspace })),
 );
 const BusinessExpensesModule = lazy(() =>
   import('./modules/professional-new').then((m) => ({ default: m.BusinessExpensesModule })),

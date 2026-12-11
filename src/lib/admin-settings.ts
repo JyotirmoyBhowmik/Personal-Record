@@ -322,6 +322,20 @@ export const SETTING_DEFINITIONS: Record<string, SettingDefinition> = {
     isSecret: false,
     description: 'Daily request limit for /api/ai proxy',
   },
+  'ai.daily_token_budget': {
+    key: 'ai.daily_token_budget',
+    envVar: 'AI_DAILY_TOKEN_BUDGET',
+    defaultValue: '100000',
+    isSecret: false,
+    description: 'Daily total token budget across all AI proxy requests',
+  },
+  'ai.max_request_chars': {
+    key: 'ai.max_request_chars',
+    envVar: 'AI_MAX_REQUEST_CHARS',
+    defaultValue: '16000',
+    isSecret: false,
+    description: 'Maximum input character size allowed per /api/ai request',
+  },
   'security.virustotal_api_key': {
     key: 'security.virustotal_api_key',
     envVar: 'VIRUSTOTAL_API_KEY',

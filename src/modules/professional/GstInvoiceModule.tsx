@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
+import { SharedClientPicker } from '../shared/SharedClientPicker';
 import { Badge, Button, Card, Input, Label, Select, StatusText } from '../../components/ui/primitives';
 import { useModuleState } from '../../hooks/useModuleState';
 import {
@@ -477,6 +478,22 @@ export const GstInvoiceModule: React.FC = () => {
                 onChange={(e) => updateDoc((p) => ({ ...p, supplierStateCode: e.target.value }))}
               />
             </div>
+          </div>
+          <div className="md:col-span-2">
+            <SharedClientPicker
+              roleFilter="client"
+              label="Fill Client from Shared Directory"
+              onSelect={(client) =>
+                updateDoc((p) => ({
+                  ...p,
+                  clientName: client.clientName || p.clientName,
+                  clientEmail: client.email || p.clientEmail,
+                  clientGstin: client.gstin || p.clientGstin,
+                  clientStateCode: client.stateCode || p.clientStateCode,
+                  clientAddress: client.billingAddress || p.clientAddress,
+                }))
+              }
+            />
           </div>
           <div>
             <Label htmlFor="gst-cname">Client Name &amp; Email</Label>

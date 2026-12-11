@@ -1,5 +1,5 @@
 // In-browser Firewall Rule Parser & Auditor
-// Supports Palo Alto (XML, set-format, CSV), Fortinet FortiGate CLI, Azure NSG JSON, AWS Security Group JSON
+// Supports Palo Alto (XML, set-format, CSV), Fortinet FortiGate CLI, Azure NSG JSON, AWS Security Group JSON, and Cisco IOS ACLs
 // 100% client-side — sensitive configs never leave the browser.
 
 export type FirewallFormat =
@@ -9,7 +9,8 @@ export type FirewallFormat =
   | 'paloalto-csv'
   | 'fortinet'
   | 'azure-nsg'
-  | 'aws-sg';
+  | 'aws-sg'
+  | 'cisco-ios';
 
 export interface NormalizedRule {
   id: string;
@@ -650,6 +651,184 @@ function parsePaloAltoCsv(text: string): NormalizedRule[] {
   return rules;
 }
 
+const CISCO_PORT_NAMES: Record<string, string> = {
+  www: '80',
+  http: '80',
+  https: '443',
+  ssh: '22',
+  telnet: '23',
+  ftp: '21',
+  smtp: '25',
+  domain: '53',
+  snmp: '161',
+  bgp: '179',
+  ldap: '389',
+  syslog: '514',
+  rdp: '3389',
+  mysql: '3306',
+  postgres: '5432',
+};
+
+function wildcardToCidr(ip: string, wildcard: string): string {
+  const parts = wildcard.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
+    return `${ip} ${wildcard}`;
+  }
+  const maskBits = parts.reduce((acc, octet) => {
+    const inv = (~octet) & 0xff;
+    return acc + inv.toString(2).split('1').length - 1;
+  }, 0);
+  if (ip === '0.0.0.0' && maskBits === 0) return '0.0.0.0/0';
+  return `${ip}/${maskBits}`;
+}
+
+function consumeCiscoEndpoint(tokens: string[], startIdx: number): { value: string; nextIdx: number } {
+  const tok = tokens[startIdx];
+  if (!tok) return { value: 'any', nextIdx: startIdx };
+  const lower = tok.toLowerCase();
+  if (lower === 'any' || lower === 'any4' || lower === 'any6') {
+    return { value: '0.0.0.0/0', nextIdx: startIdx + 1 };
+  }
+  if (lower === 'host' && tokens[startIdx + 1]) {
+    return { value: `${tokens[startIdx + 1]}/32`, nextIdx: startIdx + 2 };
+  }
+  if ((lower === 'object-group' || lower === 'object') && tokens[startIdx + 1]) {
+    return { value: `${lower}:${tokens[startIdx + 1]}`, nextIdx: startIdx + 2 };
+  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(tok)) {
+    const next = tokens[startIdx + 1];
+    if (next && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(next)) {
+      return { value: wildcardToCidr(tok, next), nextIdx: startIdx + 2 };
+    }
+    return { value: `${tok}/32`, nextIdx: startIdx + 1 };
+  }
+  return { value: tok, nextIdx: startIdx + 1 };
+}
+
+function parseCiscoIosAcl(text: string): NormalizedRule[] {
+  const rules: NormalizedRule[] = [];
+  let currentAclName = 'IOS-ACL';
+  let currentAclType: 'extended' | 'standard' = 'extended';
+  let pendingRemark = '';
+  let idx = 1;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('!')) continue;
+
+    const namedHeader = line.match(/^ip\s+access-list\s+(extended|standard)\s+(\S+)/i);
+    if (namedHeader) {
+      currentAclType = namedHeader[1].toLowerCase() === 'standard' ? 'standard' : 'extended';
+      currentAclName = namedHeader[2];
+      pendingRemark = '';
+      continue;
+    }
+
+    const remarkMatch = line.match(/^(?:access-list\s+\S+\s+)?remark\s+(.+)$/i);
+    if (remarkMatch) {
+      pendingRemark = remarkMatch[1].trim();
+      continue;
+    }
+
+    // Match numbered ACL or named ACL ACE line
+    let aclName = currentAclName;
+    let body = line;
+    let seqNum: number | undefined;
+    const numberedMatch = line.match(/^access-list\s+(\S+)\s+(permit|deny)\s+(.+)$/i);
+    if (numberedMatch) {
+      aclName = `ACL-${numberedMatch[1]}`;
+      const numId = Number(numberedMatch[1]);
+      currentAclType = Number.isFinite(numId) && numId >= 1 && numId <= 99 ? 'standard' : 'extended';
+      body = `${numberedMatch[2]} ${numberedMatch[3]}`;
+    } else {
+      const seqMatch = line.match(/^(?:(\d+)\s+)?(permit|deny)\s+(.+)$/i);
+      if (!seqMatch) continue;
+      if (seqMatch[1]) seqNum = Number(seqMatch[1]);
+      body = `${seqMatch[2]} ${seqMatch[3]}`;
+    }
+
+    // Extract optional match counter "(123 matches)"
+    let hitCount: number | undefined;
+    const hitMatch = body.match(/\((\d+)\s+match(?:es)?\)/i);
+    if (hitMatch) {
+      hitCount = Number(hitMatch[1]);
+      body = body.replace(hitMatch[0], '').trim();
+    }
+
+    const tokens = body.split(/\s+/).filter(Boolean);
+    const action = tokens[0]?.toLowerCase() === 'deny' ? 'deny' : 'allow';
+    const logging = tokens.some((t) => /^log(?:-input)?$/i.test(t));
+    const filteredTokens = tokens.filter((t) => !/^log(?:-input)?$/i.test(t));
+
+    let protocol = 'ip';
+    let source = '0.0.0.0/0';
+    let destination = '0.0.0.0/0';
+    let port = 'any';
+
+    if (currentAclType === 'standard' && filteredTokens.length <= 3) {
+      const srcParsed = consumeCiscoEndpoint(filteredTokens, 1);
+      source = srcParsed.value;
+      destination = 'any';
+      protocol = 'ip';
+      port = 'any';
+    } else {
+      protocol = (filteredTokens[1] || 'ip').toLowerCase();
+      const srcParsed = consumeCiscoEndpoint(filteredTokens, 2);
+      source = srcParsed.value;
+      let cursor = srcParsed.nextIdx;
+
+      // Optional source port operator (skip to dst)
+      if (filteredTokens[cursor] && /^(eq|gt|lt|neq)$/i.test(filteredTokens[cursor])) {
+        cursor += 2;
+      } else if (filteredTokens[cursor] && /^range$/i.test(filteredTokens[cursor])) {
+        cursor += 3;
+      }
+
+      const dstParsed = consumeCiscoEndpoint(filteredTokens, cursor);
+      destination = dstParsed.value;
+      cursor = dstParsed.nextIdx;
+
+      const rest = filteredTokens.slice(cursor);
+      const eqIdx = rest.findIndex((t) => /^eq$/i.test(t));
+      const rangeIdx = rest.findIndex((t) => /^range$/i.test(t));
+      if (eqIdx >= 0 && rest[eqIdx + 1]) {
+        const rawPort = rest[eqIdx + 1].toLowerCase();
+        port = CISCO_PORT_NAMES[rawPort] || rest[eqIdx + 1];
+      } else if (rangeIdx >= 0 && rest[rangeIdx + 1] && rest[rangeIdx + 2]) {
+        const p1 = CISCO_PORT_NAMES[rest[rangeIdx + 1].toLowerCase()] || rest[rangeIdx + 1];
+        const p2 = CISCO_PORT_NAMES[rest[rangeIdx + 2].toLowerCase()] || rest[rangeIdx + 2];
+        port = `${p1}-${p2}`;
+      } else if (protocol === 'icmp') {
+        port = 'icmp';
+      } else {
+        port = 'any';
+      }
+    }
+
+    rules.push({
+      id: `ios-${idx}`,
+      index: idx++,
+      name: seqNum ? `${aclName} #${seqNum}` : `${aclName} ACE-${idx - 1}`,
+      vendor: 'Cisco IOS',
+      direction: /out/i.test(aclName) ? 'outbound' : 'inbound',
+      action,
+      source,
+      destination,
+      service: port === 'any' ? protocol : `${protocol}/${port}`,
+      port,
+      protocol,
+      enabled: true,
+      hitCount,
+      logging,
+      comment: pendingRemark || undefined,
+      priority: seqNum,
+    });
+    pendingRemark = '';
+  }
+
+  return rules;
+}
+
 function mapFormatToDbPlatform(fmt: string): string {
   switch (fmt) {
     case 'paloalto-xml':
@@ -664,6 +843,8 @@ function mapFormatToDbPlatform(fmt: string): string {
       return 'azure_nsg';
     case 'aws-sg':
       return 'aws_sg';
+    case 'cisco-ios':
+      return 'cisco_ios';
     default:
       return 'generic';
   }
@@ -706,6 +887,13 @@ export function auditFirewallConfig(
       } else if (/config\s+firewall\s+policy/i.test(trimmed) || /\bedit\s+\d+/i.test(trimmed)) {
         detectedFormat = 'fortinet';
         rules = parseFortinetCli(trimmed);
+      } else if (
+        /^ip\s+access-list\s+(?:extended|standard)\b/im.test(trimmed) ||
+        /^access-list\s+\S+\s+(?:permit|deny)\b/im.test(trimmed) ||
+        /^\s*(?:\d+\s+)?(?:permit|deny)\s+(?:ip|tcp|udp|icmp)\s+/im.test(trimmed)
+      ) {
+        detectedFormat = 'cisco-ios';
+        rules = parseCiscoIosAcl(trimmed);
       } else {
         detectedFormat = 'paloalto-csv';
         rules = parsePaloAltoCsv(trimmed);
@@ -724,6 +912,8 @@ export function auditFirewallConfig(
       }
     } else if (format === 'fortinet') {
       rules = parseFortinetCli(trimmed);
+    } else if (format === 'cisco-ios') {
+      rules = parseCiscoIosAcl(trimmed);
     } else if (format === 'paloalto-xml') {
       rules = parsePaloAltoXml(trimmed);
     } else if (format === 'paloalto-set') {

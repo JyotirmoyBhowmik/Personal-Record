@@ -110,6 +110,10 @@ export const LEGACY_ROUTE_REDIRECTS: Readonly<Record<string, string>> = {
   '/professional/gst-invoice': '/professional/business/gst-invoice',
   '/professional/appointment-booking': '/professional/business/appointment-booking',
   '/professional/inventory-tracker': '/professional/business/inventory-tracker',
+  '/professional/clients': '/professional/business/clients-projects',
+  '/professional/business/clients': '/professional/business/clients-projects',
+  '/professional/business/shared-clients': '/professional/business/clients-projects',
+  '/professional/business/suppliers': '/professional/business/clients-projects',
 };
 
 /**

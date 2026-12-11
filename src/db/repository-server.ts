@@ -228,37 +228,62 @@ function normalizeLegacyAliasInput(
     if (out.itemId === undefined && out.item_id === undefined && (out.thingId || out.thing_id)) {
       out.itemId = out.thingId ?? out.thing_id;
     }
-  } else if (slug === 'firewall-reviewer') {
-    if (out.analysisKind === undefined && out.analysis_kind === undefined) {
-      out.analysisKind = 'firewall_audit';
+  } else if (slug === 'firewall-reviewer' || slug === 'config-log-analyzer' || slug === 'config-analyzer') {
+    const includeRaw = Boolean(out.includeRawConfig ?? out.include_raw_config ?? false);
+    out.includeRawConfig = includeRaw;
+    if (slug === 'firewall-reviewer') {
+      if (out.analysisKind === undefined && out.analysis_kind === undefined) {
+        out.analysisKind = 'firewall_audit';
+      }
+      if (out.title === undefined && out.rulesetName !== undefined) out.title = out.rulesetName;
+      if (out.vendorOrFormat === undefined && out.platform !== undefined) out.vendorOrFormat = out.platform;
+      if (out.ruleOrLineCount === undefined && out.ruleCount !== undefined) {
+        out.ruleOrLineCount = out.ruleCount;
+      }
+      if (out.highOrErrorCount === undefined && out.highCount !== undefined) {
+        out.highOrErrorCount = out.highCount;
+      }
+      if (includeRaw && out.targetSnapshot === undefined && out.rawRules !== undefined) {
+        out.targetSnapshot = out.rawRules;
+      }
+    } else if (slug === 'config-log-analyzer') {
+      if (out.analysisKind === undefined && out.analysis_kind === undefined) {
+        out.analysisKind = 'syslog';
+      }
+      if (out.vendorOrFormat === undefined && out.logSource !== undefined) {
+        out.vendorOrFormat = out.logSource;
+      }
+      if (out.ruleOrLineCount === undefined && out.totalLines !== undefined) {
+        out.ruleOrLineCount = out.totalLines;
+      }
+      if (out.highOrErrorCount === undefined && out.errorCount !== undefined) {
+        out.highOrErrorCount = out.errorCount;
+      }
+      if (out.summary === undefined && out.rootCauseSummary !== undefined) {
+        out.summary = out.rootCauseSummary;
+      }
     }
-    if (out.title === undefined && out.rulesetName !== undefined) out.title = out.rulesetName;
-    if (out.vendorOrFormat === undefined && out.platform !== undefined) out.vendorOrFormat = out.platform;
-    if (out.ruleOrLineCount === undefined && out.ruleCount !== undefined) {
-      out.ruleOrLineCount = out.ruleCount;
+    if (!includeRaw) {
+      out.baselineSnapshot = null;
+      out.targetSnapshot = null;
+      delete out.rawRules;
+      delete out.raw_rules;
     }
-    if (out.highOrErrorCount === undefined && out.highCount !== undefined) {
-      out.highOrErrorCount = out.highCount;
+    if (out.normalizedFindings === undefined && out.normalized_findings === undefined && Array.isArray(out.findings)) {
+      out.normalizedFindings = out.findings;
     }
-    if (out.targetSnapshot === undefined && out.rawRules !== undefined) {
-      out.targetSnapshot = out.rawRules;
+  } else if (slug === 'phishing-checker') {
+    if (out.auditKind === undefined && out.audit_kind === undefined) out.auditKind = 'phishing';
+    if (out.title === undefined) {
+      out.title = out.hostname ?? out.targetUrl ?? out.target_url ?? 'Phishing Inspection';
     }
-  } else if (slug === 'config-log-analyzer') {
-    if (out.analysisKind === undefined && out.analysis_kind === undefined) {
-      out.analysisKind = 'syslog';
+    if (out.sourceLegacyTable === undefined) out.sourceLegacyTable = 'phishing_inspections';
+  } else if (slug === 'secrets-scanner') {
+    if (out.auditKind === undefined && out.audit_kind === undefined) out.auditKind = 'secrets';
+    if (out.title === undefined && (out.scanLabel !== undefined || out.scan_label !== undefined)) {
+      out.title = out.scanLabel ?? out.scan_label;
     }
-    if (out.vendorOrFormat === undefined && out.logSource !== undefined) {
-      out.vendorOrFormat = out.logSource;
-    }
-    if (out.ruleOrLineCount === undefined && out.totalLines !== undefined) {
-      out.ruleOrLineCount = out.totalLines;
-    }
-    if (out.highOrErrorCount === undefined && out.errorCount !== undefined) {
-      out.highOrErrorCount = out.errorCount;
-    }
-    if (out.summary === undefined && out.rootCauseSummary !== undefined) {
-      out.summary = out.rootCauseSummary;
-    }
+    if (out.sourceLegacyTable === undefined) out.sourceLegacyTable = 'secret_scan_audits';
   } else if (slug === 'language-companion') {
     if (out.deckType === undefined && out.deck_type === undefined) out.deckType = 'language';
     if (out.domainOrTopic === undefined && out.topic !== undefined) out.domainOrTopic = out.topic;
