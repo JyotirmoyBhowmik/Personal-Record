@@ -44,6 +44,12 @@ async function main() {
       `  - ${row.filename} | applied_at=${new Date(row.applied_at).toISOString()} | sha256=${String(row.checksum).slice(0, 12)}...`,
     );
   }
+  if (report.migratedIngestTokens && report.migratedIngestTokens.length > 0) {
+    console.log('[db:migrate] Regenerated legacy ingest tokens (shown ONCE):');
+    for (const tok of report.migratedIngestTokens) {
+      console.log(`  - [${tok.endpoint}] ${tok.label} (${tok.tokenId}): ${tok.plaintextToken}`);
+    }
+  }
 }
 
 main().catch((err) => {

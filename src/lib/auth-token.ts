@@ -5,7 +5,6 @@
  */
 
 export const SESSION_COOKIE_NAME = '__Host-session';
-export const LEGACY_SESSION_COOKIE_NAME = 'pr_session';
 export const DEFAULT_SESSION_LIFETIME_HOURS = 12;
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * DEFAULT_SESSION_LIFETIME_HOURS; // 12 hours default
 
@@ -144,8 +143,9 @@ export async function signSessionToken(
 }
 
 /**
- * Verifies an HS256 JWT (`header.payload.signature`) or legacy 2-part token,
+ * Verifies an HS256 JWT (`header.payload.signature`),
  * checking the HMAC-SHA256 signature, `SESSION_VERSION` (`v`), and `exp`.
+ * Legacy 2-part tokens are unconditionally rejected.
  */
 export async function verifySessionToken(
   token: string | undefined | null,
@@ -153,26 +153,23 @@ export async function verifySessionToken(
 ): Promise<SessionPayload | null> {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
-  if (parts.length !== 3 && parts.length !== 2) return null;
+  if (parts.length !== 3) return null;
 
-  const isThreePartJwt = parts.length === 3;
-  const signingInput = isThreePartJwt ? `${parts[0]}.${parts[1]}` : parts[0];
-  const payloadPart = isThreePartJwt ? parts[1] : parts[0];
-  const sigPart = isThreePartJwt ? parts[2] : parts[1];
+  const signingInput = `${parts[0]}.${parts[1]}`;
+  const payloadPart = parts[1];
+  const sigPart = parts[2];
   if (!payloadPart || !sigPart) return null;
 
-  if (isThreePartJwt) {
-    const headerBytes = base64UrlToBytes(parts[0]);
-    if (!headerBytes) return null;
-    try {
-      const header = JSON.parse(new TextDecoder().decode(headerBytes)) as {
-        alg?: string;
-        typ?: string;
-      };
-      if (header.alg !== 'HS256') return null;
-    } catch {
-      return null;
-    }
+  const headerBytes = base64UrlToBytes(parts[0]);
+  if (!headerBytes) return null;
+  try {
+    const header = JSON.parse(new TextDecoder().decode(headerBytes)) as {
+      alg?: string;
+      typ?: string;
+    };
+    if (header.alg !== 'HS256') return null;
+  } catch {
+    return null;
   }
 
   const sigBytes = base64UrlToBytes(sigPart);

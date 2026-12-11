@@ -73,7 +73,7 @@ export async function GET(
   context: { params: Promise<{ slug: string }> },
 ) {
   const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'public-book-get', 20, 60_000);
+  const rl = await checkRateLimit(ip, 'public-book-get', 20, 60_000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: 'Rate limit exceeded.' },
@@ -126,7 +126,7 @@ export async function POST(
   }
 
   const ip = getNextClientIp(request);
-  const rl = checkRateLimit(ip, 'public-book-post', 5, 60_000);
+  const rl = await checkRateLimit(ip, 'public-book-post', 5, 60_000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: 'Too many booking requests. Please wait a minute and try again.' },

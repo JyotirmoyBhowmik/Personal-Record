@@ -44,6 +44,11 @@ import {
   redactSensitiveLogText,
 } from '../src/lib/engines/configLogEngine';
 
+beforeAll(async () => {
+  process.env.DATABASE_URL = 'postgresql://pglite@pglite.local:5432/personal_record';
+  await runDatabaseMigrations({ applySeed: true, forceReapply: true });
+});
+
 describe('1. Firewall Rule Reviewer — All 5 Vendor Fixtures & Order-Aware Checks', () => {
   it('parses Palo Alto XML and detects Any-Any, 0.0.0.0/0 risky ports, shadowed, redundant, unused, disabled, missing logging & description', () => {
     const panXml = `
@@ -275,7 +280,7 @@ describe('2. Certificate & Domain Tracker — SSRF Protection, host:port, DNS Di
     expect(() => parseHostAndPort('example.com:70000')).toThrow(/Port/i);
   });
 
-  it('detects DNS record changes across snapshots and enforces per-asset rate limits', () => {
+  it('detects DNS record changes across snapshots and enforces per-asset rate limits', async () => {
     const prev: Partial<DnsSnapshot> = {
       a: ['93.184.216.34'],
       mx: ['10 mail.example.com'],
@@ -296,11 +301,32 @@ describe('2. Certificate & Domain Tracker — SSRF Protection, host:port, DNS Di
     expect(diff.added.some((x) => x.includes('93.184.216.99'))).toBe(true);
     expect(diff.removed.some((x) => x.includes('93.184.216.34'))).toBe(true);
 
-    clearRateLimitBucketsForTests();
+    await clearRateLimitBucketsForTests();
     for (let i = 0; i < 6; i++) {
-      expect(checkRateLimit('example.com:443', 'check-cert-asset', 6, 60_000).allowed).toBe(true);
+      expect((await checkRateLimit('example.com:443', 'check-cert-asset', 6, 60_000)).allowed).toBe(true);
     }
-    expect(checkRateLimit('example.com:443', 'check-cert-asset', 6, 60_000).allowed).toBe(false);
+    expect((await checkRateLimit('example.com:443', 'check-cert-asset', 6, 60_000)).allowed).toBe(false);
+  });
+
+  it('blocks NAT64 (64:ff9b::/96), 6to4 (2002::/16), and IPv4-mapped IPv6 hex addresses in SSRF guard', () => {
+    // IPv4-mapped IPv6 in hex form (127.0.0.1, 10.0.0.1, 169.254.169.254)
+    expect(isPrivateOrReservedIp('::ffff:7f00:1')).toBe(true);
+    expect(isPrivateOrReservedIp('0:0:0:0:0:ffff:7f00:0001')).toBe(true);
+    expect(isPrivateOrReservedIp('::ffff:0a00:0001')).toBe(true);
+    expect(isPrivateOrReservedIp('::ffff:a9fe:a9fe')).toBe(true);
+    expect(isPrivateOrReservedIp('::ffff:0101:0101')).toBe(false); // 1.1.1.1 public
+
+    // NAT64 (64:ff9b::/96 & 64:ff9b:1::/48)
+    expect(isPrivateOrReservedIp('64:ff9b::7f00:1')).toBe(true);
+    expect(isPrivateOrReservedIp('64:ff9b::10.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('64:ff9b:1::192.168.1.1')).toBe(true);
+
+    // 6to4 (2002::/16)
+    expect(isPrivateOrReservedIp('2002:7f00:1::')).toBe(true);
+    expect(isPrivateOrReservedIp('2002:c0a8:0101::1')).toBe(true);
+
+    // Public global unicast IPv6 remains allowed
+    expect(isPrivateOrReservedIp('2606:4700:4700::1111')).toBe(false);
   });
 });
 
@@ -508,10 +534,6 @@ line vty 0 4
 });
 
 describe('7. Postgres Persistence (Migration 0012) & Outbox Reminders for Network & Security', () => {
-  beforeAll(async () => {
-    await runDatabaseMigrations({ applySeed: true, forceReapply: true });
-  });
-
   it('persists firewall reviews, certs, network changes, phishing inspections & log analyses and queues outbox alerts', async () => {
     const fwRec = await createOrUpsertModuleRecordServer('firewall-reviewer', {
       rulesetName: 'Unit Test PAN-OS',

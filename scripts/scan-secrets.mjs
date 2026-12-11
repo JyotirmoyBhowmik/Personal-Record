@@ -89,7 +89,16 @@ function isLocalGitignoredEnvFile(rootDir, relPath) {
     });
     // Tracked by Git -> violation!
     return false;
-  } catch {
+  } catch (err) {
+    // If git binary is missing from PATH (e.g. Windows Vitest), verify .gitignore excludes .env*
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+      try {
+        const gi = fs.readFileSync(path.join(rootDir, '.gitignore'), 'utf8');
+        return /^\.env\*?$/m.test(gi);
+      } catch {
+        return false;
+      }
+    }
     // Not tracked; confirm it is ignored by .gitignore
     try {
       execFileSync('git', ['check-ignore', '-q', relPath], {

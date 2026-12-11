@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { isDatabaseUnavailableError } from '../../../../src/db/index';
 import { getResolvedSiteBranding } from '../../../../src/lib/admin-settings';
 import { getNextClientIp } from '../../../../src/lib/api-guard';
+import { checkDatabaseRateLimit } from '../../../../src/lib/rate-limit';
 import {
   getPasswordGateStatus,
   verifyAdminElevation,
@@ -14,6 +15,13 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
   const ip = getNextClientIp(request);
+  const rl = await checkDatabaseRateLimit(ip, 'auth-session', 120, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: 'Rate limit exceeded.', code: 'RATE_LIMITED' },
+      { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec), 'Cache-Control': 'no-store' } },
+    );
+  }
 
   try {
     const [session, gate, branding] = await Promise.all([
@@ -31,9 +39,8 @@ export async function GET(request: NextRequest) {
           siteName: branding.siteName,
           siteDomain: branding.siteDomain,
           gateConfigured: gate.gateConfigured,
-          needsFirstRunSetup: gate.needsFirstRunSetup,
           envConfigured: gate.envConfigured,
-          source: gate.envConfigured ? 'vercel-env' : gate.claimedConfigured ? 'claimed-db' : 'none',
+          source: gate.envConfigured ? 'vercel-env' : 'none',
         },
         { status: 401, headers: { 'Cache-Control': 'no-store' } },
       );
@@ -61,9 +68,8 @@ export async function GET(request: NextRequest) {
         level2,
         level3,
         gateConfigured: gate.gateConfigured,
-        needsFirstRunSetup: gate.needsFirstRunSetup,
         envConfigured: gate.envConfigured,
-        source: gate.envConfigured ? 'vercel-env' : gate.claimedConfigured ? 'claimed-db' : 'none',
+        source: gate.envConfigured ? 'vercel-env' : 'none',
       },
       { headers: { 'Cache-Control': 'no-store' } },
     );

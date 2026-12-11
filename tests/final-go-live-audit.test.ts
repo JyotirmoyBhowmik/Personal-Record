@@ -46,7 +46,7 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
     await ensureDatabaseMigrated();
     validSiteHash = await hashPassword('GoLiveSitePass!2026');
     validAdminHash = await hashPassword('GoLiveAdminPass!2026');
-  }, 20_000);
+  }, 45_000);
 
   beforeEach(async () => {
     process.env.SITE_PASSWORD_HASH = validSiteHash;
@@ -346,7 +346,7 @@ describe('Final Go-Live Pass: Security Review, SSRF, Ciphertext, Backup Restore 
     const healthJson = await authHealth.json();
     expect(healthJson.status).toBe('ok');
     expect(healthJson.dbConnected).toBe(true);
-    expect(healthJson.schemaVersion).toBe('0022_module_states_and_site_config.sql');
+    expect(healthJson.schemaVersion).toBe('0023_security_hardening.sql');
 
     // 5. Create and read back a record in Postgres repository
     const createdItem = await createOrUpsertModuleRecordServer('kitchen', {

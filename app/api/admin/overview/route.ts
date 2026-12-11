@@ -13,7 +13,6 @@ import {
 } from '../../../../src/lib/admin-settings';
 import { requireApiAccess } from '../../../../src/lib/api-guard';
 import {
-  getSitePasswordHint,
   isSensitiveUnlockCodeConfigured,
   verifyAdminStepUp,
   writeDatabaseAuditLog,
@@ -108,7 +107,6 @@ export async function GET(request: NextRequest) {
 
   const [
     resolvedSettings,
-    sitePasswordHint,
     sensitiveUnlockConfigured,
     outboxCountsRes,
     outboxListRes,
@@ -118,7 +116,6 @@ export async function GET(request: NextRequest) {
     metaSettingsRes,
   ] = await Promise.all([
     loadAllResolvedSettings(),
-    getSitePasswordHint(),
     isSensitiveUnlockCodeConfigured(),
     executeSql<{ status: string; cnt: number }>(
       `select status, count(*)::int as cnt
@@ -276,7 +273,6 @@ export async function GET(request: NextRequest) {
         appVersion: '2.5.0-postgres',
         schemaVersion: latestMigration,
       },
-      sitePasswordHint,
       sensitiveUnlockConfigured,
       settings: resolvedSettings.clientMap,
       alertRules: resolvedSettings.alertRules,
@@ -341,8 +337,7 @@ export async function POST(request: NextRequest) {
         (ENV_ONLY_KEYS as readonly string[]).includes(key.toUpperCase()) ||
         key.startsWith('security.admin_elevation.') ||
         key.startsWith('security.level2_') ||
-        key === 'security.sensitive_unlock_hash' ||
-        key === 'security.site_password_hint'
+        key === 'security.sensitive_unlock_hash'
       ) {
         return NextResponse.json(
           { error: `Key "${key}" cannot be modified via save-settings.` },

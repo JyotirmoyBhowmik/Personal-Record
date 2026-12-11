@@ -7,6 +7,7 @@ import {
   type AlertRulesConfig,
 } from './admin-settings';
 import { writeDatabaseAuditLog } from './auth-server';
+import { purgeExpiredRateLimits } from './rate-limit';
 
 export interface OutboxEmailMessage {
   provider: 'smtp' | 'resend';
@@ -1492,6 +1493,7 @@ export async function runDailyAlertScanAndDigest(options?: {
   }
 
   const workerResult = await processNotificationsOutbox({ nowMs });
+  await purgeExpiredRateLimits(120).catch(() => 0);
   const scannedAt = new Date(nowMs).toISOString();
 
   await executeSql(

@@ -133,7 +133,7 @@ export async function requireApiAccess(
     }
   }
 
-  const rl = checkRateLimit(ip, options.routeKey, options.maxPerMinute, 60_000);
+  const rl = await checkRateLimit(ip, options.routeKey, options.maxPerMinute, 60_000);
   if (!rl.allowed) {
     return {
       ok: false,

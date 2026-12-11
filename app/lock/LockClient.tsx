@@ -4,7 +4,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertOctagon, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 
 export interface LockClientProps {
-  needsFirstRunSetup: boolean;
   nextPath: string;
   isSubnetLocked?: boolean;
   scope?: 'site' | 'admin';
@@ -13,7 +12,6 @@ export interface LockClientProps {
 }
 
 export function LockClient({
-  needsFirstRunSetup,
   nextPath,
   isSubnetLocked = false,
   scope = 'site',
@@ -21,7 +19,6 @@ export function LockClient({
   dbUnavailable = false,
 }: LockClientProps) {
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [lockedState, setLockedState] = useState(isSubnetLocked);
@@ -41,7 +38,6 @@ export function LockClient({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
       setPassword('');
-      setConfirmPassword('');
       setError(null);
     }
   };
@@ -51,35 +47,21 @@ export function LockClient({
     if (lockedState || submitting) return;
     setError(null);
 
-    if (needsFirstRunSetup) {
-      if (password.length < 8) {
-        setError('Please choose a password with at least 8 characters.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError('Passwords do not match.');
-        return;
-      }
-    } else if (!password) {
+    if (!password) {
       setError('Please enter your password.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const endpoint = needsFirstRunSetup ? '/api/auth/setup' : '/api/auth/login';
-      const payload = needsFirstRunSetup
-        ? { password, confirmPassword }
-        : { password, scope };
-
-      const res = await fetch(endpoint, {
+      const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'fetch',
         },
         credentials: 'same-origin',
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ password, scope }),
       });
 
       const data = (await res.json().catch(() => ({}))) as {
@@ -132,8 +114,6 @@ export function LockClient({
           >
             {lockedState ? (
               <AlertOctagon className="h-6 w-6" aria-hidden="true" />
-            ) : needsFirstRunSetup ? (
-              <KeyRound className="h-6 w-6" aria-hidden="true" />
             ) : (
               <Lock className="h-6 w-6" aria-hidden="true" />
             )}
@@ -153,11 +133,9 @@ export function LockClient({
             <p className="text-xs font-medium text-muted-foreground">
               {lockedState
                 ? 'Network Subnet Locked'
-                : needsFirstRunSetup
-                  ? 'First-run password setup'
-                  : scope === 'admin'
-                    ? 'Admin area — enter admin password'
-                    : 'Private hub — sign in to continue'}
+                : scope === 'admin'
+                  ? 'Admin area — enter admin password'
+                  : 'Private hub — sign in to continue'}
             </p>
           </div>
         </div>
@@ -165,11 +143,9 @@ export function LockClient({
         <p className="mt-4 text-sm text-muted-foreground leading-relaxed">
           {lockedState
             ? 'Too many failed password attempts were recorded from this network range (/24 IPv4 or /64 IPv6). Access will unlock automatically when the lockout window expires, or you can run the emergency unlock command.'
-            : needsFirstRunSetup
-              ? 'Set an initial access password to lock this hub, or configure SITE_PASSWORD_HASH and ADMIN_PASSWORD_HASH in Vercel using npm run hash-password.'
-              : scope === 'admin'
-                ? 'Enter your ADMIN_PASSWORD_HASH credential to unlock the administration and security console.'
-                : 'Enter your site or admin password to unlock all personal and architecture modules.'}
+            : scope === 'admin'
+              ? 'Enter your ADMIN_PASSWORD_HASH credential to unlock the administration and security console.'
+              : 'Enter your site or admin password to unlock all personal and architecture modules.'}
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
@@ -178,7 +154,7 @@ export function LockClient({
               htmlFor="lock-password"
               className="block text-sm font-semibold text-foreground"
             >
-              {needsFirstRunSetup ? 'Create password' : 'Password'}
+              Password
             </label>
             <div className="relative">
               <input
@@ -186,24 +162,18 @@ export function LockClient({
                 id="lock-password"
                 name="password"
                 type={showPassword ? 'text' : 'password'}
-                autoComplete={needsFirstRunSetup ? 'new-password' : 'current-password'}
+                autoComplete="current-password"
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
                 required
                 disabled={lockedState || submitting}
-                minLength={needsFirstRunSetup ? 8 : 1}
+                minLength={1}
                 maxLength={256}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder={
-                  lockedState
-                    ? 'Subnet locked'
-                    : needsFirstRunSetup
-                      ? 'Minimum 8 characters'
-                      : 'Enter password'
-                }
+                placeholder={lockedState ? 'Subnet locked' : 'Enter password'}
                 aria-invalid={Boolean(error)}
                 aria-describedby={error ? 'lock-error-message' : undefined}
                 className="flex h-12 w-full rounded-lg border border-input bg-background px-3.5 pr-12 text-base text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
@@ -224,35 +194,6 @@ export function LockClient({
               </button>
             </div>
           </div>
-
-          {needsFirstRunSetup && !lockedState && (
-            <div className="space-y-2">
-              <label
-                htmlFor="lock-confirm-password"
-                className="block text-sm font-semibold text-foreground"
-              >
-                Confirm password
-              </label>
-              <input
-                id="lock-confirm-password"
-                name="confirmPassword"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="new-password"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                required
-                disabled={submitting}
-                minLength={8}
-                maxLength={256}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="Re-enter password"
-                className="flex h-12 w-full rounded-lg border border-input bg-background px-3.5 text-base text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
-            </div>
-          )}
 
           {error && (
             <div
@@ -275,12 +216,8 @@ export function LockClient({
               {lockedState
                 ? 'Subnet Locked'
                 : submitting
-                  ? needsFirstRunSetup
-                    ? 'Saving password...'
-                    : 'Verifying...'
-                  : needsFirstRunSetup
-                    ? 'Save Password & Enter Hub'
-                    : 'Unlock Hub'}
+                  ? 'Verifying...'
+                  : 'Unlock Hub'}
             </span>
           </button>
         </form>

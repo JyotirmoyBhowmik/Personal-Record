@@ -10,7 +10,6 @@ This runbook covers production deployment to `personal.jyotirmoyb.com`, password
 Verify that all required environment variables exist for both **Production** and **Preview** environments in Vercel (`vercel env ls`):
 
 - `DATABASE_URL`
-- `ENFORCE_PASSWORD_GATE` (`true`)
 - `SITE_PASSWORD_HASH`
 - `ADMIN_PASSWORD_HASH`
 - `SESSION_VERSION` (`1`)

@@ -1,14 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { SESSION_COOKIE_NAME } from './src/lib/auth-token';
 import {
-  LEGACY_SESSION_COOKIE_NAME,
-  SESSION_COOKIE_NAME,
-} from './src/lib/auth-token';
-import {
-  getSitePasswordHint,
   isDatabaseIpBlocked,
   isDatabaseSessionActive,
   isPublicBookingExceptionEnabled,
 } from './src/lib/auth-server';
+import { buildCspHeader, generateCspNonce } from './src/lib/csp';
 import {
   checkGateEnvironmentConfig,
   evaluateGateDecision,
@@ -40,12 +37,11 @@ const MINIMAL_403_HTML =
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  const nonce = generateCspNonce();
+  const csp = buildCspHeader(nonce, { isVercel: process.env.VERCEL === '1' });
 
   try {
-    const cookieToken =
-      request.cookies.get(SESSION_COOKIE_NAME)?.value ??
-      request.cookies.get(LEGACY_SESSION_COOKIE_NAME)?.value ??
-      null;
+    const cookieToken = request.cookies.get(SESSION_COOKIE_NAME)?.value ?? null;
 
     const decision = await evaluateGateDecision(
       {
@@ -61,7 +57,7 @@ export async function proxy(request: NextRequest) {
         isIpBlockedInDb: isDatabaseIpBlocked,
         isSessionActiveInDb: isDatabaseSessionActive,
         isPublicBookingEnabledInDb: isPublicBookingExceptionEnabled,
-        getSitePasswordHint,
+        scriptNonce: nonce,
       },
     );
 
@@ -90,13 +86,14 @@ export async function proxy(request: NextRequest) {
           return NextResponse.json(
             {
               error: 'Service not configured',
-              missingEnvNames: decision.missingEnvNames,
+              code: 'SERVICE_UNCONFIGURED',
             },
             {
               status: 503,
               headers: {
                 'Cache-Control': 'no-store',
                 'X-Robots-Tag': 'noindex, nofollow',
+                'Content-Security-Policy': csp,
               },
             },
           );
@@ -107,6 +104,7 @@ export async function proxy(request: NextRequest) {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
             'X-Robots-Tag': 'noindex, nofollow',
+            'Content-Security-Policy': csp,
           },
         });
 
@@ -117,6 +115,7 @@ export async function proxy(request: NextRequest) {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store, no-cache, must-revalidate',
             'X-Robots-Tag': 'noindex, nofollow',
+            'Content-Security-Policy': csp,
           },
         });
 
@@ -175,7 +174,15 @@ export async function proxy(request: NextRequest) {
           const redirectUrl = new URL(legacyRedirectTarget, request.url);
           return NextResponse.redirect(redirectUrl, 301);
         }
-        return NextResponse.next();
+        const requestHeaders = new Headers(request.headers);
+        requestHeaders.set('x-nonce', nonce);
+        const res = NextResponse.next({
+          request: {
+            headers: requestHeaders,
+          },
+        });
+        res.headers.set('Content-Security-Policy', csp);
+        return res;
       }
     }
   } catch (err) {
@@ -183,12 +190,13 @@ export async function proxy(request: NextRequest) {
       '[proxy] Unhandled fail-closed gate exception:',
       err instanceof Error ? err.message : 'Unknown error',
     );
-    return new NextResponse(renderServiceNotConfigured503Html(['GATE_RUNTIME_EXCEPTION']), {
+    return new NextResponse(renderServiceNotConfigured503Html(), {
       status: 503,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'X-Robots-Tag': 'noindex, nofollow',
+        'Content-Security-Policy': csp,
       },
     });
   }

@@ -11,6 +11,7 @@ import { proxy } from '../proxy';
 import { executeSql } from '../src/db/index';
 import { ensureDatabaseMigrated, unlockBlockedSubnet } from '../src/db/migrate';
 import { hashPassword } from '../src/lib/auth-server';
+import { mintIngestTokenServer } from '../src/lib/ingest-tokens';
 import {
   SESSION_COOKIE_NAME,
   signSessionToken,
@@ -270,24 +271,15 @@ describe('Site-Wide Password Gate, Subnet Lockout & Security Exceptions', () => 
     );
     expect(disabledIngest.status).toBe(403);
 
-    const deviceToken = 'pr_dev_test_token_secret_987654321';
-    const tokenHash = await hashPassword(deviceToken);
+    const minted = await mintIngestTokenServer({
+      label: 'pve-01',
+      endpoint: 'homelab-heartbeat',
+    });
+    const deviceToken = minted.plaintextToken;
     await executeSql(
       `insert into app_settings (key, value, is_secret)
-       values ('security.exception_ingest_enabled', 'true', false),
-              ('security.ingest_device_tokens', $1, true)
+       values ('security.exception_ingest_enabled', 'true', false)
        on conflict (key) do update set value = excluded.value`,
-      [
-        JSON.stringify([
-          {
-            id: 'dev-1',
-            label: 'pve-01',
-            endpoint: 'homelab-heartbeat',
-            tokenHash,
-            createdAt: new Date().toISOString(),
-          },
-        ]),
-      ],
     );
 
     const enabledIngest = await ingestPost(

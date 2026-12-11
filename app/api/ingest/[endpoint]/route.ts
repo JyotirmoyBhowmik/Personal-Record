@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { checkRateLimit } from '../../../../api/_lib/security';
@@ -7,9 +6,12 @@ import { ensureDatabaseMigrated } from '../../../../src/db/migrate';
 import { getNextClientIp } from '../../../../src/lib/api-guard';
 import {
   getSecurityGateConfig,
-  verifyPassword,
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
+import {
+  verifyIngestTokenServer,
+  type CanonicalIngestEndpoint,
+} from '../../../../src/lib/ingest-tokens';
 import {
   computeDrReadinessScore,
   type DrBackupHealth,
@@ -31,25 +33,11 @@ export interface IngestDeviceTokenRecord {
   createdAt: string;
 }
 
-type CanonicalEndpoint = 'dr-readiness' | 'homelab-heartbeat';
-
-function canonicalizeEndpoint(raw: string): CanonicalEndpoint | null {
+function canonicalizeEndpoint(raw: string): CanonicalIngestEndpoint | null {
   const norm = raw.trim().toLowerCase();
   if (norm === 'dr' || norm === 'dr-readiness') return 'dr-readiness';
   if (norm === 'homelab' || norm === 'homelab-heartbeat') return 'homelab-heartbeat';
   return null;
-}
-
-function sha256Hex(value: string): string {
-  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-function timingSafeSha256Match(rawToken: string, storedHash: string): boolean {
-  if (!storedHash.startsWith('sha256$')) return false;
-  const expectedHex = storedHash.slice('sha256$'.length);
-  const actualHex = sha256Hex(rawToken);
-  if (expectedHex.length !== actualHex.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(actualHex, 'utf8'), Buffer.from(expectedHex, 'utf8'));
 }
 
 function extractDeviceToken(headers: Headers): string | null {
@@ -60,79 +48,6 @@ function extractDeviceToken(headers: Headers): string | null {
     const token = auth.slice('Bearer '.length).trim();
     if (token) return token;
   }
-  return null;
-}
-
-interface VerifiedIngestPrincipal {
-  id: string;
-  label: string;
-  matchedRecordId?: string;
-}
-
-async function verifyIngestToken(
-  rawToken: string,
-  canonical: CanonicalEndpoint,
-): Promise<VerifiedIngestPrincipal | null> {
-  await ensureDatabaseMigrated();
-
-  // 1. Check per-record hashed ingest token in dr_services or homelab_nodes
-  const tableName = canonical === 'dr-readiness' ? 'dr_services' : 'homelab_nodes';
-  const labelCol = canonical === 'dr-readiness' ? 'service_name' : 'node_name';
-  const candidateRows = await executeSql<{
-    id: string;
-    label: string;
-    ingest_token_hash: string;
-  }>(
-    `select id::text as id, "${labelCol}" as label, ingest_token_hash
-     from "${tableName}"
-     where archived_at is null and ingest_token_hash is not null`,
-  );
-
-  for (const row of candidateRows.rows) {
-    if (row.ingest_token_hash.startsWith('scrypt$')) {
-      if (await verifyPassword(rawToken, row.ingest_token_hash)) {
-        return { id: `rec:${row.id}`, label: row.label, matchedRecordId: row.id };
-      }
-    } else if (timingSafeSha256Match(rawToken, row.ingest_token_hash)) {
-      return { id: `rec:${row.id}`, label: row.label, matchedRecordId: row.id };
-    }
-  }
-
-  // 2. Fallback to global security.ingest_device_tokens in app_settings
-  const res = await executeSql<{ value: string | null }>(
-    'select value from app_settings where key = $1 limit 1',
-    ['security.ingest_device_tokens'],
-  );
-  const rawJson = res.rows[0]?.value;
-  if (!rawJson) return null;
-
-  let devices: IngestDeviceTokenRecord[] = [];
-  try {
-    const parsed = JSON.parse(rawJson);
-    if (Array.isArray(parsed)) devices = parsed as IngestDeviceTokenRecord[];
-  } catch {
-    return null;
-  }
-
-  for (const dev of devices) {
-    if (!dev || typeof dev.tokenHash !== 'string') continue;
-    const ep = dev.endpoint;
-    const epMatches =
-      ep === 'all' ||
-      ep === canonical ||
-      (canonical === 'dr-readiness' && ep === 'dr') ||
-      (canonical === 'homelab-heartbeat' && ep === 'homelab');
-    if (!epMatches) continue;
-
-    if (dev.tokenHash.startsWith('scrypt$')) {
-      if (await verifyPassword(rawToken, dev.tokenHash)) {
-        return { id: dev.id, label: dev.label };
-      }
-    } else if (timingSafeSha256Match(rawToken, dev.tokenHash)) {
-      return { id: dev.id, label: dev.label };
-    }
-  }
-
   return null;
 }
 
@@ -199,7 +114,7 @@ export async function POST(
     );
   }
 
-  const rlIp = checkRateLimit(ip, `ingest-ip:${canonical}`, 30, 60_000);
+  const rlIp = await checkRateLimit(ip, `ingest-ip:${canonical}`, 30, 60_000);
   if (!rlIp.allowed) {
     return NextResponse.json(
       { error: 'Rate limit exceeded.' },
@@ -229,7 +144,8 @@ export async function POST(
     );
   }
 
-  const principal = await verifyIngestToken(rawToken, canonical);
+  await ensureDatabaseMigrated();
+  const principal = await verifyIngestTokenServer(rawToken, canonical);
   if (!principal) {
     return NextResponse.json(
       { error: 'Invalid device token.' },
@@ -237,7 +153,7 @@ export async function POST(
     );
   }
 
-  const rlDevice = checkRateLimit(principal.id, `ingest-dev:${principal.id}`, 20, 60_000);
+  const rlDevice = await checkRateLimit(principal.id, `ingest-dev:${principal.id}`, 20, 60_000);
   if (!rlDevice.allowed) {
     return NextResponse.json(
       { error: 'Device rate limit exceeded.' },

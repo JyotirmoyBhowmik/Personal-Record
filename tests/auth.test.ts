@@ -9,11 +9,11 @@ import {
 } from '../src/lib/auth-token';
 import {
   authenticateGatePassword,
-  claimFirstRunPassword,
   decryptServerConfig,
   encryptServerConfig,
   getPasswordGateStatus,
   hashPassword,
+  verifyDatabaseSession,
   verifyPassword,
   verifySameOriginRequest,
 } from '../src/lib/auth-server';
@@ -110,28 +110,24 @@ describe('Server-Side Password Gate & Session Security', () => {
     expect(sanitizeRedirectPath('/ok\r\nSet-Cookie: bad=1')).toBe('/');
   });
 
-  it('enforces one-time first-run claim and gives env password hashes strict precedence', async () => {
+  it('rejects passwordless login and enforces env password hashes with zero setup claim fallback', async () => {
     delete process.env.SITE_PASSWORD_HASH;
     delete process.env.ADMIN_PASSWORD_HASH;
 
     const before = await getPasswordGateStatus();
-    expect(before.needsFirstRunSetup).toBe(true);
+    expect(before.gateConfigured).toBe(false);
+    expect(await authenticateGatePassword('AnyPassword#99')).toEqual({ ok: false });
 
-    const firstClaim = await claimFirstRunPassword('FirstRun#Pass99');
-    expect(firstClaim.ok).toBe(true);
+    // Even if LOCAL_DEV_NO_GATE=1 is set, verifyDatabaseSession never mints a session without a valid cookie/DB row
+    process.env.LOCAL_DEV_NO_GATE = '1';
+    expect(await verifyDatabaseSession(new Headers())).toBeNull();
+    delete process.env.LOCAL_DEV_NO_GATE;
 
-    // Second claim must fail once locked
-    const secondClaim = await claimFirstRunPassword('Another#Pass99');
-    expect(secondClaim.ok).toBe(false);
-
-    expect(await authenticateGatePassword('FirstRun#Pass99')).toEqual({ ok: true, role: 'admin' });
-    expect(await authenticateGatePassword('wrong')).toEqual({ ok: false });
-
-    // Configured env SITE_PASSWORD_HASH / ADMIN_PASSWORD_HASH always overrides claimed hash
+    // Configured env SITE_PASSWORD_HASH / ADMIN_PASSWORD_HASH
     process.env.SITE_PASSWORD_HASH = await hashPassword('EnvSite#Pass2026');
     process.env.ADMIN_PASSWORD_HASH = await hashPassword('EnvAdmin#Pass2026');
 
-    expect(await authenticateGatePassword('FirstRun#Pass99')).toEqual({ ok: false });
+    expect(await authenticateGatePassword('wrong')).toEqual({ ok: false });
     expect(await authenticateGatePassword('EnvSite#Pass2026')).toEqual({ ok: true, role: 'user' });
     expect(await authenticateGatePassword('EnvAdmin#Pass2026')).toEqual({ ok: true, role: 'admin' });
   });

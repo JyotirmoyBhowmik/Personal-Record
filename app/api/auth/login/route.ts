@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getNextClientIp } from '../../../../src/lib/api-guard';
+import { checkDatabaseRateLimit } from '../../../../src/lib/rate-limit';
 import {
   authenticateSitePasswordOnly,
   createDatabaseSessionOnLogin,
@@ -97,10 +98,21 @@ export async function POST(request: NextRequest) {
   const ip = getNextClientIp(request);
   const userAgent = request.headers.get('user-agent');
 
-  // Parse form-urlencoded / multipart OR JSON payload
   let password = '';
   let nextPath = '/';
   let scope: 'site' | 'admin' = 'site';
+
+  const rl = await checkDatabaseRateLimit(ip, 'auth-login', 30, 60_000);
+  if (!rl.allowed) {
+    await enforceFixedAttemptDelay(startedAt);
+    if (isForm) {
+      return buildLockRedirectResponse(request, { error: 'locked', nextPath, scope });
+    }
+    return NextResponse.json(
+      { ok: false, error: 'Too many login requests. Please try again shortly.', code: 'RATE_LIMITED' },
+      { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec), 'Cache-Control': 'no-store' } },
+    );
+  }
 
   try {
     if (isForm) {
@@ -150,7 +162,7 @@ export async function POST(request: NextRequest) {
   }
 
   const gate = await getPasswordGateStatus();
-  if (gate.needsFirstRunSetup) {
+  if (!gate.gateConfigured) {
     await enforceFixedAttemptDelay(startedAt);
     if (isForm) {
       return buildLockRedirectResponse(request, { error: 'invalid', nextPath, scope });

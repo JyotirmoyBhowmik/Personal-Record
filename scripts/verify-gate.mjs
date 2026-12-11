@@ -13,6 +13,8 @@
  * Fails (exit code 1) if ANY protected route returns HTTP 200 or leaks application content.
  */
 
+import { pathToFileURL } from 'node:url';
+
 const REGISTRY_32_ROUTES = [
   // Personal — Money (4)
   '/personal/money/bills',
@@ -202,7 +204,7 @@ export async function runGateVerification(rawBaseUrl) {
   return { passed: failures === 0, failures, totalProbed: uniquePaths.length };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const targetUrl = process.argv[2] || 'http://127.0.0.1:3000';
   runGateVerification(targetUrl)
     .then((report) => {

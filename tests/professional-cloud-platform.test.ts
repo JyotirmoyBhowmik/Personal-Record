@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { POST as ingestPost } from '../app/api/ingest/[endpoint]/route';
 import { executeSql } from '../src/db/index';
 import { ensureDatabaseMigrated } from '../src/db/migrate';
+import { mintIngestTokenServer } from '../src/lib/ingest-tokens';
 import {
   createOrUpsertModuleRecordServer,
   getModuleRecordServer,
@@ -378,12 +379,13 @@ describe('Professional Cloud & Platform — Postgres, Ingest Webhooks & Outbox A
       status: 'breached',
     });
 
-    const rawDrToken = `pr_dr_test_${crypto.randomBytes(12).toString('hex')}`;
-    const drHash = `sha256$${crypto.createHash('sha256').update(rawDrToken, 'utf8').digest('hex')}`;
-    await executeSql('update dr_services set ingest_token_hash = $2 where id = $1::uuid', [
-      drRec.id,
-      drHash,
-    ]);
+    const mintedDr = await mintIngestTokenServer({
+      label: 'Core Payments DR',
+      endpoint: 'dr-readiness',
+      targetTable: 'dr_services',
+      targetRecordId: String(drRec.id),
+    });
+    const rawDrToken = mintedDr.plaintextToken;
 
     // Verify CRUD response NEVER exposes ingest_token_hash
     const loadedDr = await getModuleRecordServer('dr-readiness', String(drRec.id));
@@ -473,12 +475,13 @@ describe('Professional Cloud & Platform — Postgres, Ingest Webhooks & Outbox A
         ],
       },
     });
-    const rawHlToken = `pr_hl_test_${crypto.randomBytes(12).toString('hex')}`;
-    const hlHash = `sha256$${crypto.createHash('sha256').update(rawHlToken, 'utf8').digest('hex')}`;
-    await executeSql('update homelab_nodes set ingest_token_hash = $2 where id = $1::uuid', [
-      hlRec.id,
-      hlHash,
-    ]);
+    const mintedHl = await mintIngestTokenServer({
+      label: 'pve-rack-01',
+      endpoint: 'homelab-heartbeat',
+      targetTable: 'homelab_nodes',
+      targetRecordId: String(hlRec.id),
+    });
+    const rawHlToken = mintedHl.plaintextToken;
 
     const okHlRes = await ingestPost(
       new NextRequest('http://localhost:3000/api/ingest/homelab', {

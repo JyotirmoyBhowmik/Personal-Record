@@ -272,10 +272,9 @@ describe('STEP 3: Fail-Closed Gate Decision Engine & Form Login Verification', (
         expect(decision.action).toBe('service_unconfigured_503');
         if (decision.action === 'service_unconfigured_503') {
           expect(decision.status).toBe(503);
-          expect(decision.missingEnvNames).toContain(missingKey);
           expect(decision.html).toContain('Service not configured');
-          expect(decision.html).toContain(missingKey);
-          // Must never leak any secret values in 503 HTML
+          // Must NEVER expose missing env variable names or secret values in 503 HTML
+          expect(decision.html).not.toContain(missingKey);
           expect(decision.html).not.toContain(validSessionSecret);
           expect(decision.html).not.toContain(validSiteHash);
         }

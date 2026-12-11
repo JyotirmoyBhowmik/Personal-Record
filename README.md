@@ -62,7 +62,6 @@ Configure the following environment variable **names** in Vercel (**Production**
 | Variable Name | Required | Purpose |
 | :--- | :--- | :--- |
 | `DATABASE_URL` | **Yes** | Neon PostgreSQL pooled connection URI (`?sslmode=require`) |
-| `ENFORCE_PASSWORD_GATE` | **Yes** | Set to `true` in Production and Preview to enforce the zero-trust lock screen |
 | `SITE_PASSWORD_HASH` | **Yes** | Primary site password hash generated via `npm run hash-password` |
 | `ADMIN_PASSWORD_HASH` | **Yes** | Separate step-up password hash for `/admin/*` elevation (15-minute window) |
 | `SESSION_VERSION` | **Yes** | Integer string (e.g. `1`); increment to immediately revoke all active sessions |

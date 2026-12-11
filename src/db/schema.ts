@@ -113,6 +113,25 @@ export const notificationsOutbox = pgTable('notifications_outbox', {
   sentAt: timestamp('sent_at', { withTimezone: true }),
 });
 
+export const rateLimits = pgTable('rate_limits', {
+  key: text('key').notNull(),
+  subnet: inet('subnet').notNull(),
+  windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
+  count: integer('count').notNull().default(1),
+});
+
+export const ingestTokens = pgTable('ingest_tokens', {
+  tokenId: uuid('token_id').primaryKey().defaultRandom(),
+  label: text('label').notNull(),
+  endpoint: text('endpoint').notNull(),
+  targetTable: text('target_table'),
+  targetRecordId: uuid('target_record_id'),
+  tokenHash: text('token_hash').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+});
+
 // =============================================================================
 // 0002 — File Attachments & Personal · Money
 // =============================================================================

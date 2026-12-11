@@ -34,7 +34,6 @@ const childEnv = {
   ...process.env,
   NODE_ENV: 'production',
   PORT: port,
-  ENFORCE_PASSWORD_GATE: '1',
   LOGIN_FIXED_DELAY_MS: '5',
   SITE_PASSWORD_HASH: maybeEscapeForNextEnv(hashScrypt(sitePass)),
   ADMIN_PASSWORD_HASH: maybeEscapeForNextEnv(hashScrypt(adminPass)),

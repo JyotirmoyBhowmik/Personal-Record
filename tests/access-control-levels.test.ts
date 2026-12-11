@@ -76,7 +76,7 @@ describe('Three-Level Access Control, Step-Up Auth, CSRF & Route Protection', ()
     await ensureDatabaseMigrated();
     validSiteHash = await hashPassword(sitePass);
     validAdminHash = await hashPassword(adminPass);
-  }, 20_000);
+  }, 45_000);
 
   beforeEach(async () => {
     process.env.DATABASE_URL = 'postgresql://pglite@pglite.local:5432/personal_record';
@@ -370,14 +370,6 @@ describe('Three-Level Access Control, Step-Up Auth, CSRF & Route Protection', ()
           new NextRequest(`${BASE}/api/admin/security`, {
             method: 'POST',
             headers: postHeaders,
-            body: JSON.stringify({ action: 'set-site-password-hint', hint: 'My blue notebook' }),
-          }),
-        ),
-      () =>
-        securityPost(
-          new NextRequest(`${BASE}/api/admin/security`, {
-            method: 'POST',
-            headers: postHeaders,
             body: JSON.stringify({ action: 'unlock-subnet', subnet: '203.0.119.0/24' }),
           }),
         ),
@@ -405,8 +397,8 @@ describe('Three-Level Access Control, Step-Up Auth, CSRF & Route Protection', ()
           method: 'POST',
           headers: postHeaders,
           body: JSON.stringify({
-            action: 'set-site-password-hint',
-            hint: 'Attempt',
+            action: 'set-sensitive-unlock-code',
+            newCode: 'AttemptCode12',
             stepUpPassword: `WrongStepUp#${i}`,
           }),
         }),
@@ -457,19 +449,6 @@ describe('Three-Level Access Control, Step-Up Auth, CSRF & Route Protection', ()
       }),
     );
     expect(setCodeOk.status).toBe(200);
-
-    const setHintOk = await securityPost(
-      new NextRequest(`${BASE}/api/admin/security`, {
-        method: 'POST',
-        headers: postHeaders,
-        body: JSON.stringify({
-          action: 'set-site-password-hint',
-          hint: 'Home hub secret clue',
-          stepUpPassword: adminPass,
-        }),
-      }),
-    );
-    expect(setHintOk.status).toBe(200);
 
     // Create a sample record before export/delete/restore
     await overviewPost(

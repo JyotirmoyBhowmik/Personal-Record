@@ -142,9 +142,6 @@ export const AdminModulesPage: React.FC = () => {
   const [elevating, setElevating] = useState(false);
 
   // Settings & Step-Up state
-  const [sitePasswordHint, setSitePasswordHint] = useState('');
-  const [hintStepUpPassword, setHintStepUpPassword] = useState('');
-  const [savingHint, setSavingHint] = useState(false);
   const [sensitiveUnlockConfigured, setSensitiveUnlockConfigured] = useState(false);
   const [newUnlockCode, setNewUnlockCode] = useState('');
   const [confirmUnlockCode, setConfirmUnlockCode] = useState('');
@@ -482,7 +479,6 @@ export const AdminModulesPage: React.FC = () => {
           setElevation((prev) => ({ ...prev, loaded: true, ...ovData.elevation }));
         }
         if (ovData.dashboard) setDashboard(ovData.dashboard);
-        if (typeof ovData.sitePasswordHint === 'string') setSitePasswordHint(ovData.sitePasswordHint);
         if (typeof ovData.sensitiveUnlockConfigured === 'boolean') {
           setSensitiveUnlockConfigured(ovData.sensitiveUnlockConfigured);
         }
@@ -508,7 +504,6 @@ export const AdminModulesPage: React.FC = () => {
       if (secRes.ok) {
         const sData = await secRes.json();
         setSecData(sData);
-        if (typeof sData.sitePasswordHint === 'string') setSitePasswordHint(sData.sitePasswordHint);
         if (typeof sData.sensitiveUnlockConfigured === 'boolean') {
           setSensitiveUnlockConfigured(sData.sensitiveUnlockConfigured);
         }
@@ -942,36 +937,6 @@ export const AdminModulesPage: React.FC = () => {
       }
     } finally {
       setSavingUnlockCode(false);
-    }
-  };
-
-  const handleSaveSiteHint = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!hintStepUpPassword) {
-      toast.error('Step-up admin password required.');
-      return;
-    }
-    setSavingHint(true);
-    try {
-      const res = await apiFetch('/api/admin/security', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'set-site-password-hint',
-          hint: sitePasswordHint,
-          stepUpPassword: hintStepUpPassword,
-        }),
-      });
-      const data = (await res.json()) as { ok?: boolean; hint?: string; error?: string };
-      if (res.ok && data.ok) {
-        setHintStepUpPassword('');
-        toast.success('Site password hint updated.');
-        await refreshAdminData();
-      } else {
-        toast.error(data.error || 'Failed to update site password hint.');
-      }
-    } finally {
-      setSavingHint(false);
     }
   };
 
@@ -1517,41 +1482,6 @@ export const AdminModulesPage: React.FC = () => {
                   {savingConfigSettings ? 'Encrypting & Saving...' : 'Save Server Settings'}
                 </Button>
               </div>
-            </form>
-          </Card>
-
-          <Card className="p-5 space-y-4 border-amber-500/30">
-            <div>
-              <h2 className="text-base font-bold text-foreground">
-                Site Password Hint (Step-Up Required)
-              </h2>
-              <p className="text-xs text-muted-foreground">
-                Shown as a gentle reminder on the Level 1 lock screen. Changing it requires re-entering your admin password even while elevated.
-              </p>
-            </div>
-            <form onSubmit={(e) => void handleSaveSiteHint(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-              <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Site Password Hint</label>
-                <Input
-                  value={sitePasswordHint}
-                  onChange={(e) => setSitePasswordHint(e.target.value)}
-                  placeholder="Optional reminder (max 160 chars)"
-                  maxLength={160}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Step-Up Admin Password</label>
-                <Input
-                  type="password"
-                  required
-                  value={hintStepUpPassword}
-                  onChange={(e) => setHintStepUpPassword(e.target.value)}
-                  placeholder="Re-enter admin password"
-                />
-              </div>
-              <Button type="submit" size="sm" disabled={savingHint}>
-                {savingHint ? 'Updating...' : 'Update Site Hint'}
-              </Button>
             </form>
           </Card>
 
@@ -2233,36 +2163,6 @@ export const AdminModulesPage: React.FC = () => {
               </form>
             </Card>
 
-            <Card className="p-5 space-y-4">
-              <div>
-                <h2 className="text-base font-bold text-foreground">
-                  Site Password Hint (Step-Up Required)
-                </h2>
-                <p className="text-xs text-muted-foreground">
-                  Optional reminder displayed on <code>/lock</code>. Changing requires step-up admin verification.
-                </p>
-              </div>
-              <form onSubmit={(e) => void handleSaveSiteHint(e)} className="space-y-3">
-                <Input
-                  value={sitePasswordHint}
-                  onChange={(e) => setSitePasswordHint(e.target.value)}
-                  placeholder="Site password hint (max 160 chars)"
-                  maxLength={160}
-                />
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <Input
-                    type="password"
-                    required
-                    value={hintStepUpPassword}
-                    onChange={(e) => setHintStepUpPassword(e.target.value)}
-                    placeholder="Step-up admin password"
-                  />
-                  <Button type="submit" size="sm" disabled={savingHint}>
-                    {savingHint ? 'Saving...' : 'Save Hint'}
-                  </Button>
-                </div>
-              </form>
-            </Card>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

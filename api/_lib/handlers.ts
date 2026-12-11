@@ -496,7 +496,7 @@ export async function handleCheckCertRequest(body: unknown) {
     const { hostname: cleanHost, port } = parseHostAndPort(parsed.data.hostname, parsed.data.port);
 
     // Per-asset rate limit: max 6 live checks per minute per host:port
-    const assetLimit = checkRateLimit(`${cleanHost}:${port}`, 'check-cert-asset', 6, 60_000);
+    const assetLimit = await checkRateLimit(`${cleanHost}:${port}`, 'check-cert-asset', 6, 60_000);
     if (!assetLimit.allowed) {
       return {
         status: 429,

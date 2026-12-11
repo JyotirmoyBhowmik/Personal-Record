@@ -8,7 +8,17 @@ export const DEFAULT_SENSITIVE_MODULE_IDS = new Set<string>([
   'notes-vault',
   'secrets-scanner',
   'file-attachments',
+  'personal-things',
+  'home-inventory',
+  'tax-tds',
+  'portfolio-tracker',
+  'card-optimizer',
+  'homelab-dashboard',
+  'dr-readiness',
 ]);
+
+const SENSITIVE_DOMAIN_PATTERN =
+  /(?:^|[-_])(id|ids|identity|passport|license|aadhaar|pan|vault|secret|secrets|finance|financial|tax|tds|bank|card|cards|portfolio|ledger|network|firewall|cert|homelab|vpn|dns|health|medical|clinical|prescription)(?:$|[-_])/i;
 
 const SUBSLUG_TO_CANONICAL_MODULE: Record<string, string> = {
   // Vault & Sensitive
@@ -95,13 +105,18 @@ export function isSensitiveModuleSlug(
 ): boolean {
   const raw = slug.trim().toLowerCase();
   const canonical = resolveCanonicalModuleId(raw);
-  if (DEFAULT_SENSITIVE_MODULE_IDS.has(raw) || DEFAULT_SENSITIVE_MODULE_IDS.has(canonical)) {
-    return true;
-  }
   if (overrides) {
     if (overrides[canonical]?.sensitive === true || overrides[raw]?.sensitive === true) {
       return true;
     }
+    if (overrides[canonical]?.sensitive === false || overrides[raw]?.sensitive === false) {
+      return DEFAULT_SENSITIVE_MODULE_IDS.has(raw) || DEFAULT_SENSITIVE_MODULE_IDS.has(canonical)
+        ? false
+        : false;
+    }
   }
-  return false;
+  if (DEFAULT_SENSITIVE_MODULE_IDS.has(raw) || DEFAULT_SENSITIVE_MODULE_IDS.has(canonical)) {
+    return true;
+  }
+  return SENSITIVE_DOMAIN_PATTERN.test(canonical) || SENSITIVE_DOMAIN_PATTERN.test(raw);
 }

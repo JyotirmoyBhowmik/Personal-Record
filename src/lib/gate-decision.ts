@@ -1,5 +1,4 @@
 import {
-  LEGACY_SESSION_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   sanitizeRedirectPath,
   verifySessionToken,
@@ -150,10 +149,7 @@ export function checkGateEnvironmentConfig(
   };
 }
 
-export function renderServiceNotConfigured503Html(missingNames: string[]): string {
-  const safeList = missingNames
-    .map((n) => `<li><code>${n.replace(/[^A-Z0-9_]/g, '')}</code></li>`)
-    .join('');
+export function renderServiceNotConfigured503Html(): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -199,25 +195,13 @@ export function renderServiceNotConfigured503Html(missingNames: string[]): strin
     }
     h1 { margin: 0 0 8px; font-size: 20px; font-weight: 700; }
     p { margin: 0 0 14px; font-size: 14px; line-height: 1.55; color: #94a3b8; }
-    ul {
-      margin: 0;
-      padding: 12px 16px 12px 32px;
-      background: #0b1120;
-      border: 1px solid #1e293b;
-      border-radius: 8px;
-      color: #cbd5e1;
-      font-size: 13px;
-    }
-    li + li { margin-top: 6px; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f87171; }
   </style>
 </head>
 <body>
   <main class="card">
     <span class="badge">HTTP 503 · Fail-Closed Gate</span>
     <h1>Service not configured</h1>
-    <p>This deployment is locked because required security environment variables are missing or malformed:</p>
-    <ul>${safeList || '<li><code>GATE_RUNTIME_ERROR</code></li>'}</ul>
+    <p>This deployment is locked because required server security configuration is missing or invalid. Inspect server logs for details.</p>
   </main>
 </body>
 </html>`;
@@ -229,8 +213,8 @@ export interface LockScreenRenderOptions {
   isSubnetLocked?: boolean;
   errorCode?: string | null;
   attemptsLeft?: number | null;
-  sitePasswordHint?: string | null;
   siteName?: string | null;
+  scriptNonce?: string | null;
 }
 
 /**
@@ -476,14 +460,9 @@ export function renderStandaloneLockHtml(options: LockScreenRenderOptions = {}):
         ${scope === 'admin' ? 'Verify Admin Session' : 'Unlock Workspace'}
       </button>
     </form>
-    ${
-      !isLocked && scope === 'site' && options.sitePasswordHint?.trim()
-        ? `<div class="footer-note" style="color:#94a3b8;margin-top:12px;">Password hint: ${escapeAttr(options.sitePasswordHint.trim())}</div>`
-        : ''
-    }
     <div class="footer-note">Protected by zero-trust session gate &amp; /24 · /64 subnet lockout</div>
   </main>
-  <script>
+  <script${options.scriptNonce ? ` nonce="${escapeAttr(options.scriptNonce)}"` : ''}>
     (function(){
       var b = document.getElementById('pr-toggle');
       var i = document.getElementById('pr-pass');
@@ -506,8 +485,8 @@ export interface GateDecisionDependencies {
   isSessionActiveInDb?: (sessionId: string) => Promise<boolean>;
   isIpBlockedInDb?: (clientIp: string) => Promise<boolean>;
   isPublicBookingEnabledInDb?: () => Promise<boolean>;
-  getSitePasswordHint?: () => Promise<string>;
   getClientIp?: (headers: Headers) => string;
+  scriptNonce?: string;
   logger?: { error: (...args: unknown[]) => void };
 }
 
@@ -520,7 +499,7 @@ export type GateDecisionAction =
   | { action: 'redirect_permanent'; status: 301; location: string }
   | { action: 'unauthorized_401'; status: 401; error: string }
   | { action: 'forbidden_403'; status: 403; isApi: boolean; error: string }
-  | { action: 'service_unconfigured_503'; status: 503; isApi: boolean; missingEnvNames: string[]; html: string };
+  | { action: 'service_unconfigured_503'; status: 503; isApi: boolean; html: string };
 
 function isAssetOrApiPath(pathname: string): boolean {
   if (
@@ -585,8 +564,7 @@ export async function evaluateGateDecision(
         action: 'service_unconfigured_503',
         status: 503,
         isApi,
-        missingEnvNames: envCheck.missingOrMalformed,
-        html: renderServiceNotConfigured503Html(envCheck.missingOrMalformed),
+        html: renderServiceNotConfigured503Html(),
       };
     }
 
@@ -704,10 +682,6 @@ export async function evaluateGateDecision(
       const errorCode = isBlocked ? 'locked' : params.get('error');
       const rawAttempts = params.get('attempts');
       const attemptsLeft = rawAttempts !== null && rawAttempts !== '' ? Number(rawAttempts) : null;
-      const sitePasswordHint =
-        !isBlocked && scope === 'site' && deps.getSitePasswordHint
-          ? await deps.getSitePasswordHint().catch(() => '')
-          : '';
 
       return {
         action: 'render_lock',
@@ -718,7 +692,7 @@ export async function evaluateGateDecision(
           isSubnetLocked: isBlocked,
           errorCode,
           attemptsLeft,
-          sitePasswordHint,
+          scriptNonce: deps.scriptNonce,
         }),
       };
     }
@@ -773,8 +747,7 @@ export async function evaluateGateDecision(
       action: 'service_unconfigured_503',
       status: 503,
       isApi,
-      missingEnvNames: ['GATE_RUNTIME_EXCEPTION'],
-      html: renderServiceNotConfigured503Html(['GATE_RUNTIME_EXCEPTION']),
+      html: renderServiceNotConfigured503Html(),
     };
   }
 }

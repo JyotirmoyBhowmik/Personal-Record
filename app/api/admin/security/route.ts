@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { executeSql } from '../../../../src/db/index';
 import { ensureDatabaseMigrated, unlockBlockedSubnet } from '../../../../src/db/migrate';
@@ -6,15 +5,16 @@ import { getEnvOnlyKeysStatus } from '../../../../src/lib/admin-settings';
 import { requireApiAccess } from '../../../../src/lib/api-guard';
 import {
   getSecurityGateConfig,
-  getSitePasswordHint,
-  hashPassword,
   isSensitiveUnlockCodeConfigured,
   setSensitiveUnlockCode,
-  setSitePasswordHint,
   verifyAdminStepUp,
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
-import type { IngestDeviceTokenRecord } from '../../ingest/[endpoint]/route';
+import {
+  mintIngestTokenServer,
+  revokeIngestTokenById,
+  type IngestEndpointScope,
+} from '../../../../src/lib/ingest-tokens';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -33,7 +33,6 @@ export async function GET(request: NextRequest) {
   await ensureDatabaseMigrated();
   const [
     config,
-    sitePasswordHint,
     sensitiveUnlockConfigured,
     allowlistRes,
     blocksRes,
@@ -41,10 +40,10 @@ export async function GET(request: NextRequest) {
     attemptsRes,
     sessionsRes,
     devicesRes,
+    migratedRes,
   ] =
     await Promise.all([
       getSecurityGateConfig(),
-      getSitePasswordHint(),
       isSensitiveUnlockCodeConfigured(),
       executeSql<{ subnet: string; label: string | null; created_at: string }>(
         'select subnet::text as subnet, label, created_at from ip_allowlist order by created_at desc',
@@ -87,25 +86,39 @@ export async function GET(request: NextRequest) {
       }>(
         'select id, is_admin, ip::text as ip, user_agent, created_at, expires_at, revoked_at from sessions order by created_at desc limit 30',
       ),
+      executeSql<{
+        token_id: string;
+        label: string;
+        endpoint: string;
+        created_at: string;
+      }>(
+        `select token_id::text as token_id, label, endpoint, created_at
+         from ingest_tokens
+         where revoked_at is null
+         order by created_at desc`,
+      ),
       executeSql<{ value: string | null }>(
-        'select value from app_settings where key = $1 limit 1',
-        ['security.ingest_device_tokens'],
+        `select value from app_settings where key = 'security.migrated_ingest_tokens_once' limit 1`,
       ),
     ]);
 
-  let ingestDevices: Array<Omit<IngestDeviceTokenRecord, 'tokenHash'>> = [];
-  try {
-    const parsed = JSON.parse(devicesRes.rows[0]?.value || '[]') as IngestDeviceTokenRecord[];
-    if (Array.isArray(parsed)) {
-      ingestDevices = parsed.map(({ id, label, endpoint, createdAt }) => ({
-        id,
-        label,
-        endpoint,
-        createdAt,
-      }));
+  const ingestDevices = devicesRes.rows.map((d) => ({
+    id: d.token_id,
+    label: d.label,
+    endpoint: d.endpoint,
+    createdAt: d.created_at,
+  }));
+
+  let migratedIngestTokens: unknown[] = [];
+  const migratedRaw = migratedRes.rows[0]?.value;
+  if (migratedRaw) {
+    try {
+      const parsed = JSON.parse(migratedRaw);
+      if (Array.isArray(parsed)) migratedIngestTokens = parsed;
+    } catch {
+      migratedIngestTokens = [];
     }
-  } catch {
-    ingestDevices = [];
+    await executeSql(`delete from app_settings where key = 'security.migrated_ingest_tokens_once'`);
   }
 
   return NextResponse.json(
@@ -113,7 +126,6 @@ export async function GET(request: NextRequest) {
       ok: true,
       currentSessionId: session.sid,
       config,
-      sitePasswordHint,
       sensitiveUnlockConfigured,
       envOnlyKeys: getEnvOnlyKeysStatus(),
       ipAllowlist: allowlistRes.rows,
@@ -122,6 +134,7 @@ export async function GET(request: NextRequest) {
       recentAttempts: attemptsRes.rows,
       activeSessions: sessionsRes.rows,
       ingestDevices,
+      ...(migratedIngestTokens.length > 0 ? { migratedIngestTokens } : {}),
     },
     { headers: { 'Cache-Control': 'no-store' } },
   );
@@ -249,35 +262,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, sensitiveUnlockConfigured: true });
   }
 
-  if (action === 'set-site-password-hint') {
-    const hint = typeof body.hint === 'string' ? body.hint : '';
-    const stepUp = await verifyAdminStepUp({
-      sessionId,
-      password: stepUpPassword,
-      rawIp: ip,
-      userAgent: request.headers.get('user-agent'),
-      action: 'security.set_site_password_hint',
-      target: 'site_password_hint',
-    });
-    if (!stepUp.ok) {
-      return NextResponse.json(
-        {
-          error: stepUp.error || 'Step-up re-authentication required to update site password hint.',
-          code: stepUp.code || 'STEP_UP_REQUIRED',
-          requiresStepUp: true,
-          isLocked: stepUp.isLocked,
-          attemptsLeft: stepUp.attemptsLeft,
-        },
-        { status: stepUp.status ?? 403, headers: { 'Cache-Control': 'no-store' } },
-      );
-    }
-    const res = await setSitePasswordHint({ hint, ip });
-    if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
-    }
-    return NextResponse.json({ ok: true, hint: res.hint });
-  }
-
   if (action === 'revoke-session') {
     const targetSessionId = String(body.sessionId || '').trim();
     if (!targetSessionId) {
@@ -385,48 +369,17 @@ export async function POST(request: NextRequest) {
   if (action === 'create-device-token') {
     const label = String(body.label || 'Homelab Agent').trim().slice(0, 80);
     const endpointRaw = String(body.endpoint || 'homelab-heartbeat');
-    const endpoint: IngestDeviceTokenRecord['endpoint'] =
+    const endpoint: IngestEndpointScope =
       endpointRaw === 'dr-readiness' || endpointRaw === 'all'
         ? endpointRaw
         : 'homelab-heartbeat';
 
-    const rawToken = `pr_dev_${crypto.randomBytes(24).toString('base64url')}`;
-    const tokenHash = await hashPassword(rawToken);
-    const newRecord: IngestDeviceTokenRecord = {
-      id: crypto.randomUUID(),
-      label,
-      endpoint,
-      tokenHash,
-      createdAt: new Date().toISOString(),
-    };
-
-    const existingRes = await executeSql<{ value: string | null }>(
-      'select value from app_settings where key = $1 limit 1',
-      ['security.ingest_device_tokens'],
-    );
-    let list: IngestDeviceTokenRecord[] = [];
-    try {
-      const parsed = JSON.parse(existingRes.rows[0]?.value || '[]');
-      if (Array.isArray(parsed)) list = parsed as IngestDeviceTokenRecord[];
-    } catch {
-      list = [];
-    }
-    list.push(newRecord);
-
-    await executeSql(
-      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
-       values ('security.ingest_device_tokens', $1, true, 'admin', now())
-       on conflict (key) do update set
-         value = excluded.value,
-         updated_by = excluded.updated_by,
-         updated_at = now()`,
-      [JSON.stringify(list)],
-    );
+    const minted = await mintIngestTokenServer({ label, endpoint });
 
     await writeDatabaseAuditLog({
       actor: 'admin',
       action: 'security.device_token_create',
-      target: newRecord.id,
+      target: minted.tokenId,
       meta: { label, endpoint },
       ip,
     });
@@ -434,38 +387,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       ok: true,
       device: {
-        id: newRecord.id,
-        label: newRecord.label,
-        endpoint: newRecord.endpoint,
-        createdAt: newRecord.createdAt,
+        id: minted.tokenId,
+        label,
+        endpoint,
+        createdAt: minted.createdAt,
       },
-      plaintextToken: rawToken,
+      plaintextToken: minted.plaintextToken,
     });
   }
 
   if (action === 'revoke-device-token') {
     const deviceId = String(body.deviceId || '').trim();
-    const existingRes = await executeSql<{ value: string | null }>(
-      'select value from app_settings where key = $1 limit 1',
-      ['security.ingest_device_tokens'],
-    );
-    let list: IngestDeviceTokenRecord[] = [];
-    try {
-      const parsed = JSON.parse(existingRes.rows[0]?.value || '[]');
-      if (Array.isArray(parsed)) list = parsed as IngestDeviceTokenRecord[];
-    } catch {
-      list = [];
-    }
-    const filtered = list.filter((d) => d.id !== deviceId);
-    await executeSql(
-      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
-       values ('security.ingest_device_tokens', $1, true, 'admin', now())
-       on conflict (key) do update set
-         value = excluded.value,
-         updated_by = excluded.updated_by,
-         updated_at = now()`,
-      [JSON.stringify(filtered)],
-    );
+    await revokeIngestTokenById(deviceId);
     await writeDatabaseAuditLog({
       actor: 'admin',
       action: 'security.device_token_revoke',

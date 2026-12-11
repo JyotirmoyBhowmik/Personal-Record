@@ -2,12 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { executeMultiStatementSql, executeSql } from './index';
+import { migrateLegacyIngestTokens, type MigratedIngestTokenNotice } from '../lib/ingest-tokens';
 
 export interface MigrationRunReport {
   applied: string[];
   reapplied: string[];
   totalFiles: number;
   seeded: boolean;
+  migratedIngestTokens?: MigratedIngestTokenNotice[];
 }
 
 const globalForMigration = globalThis as typeof globalThis & {
@@ -104,11 +106,19 @@ export async function runDatabaseMigrations(options?: {
     }
   }
 
+  let migratedIngestTokens: MigratedIngestTokenNotice[] = [];
+  try {
+    migratedIngestTokens = await migrateLegacyIngestTokens();
+  } catch {
+    // Non-fatal if tables are not present yet in isolated test subsets
+  }
+
   return {
     applied,
     reapplied,
     totalFiles: sqlFiles.length,
     seeded,
+    ...(migratedIngestTokens.length > 0 ? { migratedIngestTokens } : {}),
   };
 }
 

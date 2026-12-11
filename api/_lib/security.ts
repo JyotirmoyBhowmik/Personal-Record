@@ -1,31 +1,61 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import {
+  checkDatabaseRateLimit,
+  clearDatabaseRateLimitsForTests,
+} from '../../src/lib/rate-limit';
 
-// Sliding-window in-memory rate limiter for API routes and per-asset checks
-const buckets = new Map<string, number[]>();
-
-export function checkRateLimit(
+export async function checkRateLimit(
   clientKey: string,
   route: string,
   maxRequests = 30,
   windowMs = 60_000,
-): { allowed: boolean; retryAfterSec: number } {
-  const key = `${route}:${clientKey}`;
-  const now = Date.now();
-  const timestamps = (buckets.get(key) || []).filter((t) => now - t < windowMs);
-  if (timestamps.length >= maxRequests) {
-    const oldest = timestamps[0];
-    const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
-    buckets.set(key, timestamps);
-    return { allowed: false, retryAfterSec };
-  }
-  timestamps.push(now);
-  buckets.set(key, timestamps);
-  return { allowed: true, retryAfterSec: 0 };
+): Promise<{ allowed: boolean; retryAfterSec: number }> {
+  const res = await checkDatabaseRateLimit(clientKey, route, maxRequests, windowMs);
+  return { allowed: res.allowed, retryAfterSec: res.retryAfterSec };
 }
 
-export function clearRateLimitBucketsForTests(): void {
-  buckets.clear();
+export async function clearRateLimitBucketsForTests(): Promise<void> {
+  await clearDatabaseRateLimitsForTests();
+}
+
+/**
+ * Expands any valid IPv6 address (including embedded dotted IPv4 like `::ffff:127.0.0.1`)
+ * into 8 x 16-bit big-endian words (`0..0xffff`).
+ */
+function parseIpv6Hextets(rawIp: string): number[] | null {
+  let addr = rawIp.trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+  if (!net.isIPv6(addr)) return null;
+
+  // Convert trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1 or 64:ff9b::10.0.0.1) into 2 hex hextets
+  const lastColon = addr.lastIndexOf(':');
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes('.')) {
+    const v4 = addr.slice(lastColon + 1);
+    const octets = v4.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    addr = `${addr.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const dblIdx = addr.indexOf('::');
+  let head: string[] = [];
+  let tail: string[] = [];
+  if (dblIdx !== -1) {
+    const left = addr.slice(0, dblIdx);
+    const right = addr.slice(dblIdx + 2);
+    head = left ? left.split(':') : [];
+    tail = right ? right.split(':') : [];
+    const fillCount = 8 - (head.length + tail.length);
+    if (fillCount < 1) return null;
+    const expanded = [...head, ...Array(fillCount).fill('0'), ...tail];
+    return expanded.map((h) => parseInt(h, 16));
+  }
+  const parts = addr.split(':');
+  if (parts.length !== 8) return null;
+  return parts.map((h) => parseInt(h, 16));
 }
 
 export function isPrivateOrReservedIp(ip: string): boolean {
@@ -51,20 +81,43 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     if (a >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
     return false;
   }
-  if (net.isIPv6(normalized)) {
-    if (normalized === '::1' || normalized === '::' || normalized === '0:0:0:0:0:0:0:1') return true;
-    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // ULA fc00::/7 (includes fd00:ec2::254)
-    if (
-      normalized.startsWith('fe8') ||
-      normalized.startsWith('fe9') ||
-      normalized.startsWith('fea') ||
-      normalized.startsWith('feb')
-    ) {
-      return true; // fe80::/10 link-local
+
+  const words = parseIpv6Hextets(ip);
+  if (words) {
+    const isZeroPrefix5 = words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0;
+    // :: (unspecified) and ::1 (loopback)
+    if (isZeroPrefix5 && words[5] === 0 && words[6] === 0 && (words[7] === 0 || words[7] === 1)) {
+      return true;
     }
-    if (normalized.startsWith('ff')) return true; // multicast
-    if (normalized.startsWith('100::')) return true; // discard-only
-    if (normalized.startsWith('2001:db8')) return true; // documentation
+    // IPv4-mapped IPv6 (::ffff:0:0/96) — handles both dotted and hex forms like ::ffff:7f00:1
+    if (isZeroPrefix5 && words[5] === 0xffff) {
+      const v4 = `${words[6] >> 8}.${words[6] & 0xff}.${words[7] >> 8}.${words[7] & 0xff}`;
+      return isPrivateOrReservedIp(v4);
+    }
+    // IPv4-compatible IPv6 (::/96)
+    if (isZeroPrefix5 && words[5] === 0 && (words[6] !== 0 || words[7] > 1)) {
+      const v4 = `${words[6] >> 8}.${words[6] & 0xff}.${words[7] >> 8}.${words[7] & 0xff}`;
+      return isPrivateOrReservedIp(v4);
+    }
+    // NAT64 (64:ff9b::/96 and 64:ff9b:1::/48 local-use)
+    if (words[0] === 0x0064 && words[1] === 0xff9b) {
+      if (words[2] === 0 && words[3] === 0 && words[4] === 0 && words[5] === 0) return true;
+      if (words[2] === 0x0001) return true;
+    }
+    // 6to4 (2002::/16 — embeds IPv4 in words[1], words[2] or blocks whole 2002::/16 tunnel range)
+    if (words[0] === 0x2002) {
+      return true;
+    }
+    // ULA fc00::/7
+    if ((words[0] & 0xfe00) === 0xfc00) return true;
+    // Link-local fe80::/10
+    if ((words[0] & 0xffc0) === 0xfe80) return true;
+    // Multicast ff00::/8
+    if ((words[0] & 0xff00) === 0xff00) return true;
+    // Discard-only 100::/64
+    if (words[0] === 0x0100 && words[1] === 0 && words[2] === 0 && words[3] === 0) return true;
+    // Documentation 2001:db8::/32
+    if (words[0] === 0x2001 && words[1] === 0x0db8) return true;
     return false;
   }
   return true;

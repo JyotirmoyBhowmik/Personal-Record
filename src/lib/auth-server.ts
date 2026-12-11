@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { neon } from '@neondatabase/serverless';
 import {
-  LEGACY_SESSION_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   getConfiguredSessionMaxAgeSeconds,
   type SessionPayload,
@@ -21,7 +20,6 @@ export { deriveClientSubnet, normalizeInetIp };
 
 export const SENSITIVE_UNLOCK_TTL_MS = 5 * 60 * 1000; // 5 minutes idle
 export const SENSITIVE_UNLOCK_SETTING_KEY = 'security.sensitive_unlock_hash';
-export const SITE_PASSWORD_HINT_SETTING_KEY = 'security.site_password_hint';
 
 export function generateCsrfToken(): string {
   return crypto.randomBytes(32).toString('base64url');
@@ -120,40 +118,10 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   }
 }
 
-function hasExternalDatabaseUrl(): boolean {
-  return getNeonDatabaseUrl() !== null;
-}
-
-async function getClaimedBootstrapHash(): Promise<string | null> {
-  if (globalForAuth.__PR_CLAIMED_PASSWORD_HASH__) {
-    return globalForAuth.__PR_CLAIMED_PASSWORD_HASH__;
-  }
-  if (!hasExternalDatabaseUrl()) {
-    return globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ ?? null;
-  }
-  try {
-    await ensureDatabaseMigrated();
-    const res = await executeSql<{ value: string | null }>(
-      'select value from app_settings where key = $1 limit 1',
-      ['security.claimed_password_hash'],
-    );
-    const found = res.rows[0]?.value ?? null;
-    if (found) {
-      globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = found;
-      return found;
-    }
-  } catch {
-    // Fall back to in-memory state if DB is temporarily unreachable
-  }
-  return globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ ?? null;
-}
-
 export interface GateStatus {
   envConfigured: boolean;
   adminConfigured: boolean;
-  claimedConfigured: boolean;
   gateConfigured: boolean;
-  needsFirstRunSetup: boolean;
 }
 
 export async function getPasswordGateStatus(): Promise<GateStatus> {
@@ -162,67 +130,11 @@ export async function getPasswordGateStatus(): Promise<GateStatus> {
   const envAdmin =
     process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim() || '';
   const envConfigured = Boolean(envSite || envAdmin);
-  const claimed = envConfigured ? null : await getClaimedBootstrapHash();
-  const claimedConfigured = Boolean(claimed);
-  const gateConfigured = envConfigured || claimedConfigured;
   return {
     envConfigured,
     adminConfigured: Boolean(envAdmin),
-    claimedConfigured,
-    gateConfigured,
-    needsFirstRunSetup: !gateConfigured,
+    gateConfigured: envConfigured,
   };
-}
-
-/**
- * One-time atomic bootstrap setup when neither SITE_PASSWORD_HASH nor
- * ADMIN_PASSWORD_HASH is configured in environment variables yet.
- * Permanently locks once claimed or whenever env hashes are set.
- */
-export async function claimFirstRunPassword(
-  password: string,
-): Promise<{ ok: boolean; error?: string }> {
-  const status = await getPasswordGateStatus();
-  if (status.gateConfigured) {
-    return { ok: false, error: 'Password gate is already configured.' };
-  }
-
-  let hashed: string;
-  try {
-    hashed = await hashPassword(password);
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Invalid password.' };
-  }
-
-  if (!hasExternalDatabaseUrl()) {
-    if (globalForAuth.__PR_CLAIMED_PASSWORD_HASH__) {
-      return { ok: false, error: 'Password gate was already claimed.' };
-    }
-    globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = hashed;
-    return { ok: true };
-  }
-
-  try {
-    await ensureDatabaseMigrated();
-    const res = await executeSql<{ key: string }>(
-      `insert into app_settings (key, value, is_secret, updated_by)
-       values ($1, $2, true, 'first_run_claim')
-       on conflict (key) do nothing
-       returning key`,
-      ['security.claimed_password_hash', hashed],
-    );
-    if (res.rowCount === 0) {
-      return { ok: false, error: 'Password gate was already claimed.' };
-    }
-    globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = hashed;
-    return { ok: true };
-  } catch {
-    if (globalForAuth.__PR_CLAIMED_PASSWORD_HASH__) {
-      return { ok: false, error: 'Password gate was already claimed.' };
-    }
-    globalForAuth.__PR_CLAIMED_PASSWORD_HASH__ = hashed;
-    return { ok: true };
-  }
 }
 
 function timingSafeMatchPlaintext(input: string, expected: string): boolean {
@@ -261,14 +173,6 @@ export async function authenticateGatePassword(
     return { ok: true, role: 'user' };
   }
 
-  if (envAdmin || envSite) {
-    return { ok: false };
-  }
-
-  const claimed = await getClaimedBootstrapHash();
-  if (claimed && (await verifyPassword(password, claimed))) {
-    return { ok: true, role: 'admin' };
-  }
   return { ok: false };
 }
 
@@ -454,13 +358,6 @@ export async function authenticateSitePasswordOnly(
   if (envSite) {
     return (await verifyEnvCredential(password, envSite)) ? { ok: true, role: 'user' } : { ok: false };
   }
-  if (envAdmin) {
-    return { ok: false };
-  }
-  const claimed = await getClaimedBootstrapHash();
-  if (claimed && (await verifyPassword(password, claimed))) {
-    return { ok: true, role: 'admin' };
-  }
   return { ok: false };
 }
 
@@ -530,16 +427,6 @@ export async function verifyAdminPasswordCredential(password: string): Promise<b
     process.env.ADMIN_PASSWORD_HASH?.trim() || process.env.ADMIN_PASSWORD?.trim() || '';
   if (envAdmin) {
     return verifyEnvCredential(password, envAdmin);
-  }
-  const envSite =
-    process.env.SITE_PASSWORD_HASH?.trim() || process.env.SITE_PASSWORD?.trim() || '';
-  if (envSite) {
-    // Fail closed: never allow site password to masquerade as admin credential when SITE_PASSWORD_HASH is set.
-    return false;
-  }
-  const claimed = await getClaimedBootstrapHash();
-  if (claimed) {
-    return verifyPassword(password, claimed);
   }
   return false;
 }
@@ -1214,43 +1101,6 @@ export async function lockSensitiveModules(
   });
 }
 
-export async function getSitePasswordHint(): Promise<string> {
-  await ensureDatabaseMigrated();
-  const res = await executeSql<{ value: string | null }>(
-    'select value from app_settings where key = $1 limit 1',
-    [SITE_PASSWORD_HINT_SETTING_KEY],
-  );
-  return res.rows[0]?.value?.trim() || '';
-}
-
-export async function setSitePasswordHint(params: {
-  hint: string;
-  ip?: string | null;
-}): Promise<{ ok: true; hint: string } | { ok: false; error: string }> {
-  await ensureDatabaseMigrated();
-  const cleanHint = typeof params.hint === 'string' ? params.hint.trim() : '';
-  if (cleanHint.length > 160) {
-    return { ok: false, error: 'Password hint must be at most 160 characters.' };
-  }
-  if (cleanHint && (await authenticateSitePasswordOnly(cleanHint)).ok) {
-    return { ok: false, error: 'Site password hint cannot be identical to the site password.' };
-  }
-  await executeSql(
-    `insert into app_settings (key, value, is_secret, updated_by, updated_at)
-     values ($1, $2, false, 'admin', now())
-     on conflict (key) do update set value = excluded.value, updated_at = now()`,
-    [SITE_PASSWORD_HINT_SETTING_KEY, cleanHint],
-  );
-  await writeDatabaseAuditLog({
-    actor: 'admin',
-    action: 'security.site_hint_updated',
-    target: 'site_password_hint',
-    meta: { configured: Boolean(cleanHint) },
-    ip: params.ip ? normalizeInetIp(params.ip) : null,
-  });
-  return { ok: true, hint: cleanHint };
-}
-
 export async function getModuleOverridesServer(): Promise<Record<string, ModuleOverrideEntry>> {
   await ensureDatabaseMigrated();
   const res = await executeSql<{ value: string | null }>(
@@ -1399,10 +1249,7 @@ export function extractCookieValue(cookieHeader: string | null, name: string): s
 }
 
 export function extractSessionTokenFromCookieHeader(cookieHeader: string | null): string | null {
-  return (
-    extractCookieValue(cookieHeader, SESSION_COOKIE_NAME) ??
-    extractCookieValue(cookieHeader, LEGACY_SESSION_COOKIE_NAME)
-  );
+  return extractCookieValue(cookieHeader, SESSION_COOKIE_NAME);
 }
 
 export async function verifyRequestSession(headers: Headers): Promise<SessionPayload | null> {
@@ -1492,60 +1339,8 @@ export async function verifyDatabaseSession(
     };
   }
 
-  // If password gate is enforced, a missing or legacy cookie without a valid DB session row is rejected.
-  if (isGateEnforcedInEnv()) {
-    return null;
-  }
-
-  // Open preview mode: ensure and verify an active preview session row in `sessions`
-  if (globalForAuth.__PR_PREVIEW_SESSION_ID__) {
-    const check = await executeSql<{ id: string; is_admin: boolean; csrf_token: string | null }>(
-      `select id, is_admin, csrf_token
-       from sessions
-       where id = $1::uuid
-         and revoked_at is null
-         and expires_at > now()
-       limit 1`,
-      [globalForAuth.__PR_PREVIEW_SESSION_ID__],
-    );
-    if (check.rows[0]) {
-      let csrfToken = check.rows[0].csrf_token?.trim() || '';
-      if (!csrfToken) {
-        csrfToken = generateCsrfToken();
-        await executeSql('update sessions set csrf_token = $2 where id = $1::uuid', [
-          check.rows[0].id,
-          csrfToken,
-        ]);
-      }
-      return {
-        id: check.rows[0].id,
-        role: check.rows[0].is_admin ? 'admin' : 'user',
-        isAdmin: Boolean(check.rows[0].is_admin),
-        csrfToken,
-      };
-    }
-  }
-
-  const ip = normalizeInetIp(rawIp);
-  const expiresAt = new Date(
-    Date.now() + getConfiguredSessionMaxAgeSeconds() * 1000,
-  ).toISOString();
-  const previewCsrf = generateCsrfToken();
-  const created = await executeSql<{ id: string; is_admin: boolean; csrf_token: string | null }>(
-    `insert into sessions (is_admin, csrf_token, ip, user_agent, expires_at)
-     values (true, $1, $2::inet, $3, $4::timestamptz)
-     returning id, is_admin, csrf_token`,
-    [previewCsrf, ip, headers.get('user-agent') ?? 'preview-client', expiresAt],
-  );
-  const row = created.rows[0];
-  if (!row) return null;
-  globalForAuth.__PR_PREVIEW_SESSION_ID__ = row.id;
-  return {
-    id: row.id,
-    role: 'admin',
-    isAdmin: Boolean(row.is_admin),
-    csrfToken: row.csrf_token || previewCsrf,
-  };
+  // Never mint an unauthenticated or preview admin session without a valid password & DB session row.
+  return null;
 }
 
 /**

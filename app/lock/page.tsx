@@ -4,12 +4,8 @@ import { redirect } from 'next/navigation';
 import { isPasswordGateEnforced } from '../../proxy';
 import { isDatabaseRuntimeReady, isDatabaseUnavailableError } from '../../src/db/index';
 import { getResolvedSiteBranding } from '../../src/lib/admin-settings';
+import { isDatabaseIpBlocked } from '../../src/lib/auth-server';
 import {
-  getPasswordGateStatus,
-  isDatabaseIpBlocked,
-} from '../../src/lib/auth-server';
-import {
-  LEGACY_SESSION_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   sanitizeRedirectPath,
   verifySessionToken,
@@ -35,9 +31,7 @@ export default async function LockPage({
   }
 
   const [cookieStore, reqHeaders] = await Promise.all([cookies(), headers()]);
-  const token =
-    cookieStore.get(SESSION_COOKIE_NAME)?.value ??
-    cookieStore.get(LEGACY_SESSION_COOKIE_NAME)?.value;
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   const existingSession = await verifySessionToken(token);
   if (existingSession && (scope !== 'admin' || existingSession.role === 'admin')) {
     redirect(nextPath);
@@ -45,18 +39,15 @@ export default async function LockPage({
 
   const clientIp = getTrustedClientIp(reqHeaders);
   let dbUnavailable = !isDatabaseRuntimeReady();
-  let gate = { needsFirstRunSetup: false };
   let blocked = false;
   let siteName = process.env.SITE_NAME?.trim() || 'Personal Hub';
 
   if (!dbUnavailable) {
     try {
-      const [g, b, branding] = await Promise.all([
-        getPasswordGateStatus(),
+      const [b, branding] = await Promise.all([
         isDatabaseIpBlocked(clientIp),
         getResolvedSiteBranding(reqHeaders),
       ]);
-      gate = g;
       blocked = b;
       siteName = branding.siteName;
     } catch (err) {
@@ -70,7 +61,6 @@ export default async function LockPage({
 
   return (
     <LockClient
-      needsFirstRunSetup={gate.needsFirstRunSetup}
       nextPath={nextPath}
       isSubnetLocked={blocked}
       scope={scope}

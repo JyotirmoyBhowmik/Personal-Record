@@ -102,52 +102,52 @@ describe('Versioned Backup Export & Non-Destructive Import Preview', () => {
   it('previews added, updated, and skipped items WITHOUT modifying local IndexedDB', async () => {
     // Seed backup source
     await saveModuleData('subscriptions', [{ id: '1', name: 'Netflix', amount: 649 }]);
-    await saveModuleData('home-maintenance', [{ id: 'a1', name: 'RO Filter' }]);
+    await saveModuleData('kitchen', [{ id: 'a1', name: 'Basmati Rice' }]);
     await saveModuleData('fd-sip-ladder', [{ id: 'fd1', institution: 'SBI' }]);
     const backupJson = await exportVersionedBackup();
 
     // Mutate local state so we have:
     // - subscriptions: identical -> skipped
-    // - home-maintenance: different -> updated
+    // - kitchen: different -> updated
     // - fd-sip-ladder: missing locally -> added
     await db.moduleStates.delete('fd-sip-ladder');
-    await saveModuleData('home-maintenance', [{ id: 'a1', name: 'RO Filter (Local Edit)' }]);
+    await saveModuleData('kitchen', [{ id: 'a1', name: 'Basmati Rice (Local Edit)' }]);
 
     const preview = await previewBackupImport(backupJson);
 
     const byId = Object.fromEntries(preview.modules.map((m) => [m.id, m.status]));
     expect(byId['subscriptions']).toBe('skipped');
-    expect(byId['home-maintenance']).toBe('updated');
+    expect(byId['kitchen']).toBe('updated');
     expect(byId['fd-sip-ladder']).toBe('added');
 
     // Confirm preview did NOT overwrite local data silently
-    const localMaintenance = await db.moduleStates.get('home-maintenance');
-    expect((localMaintenance?.data as Array<{ name: string }>)[0].name).toBe('RO Filter (Local Edit)');
+    const localKitchen = await db.moduleStates.get('kitchen');
+    expect((localKitchen?.data as Array<{ name: string }>)[0].name).toBe('Basmati Rice (Local Edit)');
     expect(await db.moduleStates.get('fd-sip-ladder')).toBeUndefined();
   });
 
   it('respects add-only vs merge strategies on confirmed import', async () => {
-    await saveModuleData('home-maintenance', [{ id: 'a1', name: 'From Backup' }]);
+    await saveModuleData('kitchen', [{ id: 'a1', name: 'From Backup' }]);
     await saveModuleData('fd-sip-ladder', [{ id: 'fd1', institution: 'HDFC' }]);
     const backupJson = await exportVersionedBackup();
 
     await db.moduleStates.delete('fd-sip-ladder');
-    await saveModuleData('home-maintenance', [{ id: 'a1', name: 'Keep Local' }]);
+    await saveModuleData('kitchen', [{ id: 'a1', name: 'Keep Local' }]);
 
     const preview = await previewBackupImport(backupJson);
 
-    // 1. Add-only strategy must add fd-sip-ladder and preserve local home-maintenance
+    // 1. Add-only strategy must add fd-sip-ladder and preserve local kitchen
     const addOnlyRes = await applyBackupImport(preview, 'add-only');
     expect(addOnlyRes.added).toBeGreaterThanOrEqual(1);
     expect(addOnlyRes.updated).toBe(0);
     expect(await db.moduleStates.get('fd-sip-ladder')).toBeDefined();
-    expect(((await db.moduleStates.get('home-maintenance'))?.data as Array<{ name: string }>)[0].name).toBe('Keep Local');
+    expect(((await db.moduleStates.get('kitchen'))?.data as Array<{ name: string }>)[0].name).toBe('Keep Local');
 
     // 2. Merge strategy updates changed datasets explicitly
     const preview2 = await previewBackupImport(backupJson);
     const mergeRes = await applyBackupImport(preview2, 'merge');
     expect(mergeRes.updated).toBeGreaterThanOrEqual(1);
-    expect(((await db.moduleStates.get('home-maintenance'))?.data as Array<{ name: string }>)[0].name).toBe('From Backup');
+    expect(((await db.moduleStates.get('kitchen'))?.data as Array<{ name: string }>)[0].name).toBe('From Backup');
   });
 
   it('includes Notes Vault entries in global backup keeping sensitive fields encrypted', async () => {
