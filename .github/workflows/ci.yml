@@ -32,6 +32,9 @@ jobs:
       - name: TypeScript type-check & lint
         run: npm run lint
 
+      - name: Route registry & access-level check
+        run: npm run verify:routes
+
       - name: Database migration dry-run (embedded test PostgreSQL or preview branch)
         env:
           PR_ALLOW_PGLITE: ${{ secrets.NEON_BRANCH_DATABASE_URL == '' && '1' || '' }}

@@ -47,7 +47,7 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
     findRegistryEntryByRouteOrId(moduleId) ?? findRegistryEntryByRouteOrId(location.pathname);
   const targetGroup = registryEntry ? TARGET_GROUPS_BY_ID[registryEntry.group] : undefined;
 
-  const { level2Status, unlockSensitiveModules, pinnedIds, togglePinModule } = useApp();
+  const { level2Status, unlockSensitiveModules, pinnedIds, togglePinModule, featureFlags } = useApp();
   const [showHelp, setShowHelp] = useState(false);
   const [showLinksTags, setShowLinksTags] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -57,6 +57,7 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
   const fileRef = useRef<HTMLInputElement>(null);
 
   const canonicalId = registryEntry?.id ?? moduleId;
+  const flagState = featureFlags[canonicalId] ?? featureFlags[moduleId] ?? 'enabled';
   const isFavorite = pinnedIds.includes(canonicalId) || pinnedIds.includes(moduleId);
 
   useEffect(() => {
@@ -231,9 +232,19 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
               )}
             </nav>
 
-            <div className="mt-1.5 flex items-center gap-2.5">
+            <div className="mt-1.5 flex items-center gap-2.5 flex-wrap">
               {Icon && <Icon className="h-5 w-5 text-primary shrink-0" aria-hidden="true" />}
               <h1 className="text-2xl font-bold tracking-tight text-foreground">{title}</h1>
+              {flagState === 'beta' && (
+                <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                  Beta
+                </span>
+              )}
+              {flagState === 'hidden' && (
+                <span className="rounded border border-border bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                  Hidden by Feature Flag
+                </span>
+              )}
             </div>
             <p className="mt-1 text-sm text-muted-foreground max-w-2xl">{description}</p>
           </div>
@@ -435,7 +446,7 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
           )}
         </Card>
       ) : (
-        children
+        <div data-sensitive-module={sensitive ? 'true' : 'false'}>{children}</div>
       )}
     </div>
   );

@@ -14,6 +14,10 @@ import {
   enqueueDigestEmailServer,
   syncInAppNotificationsFromRemindersServer,
 } from '../../../../src/lib/notifications-centre';
+import {
+  runMonthlyBackupRestoreTestServer,
+  runScheduledBackupServer,
+} from '../../../../src/lib/scheduled-backups';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -77,6 +81,32 @@ async function handleCronRequest(
         executedAt: new Date().toISOString(),
       },
       { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  if (taskName === 'backup-scheduled') {
+    const run = await runScheduledBackupServer({ runType: 'scheduled', ip });
+    return NextResponse.json(
+      {
+        ok: run.status === 'success',
+        task: 'backup-scheduled',
+        run,
+        executedAt: new Date().toISOString(),
+      },
+      { status: run.status === 'success' ? 200 : 500, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  if (taskName === 'backup-restore-test') {
+    const restoreTest = await runMonthlyBackupRestoreTestServer({ actor: 'cron', ip });
+    return NextResponse.json(
+      {
+        ok: restoreTest.status === 'passed',
+        task: 'backup-restore-test',
+        restoreTest,
+        executedAt: new Date().toISOString(),
+      },
+      { status: restoreTest.status === 'passed' ? 200 : 500, headers: { 'Cache-Control': 'no-store' } },
     );
   }
 

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { executeSql, isDatabaseUnavailableError, isNeonConfigured } from '../../../src/db/index';
 import { ensureDatabaseMigrated } from '../../../src/db/migrate';
 import { requireApiAccess } from '../../../src/lib/api-guard';
+import { getDbObservabilitySnapshot } from '../../../src/lib/observability';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -64,6 +65,7 @@ export async function GET(request: NextRequest) {
         dbConnected: true,
         dbDriver: isNeonConfigured() ? 'neon-postgres' : 'pglite-test',
         dbLatencyMs,
+        latencyMetrics: getDbObservabilitySnapshot(),
         schemaVersion,
         lastCronRun,
         outboxBacklog: {

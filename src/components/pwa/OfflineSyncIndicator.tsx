@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
   listOfflineQueue,
   resolveOfflineConflict,
 } from '../../lib/offline-sync';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useOnlineStatus } from '../../hooks/usePWAInstall';
 import { Button } from '../ui/primitives';
 
@@ -28,6 +29,13 @@ export const OfflineSyncIndicator: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [fieldChoices, setFieldChoices] = useState<Record<string, Record<string, 'server' | 'mine'>>>({});
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus({
+    open,
+    containerRef: dialogRef,
+    onClose: () => setOpen(false),
+  });
 
   const refreshCounts = useCallback(async () => {
     const [q, c] = await Promise.all([listOfflineQueue(), listOfflineConflicts()]);
@@ -121,7 +129,7 @@ export const OfflineSyncIndicator: React.FC = () => {
           setOpen(true);
           void refreshCounts();
         }}
-        className={`inline-flex h-10 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+        className={`inline-flex h-11 min-w-[44px] sm:min-w-0 sm:h-10 items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
           hasConflicts
             ? 'border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300'
             : !isOnline || hasQueued
@@ -162,6 +170,7 @@ export const OfflineSyncIndicator: React.FC = () => {
           onClick={() => setOpen(false)}
         >
           <div
+            ref={dialogRef}
             className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-xl border border-border bg-card shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
@@ -181,7 +190,7 @@ export const OfflineSyncIndicator: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
                 aria-label="Close sync panel"
               >
                 <X className="h-4 w-4" />

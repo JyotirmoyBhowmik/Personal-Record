@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, Home, RotateCcw } from 'lucide-react';
 import { Button, Card } from '../ui/primitives';
+import { reportClientError } from '../../lib/client-error-reporter';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -30,6 +31,10 @@ export class ErrorBoundary extends React.Component<
     // Log only non-sensitive error type/message for debugging
     const label = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     console.error('[Personal Record UI Boundary]', label);
+    void reportClientError(error, {
+      source: 'react.error_boundary',
+      route: typeof window !== 'undefined' ? window.location.pathname : '/',
+    });
   }
 
   handleReset = () => {

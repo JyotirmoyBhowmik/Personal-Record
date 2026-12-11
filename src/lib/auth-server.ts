@@ -181,6 +181,7 @@ export interface SecurityGateConfig {
   failureWindowMinutes: number;
   lockoutHours: number;
   sessionLifetimeHours: number;
+  idleLockMinutes: number;
   cronExceptionEnabled: boolean;
   ingestExceptionEnabled: boolean;
   publicBookingExceptionEnabled: boolean;
@@ -192,11 +193,36 @@ export const DEFAULT_SECURITY_GATE_CONFIG: SecurityGateConfig = {
   failureWindowMinutes: 60,
   lockoutHours: 24,
   sessionLifetimeHours: 12,
+  idleLockMinutes: 30,
   cronExceptionEnabled: true, // Requirement 8: default off except the first (/api/cron/*)
   ingestExceptionEnabled: false,
   publicBookingExceptionEnabled: false,
   icsFeedExceptionEnabled: false,
 };
+
+export function parseDeviceLabelFromUserAgent(userAgent?: string | null): string {
+  const ua = (userAgent || '').trim();
+  if (!ua) return 'Unknown device';
+  if (/playwright|headlesschrome/i.test(ua)) return 'Automated Browser';
+  if (/curl|httpie|node-fetch|undici/i.test(ua)) return 'CLI / API Client';
+
+  let browser = 'Browser';
+  if (/edg\//i.test(ua)) browser = 'Edge';
+  else if (/opr\/|opera/i.test(ua)) browser = 'Opera';
+  else if (/firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/chrome\/|crios\//i.test(ua)) browser = 'Chrome';
+  else if (/safari\//i.test(ua)) browser = 'Safari';
+
+  let os = 'Desktop';
+  if (/iphone/i.test(ua)) os = 'iPhone';
+  else if (/ipad/i.test(ua)) os = 'iPad';
+  else if (/android/i.test(ua)) os = 'Android';
+  else if (/mac os x|macintosh/i.test(ua)) os = 'macOS';
+  else if (/windows/i.test(ua)) os = 'Windows';
+  else if (/linux/i.test(ua)) os = 'Linux';
+
+  return `${browser} on ${os}`;
+}
 
 export async function getSecurityGateConfig(): Promise<SecurityGateConfig> {
   try {
@@ -208,6 +234,7 @@ export async function getSecurityGateConfig(): Promise<SecurityGateConfig> {
          'security.failure_window_minutes',
          'security.lockout_hours',
          'security.session_lifetime_hours',
+         'security.idle_lock_minutes',
          'security.exception_cron_enabled',
          'security.exception_ingest_enabled',
          'security.exception_booking_enabled',
@@ -232,6 +259,7 @@ export async function getSecurityGateConfig(): Promise<SecurityGateConfig> {
       failureWindowMinutes: parseNum('security.failure_window_minutes', 60, 1, 1440),
       lockoutHours: parseNum('security.lockout_hours', 24, 1, 168),
       sessionLifetimeHours: parseNum('security.session_lifetime_hours', 12, 1, 720),
+      idleLockMinutes: parseNum('security.idle_lock_minutes', 30, 0, 1440),
       cronExceptionEnabled: parseBool('security.exception_cron_enabled', true),
       ingestExceptionEnabled: parseBool('security.exception_ingest_enabled', false),
       publicBookingExceptionEnabled: parseBool('security.exception_booking_enabled', false),
@@ -395,11 +423,20 @@ export async function createDatabaseSessionOnLogin(params: {
     [ip, params.scope ?? 'site', params.userAgent ?? null],
   );
 
+  const deviceLabel = parseDeviceLabelFromUserAgent(params.userAgent);
   const sessionRes = await executeSql<{ id: string }>(
-    `insert into sessions (is_admin, csrf_token, sensitive_unlocked_until, admin_elevated_until, ip, user_agent, expires_at)
-     values ($1, $2, null, $3::timestamptz, $4::inet, $5, $6::timestamptz)
+    `insert into sessions (is_admin, csrf_token, sensitive_unlocked_until, admin_elevated_until, ip, user_agent, device_label, last_seen_at, expires_at)
+     values ($1, $2, null, $3::timestamptz, $4::inet, $5, $6, now(), $7::timestamptz)
      returning id`,
-    [params.role === 'admin', csrfToken, elevatedUntilIso, ip, params.userAgent ?? null, expiresAt],
+    [
+      params.role === 'admin',
+      csrfToken,
+      elevatedUntilIso,
+      ip,
+      params.userAgent ?? null,
+      deviceLabel,
+      expiresAt,
+    ],
   );
   const sid = sessionRes.rows[0]?.id ?? crypto.randomUUID();
 
@@ -1158,6 +1195,79 @@ export async function revokeDatabaseSession(
   }
 }
 
+export async function revokeAllSessionsServer(
+  rawIp?: string | null,
+  actor = 'user',
+): Promise<number> {
+  await ensureDatabaseMigrated();
+  const ip = rawIp ? normalizeInetIp(rawIp) : null;
+  const res = await executeSql(
+    `update sessions
+     set revoked_at = now(),
+         sensitive_unlocked_until = null,
+         admin_elevated_until = null
+     where revoked_at is null`,
+  );
+  await executeSql(
+    `delete from app_settings
+     where key like 'security.admin_elevation.%'
+        or key like 'security.level2_unlock.%'
+        or key like 'security.level2_throttle.%'`,
+  );
+  await writeDatabaseAuditLog({
+    actor,
+    action: 'auth.lock_now',
+    target: 'sessions',
+    meta: { revokedCount: res.rowCount ?? 0 },
+    ip,
+  });
+  return res.rowCount ?? 0;
+}
+
+export interface ActiveSessionView {
+  id: string;
+  deviceLabel: string;
+  ipMasked: string;
+  isAdmin: boolean;
+  isCurrent: boolean;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+}
+
+export async function listActiveSessionsForViewer(
+  currentSessionId: string,
+): Promise<ActiveSessionView[]> {
+  await ensureDatabaseMigrated();
+  const res = await executeSql<{
+    id: string;
+    is_admin: boolean;
+    ip: string | null;
+    user_agent: string | null;
+    device_label: string | null;
+    created_at: string;
+    last_seen_at: string | null;
+    expires_at: string;
+  }>(
+    `select id::text as id, is_admin, ip::text as ip, user_agent, device_label, created_at, last_seen_at, expires_at
+     from sessions
+     where revoked_at is null
+       and expires_at > now()
+     order by coalesce(last_seen_at, created_at) desc, created_at desc
+     limit 50`,
+  );
+  return res.rows.map((r) => ({
+    id: r.id,
+    deviceLabel: r.device_label?.trim() || parseDeviceLabelFromUserAgent(r.user_agent),
+    ipMasked: r.ip ? deriveClientSubnet(r.ip) : 'local',
+    isAdmin: Boolean(r.is_admin),
+    isCurrent: r.id === currentSessionId,
+    createdAt: r.created_at,
+    lastSeenAt: r.last_seen_at || r.created_at,
+    expiresAt: r.expires_at,
+  }));
+}
+
 /**
  * Appends an immutable audit entry to the Postgres `audit_log` table.
  */
@@ -1321,10 +1431,12 @@ export async function verifyDatabaseSession(
       id: string;
       is_admin: boolean;
       csrf_token: string | null;
+      last_seen_at: string | null;
+      device_label: string | null;
       expires_at: string;
       revoked_at: string | null;
     }>(
-      `select id, is_admin, csrf_token, expires_at, revoked_at
+      `select id, is_admin, csrf_token, last_seen_at, device_label, expires_at, revoked_at
        from sessions
        where id = $1::uuid
          and revoked_at is null
@@ -1343,6 +1455,18 @@ export async function verifyDatabaseSession(
         row.id,
         csrfToken,
       ]);
+    }
+    const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : 0;
+    if (!Number.isFinite(lastSeenMs) || Date.now() - lastSeenMs > 60_000) {
+      const ua = headers.get('user-agent');
+      const label = row.device_label?.trim() || parseDeviceLabelFromUserAgent(ua);
+      await executeSql(
+        `update sessions
+         set last_seen_at = now(),
+             device_label = coalesce(device_label, $2)
+         where id = $1::uuid`,
+        [row.id, label],
+      ).catch(() => {});
     }
     return {
       id: row.id,

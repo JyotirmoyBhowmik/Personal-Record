@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { requireAuthenticatedApiPost } from '../../../../src/lib/api-guard';
-import { revokeDatabaseSession } from '../../../../src/lib/auth-server';
+import { revokeAllSessionsServer, revokeDatabaseSession } from '../../../../src/lib/auth-server';
 import {
   buildClearSessionCookieHeader,
   isHttpsRequest,
@@ -15,11 +15,27 @@ export async function POST(request: NextRequest) {
     return guard.response;
   }
 
-  await revokeDatabaseSession(guard.session.sid, guard.ip);
+  let revokeAll = false;
+  try {
+    const contentType = request.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const body = (await request.json().catch(() => ({}))) as { revokeAll?: boolean };
+      revokeAll = body?.revokeAll === true;
+    }
+  } catch {
+    revokeAll = false;
+  }
+
+  let revokedCount = 1;
+  if (revokeAll) {
+    revokedCount = await revokeAllSessionsServer(guard.ip, 'user');
+  } else {
+    await revokeDatabaseSession(guard.session.sid, guard.ip);
+  }
 
   const secure = isHttpsRequest(request.headers, request.url);
   const res = NextResponse.json(
-    { ok: true, clearLocalCache: true },
+    { ok: true, revokedAll: revokeAll, revokedCount, clearLocalCache: true },
     {
       headers: {
         'Cache-Control': 'no-store',

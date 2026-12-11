@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
-import { getResolvedSiteBranding } from '../../../../src/lib/admin-settings';
+import { getResolvedSiteBranding, wrapSecretValueForStorage } from '../../../../src/lib/admin-settings';
 import { executeSql } from '../../../../src/db/index';
 import { previewOrCommitLegacyImport } from '../../../../src/db/import-tool';
 import { ensureDatabaseMigrated } from '../../../../src/db/migrate';
@@ -9,6 +9,11 @@ import { MODULE_TABLE_REGISTRY } from '../../../../src/db/schema';
 import { BACKUP_SCHEMA_VERSION } from '../../../../src/core/backup';
 import { requireApiAccess } from '../../../../src/lib/api-guard';
 import { verifyAdminStepUp, writeDatabaseAuditLog } from '../../../../src/lib/auth-server';
+import {
+  getScheduledBackupStatusServer,
+  runMonthlyBackupRestoreTestServer,
+  runScheduledBackupServer,
+} from '../../../../src/lib/scheduled-backups';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -126,6 +131,22 @@ function parseIncomingBackupObject(
   };
 }
 
+export async function GET(request: NextRequest) {
+  const guard = await requireApiAccess(request, {
+    level: 3,
+    requireCsrf: false,
+    routeKey: 'admin-backup-get',
+    maxPerMinute: 60,
+  });
+  if (!guard.ok) return guard.response;
+
+  const status = await getScheduledBackupStatusServer();
+  return NextResponse.json(
+    { ok: true, ...status },
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
+}
+
 export async function POST(request: NextRequest) {
   const guard = await requireApiAccess(request, {
     level: 3,
@@ -152,6 +173,68 @@ export async function POST(request: NextRequest) {
   const action = String(body.action || '');
   const stepUpPassword = typeof body.stepUpPassword === 'string' ? body.stepUpPassword : '';
   const passphrase = typeof body.passphrase === 'string' ? body.passphrase.trim() : '';
+
+  if (action === 'update-schedule') {
+    if (body.schedulePassphrase !== undefined) {
+      const nextPass = String(body.schedulePassphrase || '').trim();
+      if (nextPass && nextPass.length < 8) {
+        return NextResponse.json(
+          { error: 'Scheduled backup passphrase must be at least 8 characters.' },
+          { status: 400 },
+        );
+      }
+      if (nextPass) {
+        const encrypted = wrapSecretValueForStorage(nextPass);
+        await executeSql(
+          `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+           values ('backup.schedule_passphrase', $1, true, 'admin', now())
+           on conflict (key) do update set value = excluded.value, is_secret = true, updated_at = now()`,
+          [encrypted],
+        );
+      }
+    }
+    const boolPairs: Array<[string, unknown]> = [
+      ['backup.schedule_enabled', body.scheduleEnabled],
+      ['backup.email_notify_enabled', body.emailNotifyEnabled],
+      ['backup.monthly_restore_test_enabled', body.monthlyRestoreTestEnabled],
+    ];
+    for (const [key, val] of boolPairs) {
+      if (val !== undefined) {
+        await executeSql(
+          `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+           values ($1, $2, false, 'admin', now())
+           on conflict (key) do update set value = excluded.value, updated_at = now()`,
+          [key, String(Boolean(val))],
+        );
+      }
+    }
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'backup.schedule_updated',
+      target: 'app_settings',
+      ip,
+    });
+    const status = await getScheduledBackupStatusServer();
+    return NextResponse.json({ ok: true, ...status }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+
+  if (action === 'run-scheduled-now') {
+    const run = await runScheduledBackupServer({ runType: 'manual', ip });
+    const status = await getScheduledBackupStatusServer();
+    return NextResponse.json(
+      { ok: run.status === 'success', run, ...status },
+      { status: run.status === 'success' ? 200 : 400, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  if (action === 'run-restore-test') {
+    const testResult = await runMonthlyBackupRestoreTestServer({ actor: 'admin', ip });
+    const status = await getScheduledBackupStatusServer();
+    return NextResponse.json(
+      { ok: testResult.status === 'passed', restoreTest: testResult, ...status },
+      { status: testResult.status === 'passed' ? 200 : 400, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
 
   if (action === 'export') {
     const stepUp = await verifyAdminStepUp({

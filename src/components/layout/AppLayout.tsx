@@ -7,7 +7,10 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Eye,
+  EyeOff,
   Home,
+  Laptop,
   LayoutGrid,
   Lock,
   LogOut,
@@ -16,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   Sun,
   WifiOff,
   X,
@@ -34,12 +38,15 @@ import {
   getRegistrySections,
 } from '../../core/registry';
 import { useOnlineStatus, usePWAInstall } from '../../hooks/usePWAInstall';
+import { GlobalDialogFocusManager, useDialogFocus } from '../../hooks/useDialogFocus';
+import { getAdaptiveMobileNavModel } from '../../lib/mobile-navigation';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/primitives';
 import { CommandPalette, GlobalSearchInput } from './GlobalSearch';
 import { PwaUpdatePrompt } from './PwaUpdatePrompt';
 import { NotificationCentreButton } from '../notifications/NotificationCentreDrawer';
 import { OfflineSyncIndicator } from '../pwa/OfflineSyncIndicator';
+import { SessionsPrivacyModal } from '../privacy/SessionsPrivacyModal';
 
 const QuickAddNoteSheet = lazy(() =>
   import('../../modules/notes-vault/components/QuickAddNoteSheet').then((m) => ({
@@ -75,6 +82,13 @@ const ReceiptCaptureModal = lazy(() =>
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const iosDialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus({
+    open: showIOSGuide,
+    containerRef: iosDialogRef,
+    onClose: () => setShowIOSGuide(false),
+  });
 
   if (isInstalled) return null;
 
@@ -103,6 +117,7 @@ export const PWAInstallButton: React.FC = () => {
             onClick={() => setShowIOSGuide(false)}
           >
             <div
+              ref={iosDialogRef}
               className="w-full max-w-sm rounded-lg border border-border bg-card p-6"
               onClick={(e) => e.stopPropagation()}
             >
@@ -137,6 +152,9 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     dismissDexieImportSummary,
     retryDexieImport,
     logoutSite,
+    lockNow,
+    blurSensitiveValues,
+    toggleBlurSensitiveValues,
     refreshAuthSession,
     level2Status,
     lockSensitiveModules,
@@ -148,6 +166,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     focusGlobalSearch,
     mobileAddOpen,
     setMobileAddOpen,
+    featureFlags,
   } = useApp();
   const isOnline = useOnlineStatus();
   const location = useLocation();
@@ -161,7 +180,33 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const [quickKitchenOpen, setQuickKitchenOpen] = useState(false);
   const [quickHomeItemOpen, setQuickHomeItemOpen] = useState(false);
   const [receiptCaptureOpen, setReceiptCaptureOpen] = useState(false);
+  const [sessionsModalOpen, setSessionsModalOpen] = useState(false);
+  const mobileDrawerRef = useRef<HTMLDivElement>(null);
   const mobileSheetRef = useRef<HTMLDivElement>(null);
+
+  const adaptiveNav = useMemo(
+    () => getAdaptiveMobileNavModel(location.pathname),
+    [location.pathname],
+  );
+  const [mobileDrawerSection, setMobileDrawerSection] = useState<'all' | 'personal' | 'professional'>('all');
+
+  useEffect(() => {
+    if (mobileMenuOpen) {
+      setMobileDrawerSection(adaptiveNav.drawerDefaultSection);
+    }
+  }, [mobileMenuOpen, adaptiveNav.drawerDefaultSection]);
+
+  useDialogFocus({
+    open: mobileMenuOpen,
+    containerRef: mobileDrawerRef,
+    onClose: () => setMobileMenuOpen(false),
+  });
+
+  useDialogFocus({
+    open: mobileAddOpen,
+    containerRef: mobileSheetRef,
+    onClose: () => setMobileAddOpen(false),
+  });
 
   useEffect(() => {
     const onOpenReceipt = () => setReceiptCaptureOpen(true);
@@ -198,6 +243,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         if (quickWardrobeOpen) setQuickWardrobeOpen(false);
         if (quickKitchenOpen) setQuickKitchenOpen(false);
         if (quickHomeItemOpen) setQuickHomeItemOpen(false);
+        if (sessionsModalOpen) setSessionsModalOpen(false);
       } else if (e.altKey && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         navigate('/');
@@ -239,9 +285,28 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   );
   const activeGroup = activeModule ? TARGET_GROUPS_BY_ID[activeModule.group] : undefined;
 
-  const registrySections = useMemo(() => getRegistrySections(disabledIds), [disabledIds]);
+  const effectiveDisabledIds = useMemo(() => {
+    const next = new Set(disabledIds);
+    for (const [key, state] of Object.entries(featureFlags)) {
+      if (state === 'hidden') {
+        next.add(key);
+      }
+    }
+    return next;
+  }, [disabledIds, featureFlags]);
 
-  const renderSidebarContent = () => (
+  const registrySections = useMemo(
+    () => getRegistrySections(effectiveDisabledIds),
+    [effectiveDisabledIds],
+  );
+
+  const renderSidebarContent = (isMobileDrawer = false) => {
+    const visibleSections =
+      isMobileDrawer && mobileDrawerSection !== 'all'
+        ? registrySections.filter((sec) => sec.section === mobileDrawerSection)
+        : registrySections;
+
+    return (
     <div className="flex h-full flex-col">
       <div className="flex h-14 items-center justify-between border-b border-border px-4 shrink-0">
         <Link
@@ -253,12 +318,43 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="lg:hidden inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="Close modules drawer"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
+
+      {isMobileDrawer && (
+        <div
+          role="tablist"
+          aria-label="Filter modules section"
+          className="grid grid-cols-3 gap-1 border-b border-border bg-muted/30 p-2 shrink-0"
+        >
+          {(['personal', 'professional', 'all'] as const).map((secKey) => {
+            const selected = mobileDrawerSection === secKey;
+            const label =
+              secKey === 'personal' ? 'Personal' : secKey === 'professional' ? 'Pro' : 'All';
+            return (
+              <button
+                key={secKey}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setMobileDrawerSection(secKey)}
+                className={cn(
+                  'min-h-[44px] rounded-md px-2 text-xs font-semibold transition-colors cursor-pointer',
+                  selected
+                    ? 'bg-primary text-primary-foreground shadow-xs'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Module navigation">
         <div className="space-y-1">
@@ -280,7 +376,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         </div>
 
         {/* Two Top-Level Sections: Personal then Professional */}
-        {registrySections.map((sec) => (
+        {visibleSections.map((sec) => (
           <div key={sec.section} className="space-y-2.5">
             <div className="px-2.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
               {sec.title}
@@ -294,7 +390,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                     <div className="flex items-center justify-between rounded-md px-2.5 py-1 text-xs font-semibold text-foreground hover:bg-muted/70 transition-colors">
                       <Link
                         to={group.route}
-                        className="truncate flex-1 hover:text-primary transition-colors"
+                        className="truncate flex-1 min-h-[44px] lg:min-h-0 flex items-center hover:text-primary transition-colors"
                       >
                         {group.title}
                       </Link>
@@ -303,7 +399,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                         onClick={() => toggleGroupCollapsed(group.id)}
                         aria-expanded={!collapsed}
                         aria-label={`Toggle ${group.title}`}
-                        className="flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-pointer pl-2"
+                        className="flex min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 items-center justify-end gap-1 text-muted-foreground hover:text-foreground cursor-pointer pl-2"
                       >
                         <span className="font-mono tabular-nums text-[11px]">{mods.length}</span>
                         {collapsed ? (
@@ -326,7 +422,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                               to={m.route}
                               className={() =>
                                 cn(
-                                  'flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                                  'flex items-center justify-between gap-2 rounded-md px-2.5 py-2 lg:py-1.5 min-h-[44px] lg:min-h-0 text-xs font-medium transition-colors',
                                   isActiveRoute
                                     ? 'bg-primary/10 text-primary'
                                     : 'text-muted-foreground hover:bg-muted hover:text-foreground',
@@ -340,6 +436,11 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                                 />
                                 <span className="truncate">{m.title}</span>
                               </span>
+                              {featureFlags[m.id] === 'beta' && (
+                                <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-700 dark:text-amber-300">
+                                  Beta
+                                </span>
+                              )}
                             </NavLink>
                           );
                         })}
@@ -357,21 +458,23 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         <span className="truncate">{siteName}</span>
         <Link
           to="/admin"
-          className="inline-flex items-center gap-1 hover:text-foreground transition-colors"
+          className="inline-flex min-h-[44px] lg:min-h-0 items-center gap-1 hover:text-foreground transition-colors px-1"
           title="Admin Console (requires Level 3 elevation)"
         >
-          <Boxes className="h-3.5 w-3.5" />
+          <Boxes className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Admin</span>
         </Link>
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <div className="min-h-screen bg-background text-foreground flex">
+      <GlobalDialogFocusManager />
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:inline-flex focus:min-h-[44px] focus:items-center focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-lg"
       >
         Skip to main content
       </a>
@@ -382,7 +485,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           aria-label="Sidebar"
           className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-border bg-card"
         >
-          {renderSidebarContent()}
+          {renderSidebarContent(false)}
         </aside>
       )}
 
@@ -399,8 +502,11 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-card border-r border-border">
-            {renderSidebarContent()}
+          <aside
+            ref={mobileDrawerRef}
+            className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-card border-r border-border"
+          >
+            {renderSidebarContent(true)}
           </aside>
         </div>
       )}
@@ -413,12 +519,12 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         )}
       >
         {/* Top bar */}
-        <header className="no-print sticky top-0 z-30 flex h-12 lg:h-14 items-center justify-between gap-3 border-b border-border bg-card/95 backdrop-blur-xs px-3 sm:px-4 lg:px-8">
-          <div className="flex items-center gap-2 shrink-0">
+        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-card/95 backdrop-blur-xs px-3 sm:px-4 lg:px-8">
+          <div className="flex items-center gap-2 shrink-0 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="lg:hidden inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               aria-label="Open modules navigation"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
@@ -434,7 +540,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             </button>
             <Link
               to="/"
-              className="lg:hidden font-display text-sm font-bold tracking-tight text-foreground whitespace-nowrap shrink-0"
+              className="lg:hidden font-display text-sm font-bold tracking-tight text-foreground whitespace-nowrap truncate max-w-[130px] sm:max-w-none"
             >
               {siteName}
             </Link>
@@ -490,11 +596,11 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           </div>
 
           {/* Right controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="sm:hidden inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="sm:hidden inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               aria-label="Search modules and records"
             >
               <Search className="h-4 w-4" aria-hidden="true" />
@@ -506,6 +612,42 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
             <OfflineSyncIndicator />
             <NotificationCentreButton />
+
+            <button
+              type="button"
+              onClick={toggleBlurSensitiveValues}
+              aria-pressed={blurSensitiveValues}
+              title={
+                blurSensitiveValues
+                  ? 'Sensitive values blurred for screen sharing (click to reveal)'
+                  : 'Blur sensitive values for screen sharing'
+              }
+              aria-label={
+                blurSensitiveValues ? 'Show sensitive values' : 'Blur sensitive values for screen sharing'
+              }
+              className={cn(
+                'inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-md border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                blurSensitiveValues
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : 'border-border bg-background text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {blurSensitiveValues ? (
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Eye className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSessionsModalOpen(true)}
+              title="Active sessions & privacy controls"
+              aria-label="Active sessions and privacy controls"
+              className="hidden sm:inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Laptop className="h-4 w-4" aria-hidden="true" />
+            </button>
 
             {level2Status.unlocked && (
               <Button
@@ -523,7 +665,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             <button
               type="button"
               onClick={toggleTheme}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
             >
               {theme === 'dark' ? (
@@ -534,6 +676,17 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             </button>
 
             <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void lockNow()}
+              title="Lock now: revoke all sessions, purge caches, and return to /lock"
+              aria-label="Lock now and revoke all sessions"
+            >
+              <ShieldAlert className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+              <span className="hidden xl:inline">Lock Now</span>
+            </Button>
+
+            <Button
               variant="ghost"
               size="sm"
               onClick={() => void logoutSite()}
@@ -541,7 +694,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               aria-label="Sign out and clear offline cache"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden lg:inline">Sign Out</span>
+              <span className="hidden xl:inline">Sign Out</span>
             </Button>
           </div>
         </header>
@@ -616,65 +769,74 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 px-4 pt-5 pb-20 lg:px-8 lg:py-8 max-w-[1360px] w-full mx-auto focus:outline-none"
+          className="flex-1 px-4 pt-5 pb-24 lg:px-8 lg:py-8 max-w-[1360px] w-full mx-auto focus:outline-none"
         >
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar: Home, Search, Add, Modules */}
+      {/* Adaptive Mobile Bottom Navigation Bar across Personal & Professional groups */}
       <nav
         aria-label="Mobile navigation"
-        className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 border-t border-border bg-card/95 backdrop-blur-md"
+        className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-16 pb-[env(safe-area-inset-bottom)] border-t border-border bg-card/95 backdrop-blur-md"
       >
-        <div className="grid h-full grid-cols-4 items-center">
-          <Link
-            to="/"
-            aria-current={location.pathname === '/' ? 'page' : undefined}
-            className={cn(
-              'flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[11px] font-medium transition-colors',
-              location.pathname === '/' ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <Home className="h-5 w-5" aria-hidden="true" />
-            <span>Home</span>
-          </Link>
+        <div className="grid h-16 grid-cols-5 items-center">
+          {adaptiveNav.tabs.map((tab) => {
+            const Icon =
+              tab.id === 'home'
+                ? Home
+                : tab.id === 'personal'
+                  ? Home
+                  : tab.id === 'professional'
+                    ? Boxes
+                    : tab.id === 'add'
+                      ? Plus
+                      : LayoutGrid;
 
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            className={cn(
-              'flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-              searchOpen ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <Search className="h-5 w-5" aria-hidden="true" />
-            <span>Search</span>
-          </button>
+            if (tab.href) {
+              return (
+                <Link
+                  key={tab.id}
+                  to={tab.href}
+                  aria-label={tab.ariaLabel}
+                  aria-current={tab.active ? 'page' : undefined}
+                  className={cn(
+                    'flex flex-col items-center justify-center min-h-[44px] min-w-[44px] px-1 gap-0.5 text-[11px] font-medium transition-colors',
+                    tab.active ? 'text-primary font-semibold' : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Icon className="h-5 w-5" aria-hidden="true" />
+                  <span className="truncate max-w-full">{tab.label}</span>
+                </Link>
+              );
+            }
 
-          <button
-            type="button"
-            onClick={() => setMobileAddOpen(true)}
-            className={cn(
-              'flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-              mobileAddOpen ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <Plus className="h-5 w-5" aria-hidden="true" />
-            <span>Add</span>
-          </button>
+            const isPressed =
+              (tab.action === 'add' && mobileAddOpen) ||
+              (tab.action === 'modules' && mobileMenuOpen);
 
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            className={cn(
-              'flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-              mobileMenuOpen ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <LayoutGrid className="h-5 w-5" aria-hidden="true" />
-            <span>Modules</span>
-          </button>
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                aria-label={tab.ariaLabel}
+                aria-pressed={isPressed}
+                onClick={() => {
+                  if (tab.action === 'add') setMobileAddOpen(true);
+                  else setMobileMenuOpen(true);
+                }}
+                className={cn(
+                  'flex flex-col items-center justify-center min-h-[44px] min-w-[44px] px-1 gap-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                  isPressed || tab.active
+                    ? 'text-primary font-semibold'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Icon className="h-5 w-5" aria-hidden="true" />
+                <span className="truncate max-w-full">{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
       </nav>
 
@@ -689,7 +851,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         >
           <div
             ref={mobileSheetRef}
-            className="w-full rounded-t-2xl border-t border-border bg-card p-5 pb-8 shadow-xl"
+            className="w-full max-h-[85vh] overflow-y-auto rounded-t-2xl border-t border-border bg-card p-5 pb-8 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-border" aria-hidden="true" />
@@ -698,13 +860,31 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               <button
                 type="button"
                 onClick={() => setMobileAddOpen(false)}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
                 aria-label="Close quick add sheet"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
             <div className="grid grid-cols-1 gap-2">
+              {adaptiveNav.contextualQuickAdd && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileAddOpen(false);
+                    navigate(canonicalizeRoute(adaptiveNav.contextualQuickAdd!.route));
+                  }}
+                  className="flex min-h-[48px] items-center justify-between gap-3 rounded-lg border border-primary/40 bg-primary/10 px-4 py-3 text-left text-sm font-semibold text-primary hover:bg-primary/15 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {adaptiveNav.contextualQuickAdd.label} ({adaptiveNav.contextualQuickAdd.moduleTitle})
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                </button>
+              )}
               {HOME_QUICK_ADD_ACTIONS.map((action) => {
                 const Icon = action.icon;
                 return (
@@ -760,6 +940,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
       <PwaUpdatePrompt />
       <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
+      <SessionsPrivacyModal open={sessionsModalOpen} onClose={() => setSessionsModalOpen(false)} />
 
       <Suspense fallback={null}>
         {quickNoteOpen && (

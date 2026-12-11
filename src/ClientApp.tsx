@@ -10,6 +10,7 @@ import { ErrorBoundary } from './components/layout/ErrorBoundary';
 import { DashboardPage } from './views/DashboardPage';
 import { PLANNED_MODULES } from './core/moduleRegistry';
 import { LEGACY_ROUTE_REDIRECTS, canonicalizeRoute } from './core/redirects';
+import { installClientErrorReporter } from './lib/client-error-reporter';
 
 const PlannedModulePage = lazy(() =>
   import('./views/PlannedModulePage').then((m) => ({ default: m.PlannedModulePage })),
@@ -175,6 +176,7 @@ export function ClientApp() {
 
   useEffect(() => {
     setMounted(true);
+    return installClientErrorReporter();
   }, []);
 
   if (!mounted) {

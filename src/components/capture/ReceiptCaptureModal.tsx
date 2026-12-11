@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { apiFetch } from '../../lib/csrf-client';
 import {
   addMonthsToIsoDate,
@@ -38,7 +39,14 @@ const TARGET_OPTIONS: Array<{ value: ReceiptTargetModule; label: string; hint: s
 
 export const ReceiptCaptureModal: React.FC<ReceiptCaptureModalProps> = ({ open, onClose }) => {
   const navigate = useNavigate();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useDialogFocus({
+    open,
+    containerRef: dialogRef,
+    onClose,
+  });
 
   const [step, setStep] = useState<'upload' | 'review'>('upload');
   const [extracting, setExtracting] = useState(false);
@@ -167,6 +175,7 @@ export const ReceiptCaptureModal: React.FC<ReceiptCaptureModalProps> = ({ open, 
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-border bg-card shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -183,7 +192,7 @@ export const ReceiptCaptureModal: React.FC<ReceiptCaptureModalProps> = ({ open, 
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
             aria-label="Close receipt capture"
           >
             <X className="h-4 w-4" />

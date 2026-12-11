@@ -465,7 +465,7 @@ describe('Cross-Module Platform Features (Migration 0039)', () => {
     });
 
     expect(result.dbHealth.connected).toBe(true);
-    expect(result.dbHealth.schemaVersion).toBe('0044_notifications_centre.sql');
+    expect(result.dbHealth.schemaVersion).toBe('0048_feature_flags.sql');
     expect(result.groups.critical.some((i) => i.title.includes('Olive Oil Test'))).toBe(true);
     expect(result.groups.critical.some((i) => i.title.includes('INV-TEST-99'))).toBe(true);
 

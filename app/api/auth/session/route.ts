@@ -5,6 +5,7 @@ import { getNextClientIp } from '../../../../src/lib/api-guard';
 import { checkDatabaseRateLimit } from '../../../../src/lib/rate-limit';
 import {
   getPasswordGateStatus,
+  getSecurityGateConfig,
   verifyAdminElevation,
   verifyDatabaseSession,
   verifyLevel2Access,
@@ -24,10 +25,11 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const [session, gate, branding] = await Promise.all([
+    const [session, gate, branding, gateConfig] = await Promise.all([
       verifyDatabaseSession(request.headers, ip),
       getPasswordGateStatus(),
       getResolvedSiteBranding(request.headers),
+      getSecurityGateConfig(),
     ]);
 
     if (!session && gate.gateConfigured) {
@@ -64,6 +66,7 @@ export async function GET(request: NextRequest) {
         csrfToken: session?.csrfToken ?? null,
         siteName: branding.siteName,
         siteDomain: branding.siteDomain,
+        idleLockMinutes: gateConfig.idleLockMinutes,
         level: level3?.elevated ? 3 : level2?.unlocked ? 2 : session ? 1 : 0,
         level2,
         level3,

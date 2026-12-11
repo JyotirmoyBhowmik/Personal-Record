@@ -15,6 +15,7 @@ import {
   runDexieToPostgresImport,
   type DexieImportSummary,
 } from '../lib/dexie-postgres-importer';
+import type { FeatureFlagState } from '../lib/feature-flags-types';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -94,6 +95,11 @@ interface AppContextValue {
   dismissDexieImportSummary: () => void;
   retryDexieImport: () => Promise<void>;
   logoutSite: () => Promise<void>;
+  lockNow: () => Promise<void>;
+  idleLockMinutes: number;
+  blurSensitiveValues: boolean;
+  toggleBlurSensitiveValues: () => void;
+  setBlurSensitiveValues: (blur: boolean) => void;
   csrfToken: string | null;
   level2Status: ServerLevel2Status;
   level3Status: ServerLevel3Status;
@@ -116,6 +122,8 @@ interface AppContextValue {
   focusGlobalSearch: () => void;
   mobileAddOpen: boolean;
   setMobileAddOpen: (open: boolean) => void;
+  featureFlags: Record<string, FeatureFlagState>;
+  refreshFeatureFlags: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -127,6 +135,7 @@ const DEFAULT_NOTIF: NotificationPrefs = {
 };
 
 const COLLAPSED_LS_KEY = 'pr_collapsed_groups';
+const BLUR_SENSITIVE_LS_KEY = 'pr_blur_sensitive_values';
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -142,6 +151,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [csrfToken, setCsrfToken] = useState<string | null>(null);
   const [siteName, setSiteName] = useState<string>('Personal Hub');
   const [siteDomain, setSiteDomain] = useState<string>('');
+  const [idleLockMinutes, setIdleLockMinutes] = useState<number>(30);
+  const [blurSensitiveValues, setBlurSensitiveValuesState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(BLUR_SENSITIVE_LS_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [dbError, setDbError] = useState<string | null>(() => getClientDbError());
   const [dexieImportSummary, setDexieImportSummary] = useState<DexieImportSummary | null>(null);
   const [level2Status, setLevel2Status] = useState<ServerLevel2Status>(DEFAULT_LEVEL2_STATUS);
@@ -162,11 +179,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return {};
   });
   const [pinnedOrder, setPinnedOrder] = useState<string[]>([]);
+  const [featureFlags, setFeatureFlags] = useState<Record<string, FeatureFlagState>>({});
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileAddOpen, setMobileAddOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const importRunningRef = useRef(false);
   const lastImportedL2Ref = useRef<boolean | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
+
+  const refreshFeatureFlags = useCallback(async () => {
+    try {
+      const res = await fetch('/api/feature-flags', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'fetch' },
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as { flags?: Record<string, FeatureFlagState> };
+      if (json.flags && typeof json.flags === 'object') {
+        setFeatureFlags(json.flags);
+      }
+    } catch {
+      // Best-effort refresh; modules default to enabled
+    }
+  }, []);
 
   const executeDexieImport = useCallback(async (includeSensitive: boolean, force = false) => {
     if (typeof window === 'undefined') return;
@@ -221,6 +257,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         csrfToken?: string | null;
         siteName?: string;
         siteDomain?: string;
+        idleLockMinutes?: number;
         dbConnected?: boolean;
         level2?: Partial<ServerLevel2Status> | null;
         level3?: Partial<ServerLevel3Status> | null;
@@ -239,10 +276,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (typeof data.siteDomain === 'string') {
         setSiteDomain(data.siteDomain.trim());
       }
+      if (typeof data.idleLockMinutes === 'number' && Number.isFinite(data.idleLockMinutes)) {
+        setIdleLockMinutes(Math.max(0, Math.round(data.idleLockMinutes)));
+      }
       const tok = typeof data.csrfToken === 'string' && data.csrfToken ? data.csrfToken : null;
       setClientCsrfToken(tok);
       setCsrfToken(tok);
       if (tok) {
+        void refreshFeatureFlags();
         // Hydrate UI favorites from Postgres module_states
         void fetch('/api/module-state/ui-favorites', {
           method: 'GET',
@@ -310,6 +351,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     void setSetting('theme', theme).catch(() => {});
   }, [theme]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.blurSensitive = blurSensitiveValues ? 'true' : 'false';
+    }
+    try {
+      localStorage.setItem(BLUR_SENSITIVE_LS_KEY, blurSensitiveValues ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, [blurSensitiveValues]);
 
   useEffect(() => {
     // Purge legacy client-side PIN storage from browser IndexedDB
@@ -493,16 +545,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await executeDexieImport(level2Status.unlocked, true);
   }, [executeDexieImport, level2Status.unlocked]);
 
-  const logoutSite = useCallback(async () => {
-    try {
-      await apiFetch('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // proceed with client purge regardless
-    }
+  const purgeBrowserCachesAndRedirect = useCallback(async () => {
     try {
       await clearOfflineCacheOnLogout();
     } catch {
       // ignore IndexedDB cleanup failure
+    }
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+    } catch {
+      // ignore Cache API cleanup failure
+    }
+    try {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.clear();
+    } catch {
+      // ignore
     }
     lastImportedL2Ref.current = null;
     clearClientCsrfToken();
@@ -513,6 +573,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (typeof window !== 'undefined') {
       window.location.assign('/lock');
     }
+  }, []);
+
+  const logoutSite = useCallback(async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // proceed with client purge regardless
+    }
+    await purgeBrowserCachesAndRedirect();
+  }, [purgeBrowserCachesAndRedirect]);
+
+  const lockNow = useCallback(async () => {
+    try {
+      await apiFetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revokeAll: true }),
+      });
+    } catch {
+      // proceed with client purge regardless
+    }
+    await purgeBrowserCachesAndRedirect();
+  }, [purgeBrowserCachesAndRedirect]);
+
+  // Configurable idle auto-lock timer: revokes sessions & purges caches after N minutes idle
+  useEffect(() => {
+    if (!csrfToken || idleLockMinutes <= 0 || typeof window === 'undefined') return;
+    lastActivityRef.current = Date.now();
+    const markActive = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'keydown',
+      'touchstart',
+      'wheel',
+    ];
+    for (const ev of events) {
+      window.addEventListener(ev, markActive, { passive: true });
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        const idleMs = Date.now() - lastActivityRef.current;
+        if (idleMs >= idleLockMinutes * 60_000) {
+          void lockNow();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= idleLockMinutes * 60_000) {
+        void lockNow();
+      }
+    }, 15_000);
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, markActive);
+      }
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(interval);
+    };
+  }, [csrfToken, idleLockMinutes, lockNow]);
+
+  const toggleBlurSensitiveValues = useCallback(() => {
+    setBlurSensitiveValuesState((prev) => !prev);
+  }, []);
+
+  const setBlurSensitiveValues = useCallback((blur: boolean) => {
+    setBlurSensitiveValuesState(blur);
   }, []);
 
   const saveNotificationPrefs = useCallback(async (prefs: NotificationPrefs) => {
@@ -606,6 +735,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dismissDexieImportSummary,
         retryDexieImport,
         logoutSite,
+        lockNow,
+        idleLockMinutes,
+        blurSensitiveValues,
+        toggleBlurSensitiveValues,
+        setBlurSensitiveValues,
         csrfToken,
         level2Status,
         level3Status,
@@ -628,6 +762,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         focusGlobalSearch,
         mobileAddOpen,
         setMobileAddOpen,
+        featureFlags,
+        refreshFeatureFlags,
       }}
     >
       {children}

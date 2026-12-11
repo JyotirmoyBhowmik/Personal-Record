@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { apiFetch } from '../../lib/csrf-client';
 import type { InAppNotificationItem } from '../../lib/notifications-centre-shared';
 import { Button } from '../ui/primitives';
@@ -36,6 +37,13 @@ export const NotificationCentreButton: React.FC = () => {
   const [vapidPublicKey, setVapidPublicKey] = useState<string | null>(null);
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [loading, setLoading] = useState(false);
+  const drawerRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus({
+    open,
+    containerRef: drawerRef,
+    onClose: () => setOpen(false),
+  });
 
   const loadNotifications = useCallback(async (sync = false) => {
     setLoading(true);
@@ -185,7 +193,7 @@ export const NotificationCentreButton: React.FC = () => {
           setOpen(true);
           void loadNotifications(true);
         }}
-        className="relative inline-flex h-10 w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label={`Notifications (${unreadCount} unread)`}
         title="Notification Centre"
       >
@@ -206,6 +214,7 @@ export const NotificationCentreButton: React.FC = () => {
           onClick={() => setOpen(false)}
         >
           <div
+            ref={drawerRef}
             className="flex h-full w-full max-w-md flex-col border-l border-border bg-card shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
@@ -220,7 +229,7 @@ export const NotificationCentreButton: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void loadNotifications(true)}
-                  className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className="inline-flex h-11 w-11 sm:h-8 sm:w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
                   aria-label="Refresh notifications"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -228,7 +237,7 @@ export const NotificationCentreButton: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
-                  className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className="inline-flex h-11 w-11 sm:h-8 sm:w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
                   aria-label="Close notifications"
                 >
                   <X className="h-4 w-4" />

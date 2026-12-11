@@ -5,6 +5,7 @@ import { drizzle as drizzleNeonHttp } from 'drizzle-orm/neon-http';
 import { drizzle as drizzleNeonPool } from 'drizzle-orm/neon-serverless';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import * as schema from './schema';
+import { recordDbQueryLatency } from '../lib/observability';
 
 if (typeof window !== 'undefined') {
   throw new Error('src/db/index.ts is strictly server-only and must never be imported in browser bundles.');
@@ -228,11 +229,17 @@ export async function executeSql<T = Record<string, unknown>>(
     throw new DatabaseUnavailableError('DATABASE_URL is not configured. Database operations are refused.');
   }
 
+  const queryStartedAt = performance.now();
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       if (hasNeon) {
         const pool = getNeonPool(preferPooled);
         const res = await pool.query(sqlText, params);
+        recordDbQueryLatency({
+          durationMs: performance.now() - queryStartedAt,
+          sqlText,
+          ok: true,
+        });
         return {
           rows: (res.rows ?? []) as T[],
           rowCount: res.rowCount ?? res.rows?.length ?? 0,
@@ -240,6 +247,11 @@ export async function executeSql<T = Record<string, unknown>>(
       }
       const pg = await getEmbeddedPglite();
       const res = await pg.query<T>(sqlText, params);
+      recordDbQueryLatency({
+        durationMs: performance.now() - queryStartedAt,
+        sqlText,
+        ok: true,
+      });
       return {
         rows: res.rows ?? [],
         rowCount: res.affectedRows ?? res.rows?.length ?? 0,
@@ -253,6 +265,12 @@ export async function executeSql<T = Record<string, unknown>>(
       break;
     }
   }
+
+  recordDbQueryLatency({
+    durationMs: performance.now() - queryStartedAt,
+    sqlText,
+    ok: false,
+  });
 
   if (lastErr instanceof DatabaseUnavailableError) {
     throw lastErr;

@@ -86,11 +86,16 @@ export async function GET(request: NextRequest) {
         is_admin: boolean;
         ip: string | null;
         user_agent: string | null;
+        device_label: string | null;
+        last_seen_at: string | null;
         created_at: string;
         expires_at: string;
         revoked_at: string | null;
       }>(
-        'select id, is_admin, ip::text as ip, user_agent, created_at, expires_at, revoked_at from sessions order by created_at desc limit 30',
+        `select id, is_admin, ip::text as ip, user_agent, device_label, last_seen_at, created_at, expires_at, revoked_at
+         from sessions
+         order by coalesce(last_seen_at, created_at) desc, created_at desc
+         limit 30`,
       ),
       executeSql<{
         token_id: string;
@@ -334,6 +339,11 @@ export async function POST(request: NextRequest) {
         'security.session_lifetime_hours',
         String(Math.min(Math.max(Number(body.sessionLifetimeHours) || 12, 1), 720)),
       ]);
+    }
+    if (body.idleLockMinutes !== undefined) {
+      const rawIdle = Number(body.idleLockMinutes);
+      const clampedIdle = Number.isFinite(rawIdle) ? Math.min(Math.max(Math.round(rawIdle), 0), 1440) : 30;
+      updates.push(['security.idle_lock_minutes', String(clampedIdle)]);
     }
     if (body.cronExceptionEnabled !== undefined) {
       updates.push(['security.exception_cron_enabled', String(Boolean(body.cronExceptionEnabled))]);

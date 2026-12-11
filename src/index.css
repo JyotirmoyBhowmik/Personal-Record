@@ -36,7 +36,7 @@
   --primary-foreground: #ffffff;
   --secondary: #f1f5f9;
   --secondary-foreground: #0f172a;
-  --destructive: #dc2626;
+  --destructive: #b91c1c;
   --destructive-foreground: #ffffff;
   --ring: #1d4ed8;
 }
@@ -47,16 +47,16 @@
   --card: #111827;
   --card-foreground: #f1f5f9;
   --muted: #1e293b;
-  --muted-foreground: #94a3b8;
+  --muted-foreground: #a1b1c7;
   --border: #1f2937;
   --input: #334155;
-  --primary: #3b82f6;
-  --primary-foreground: #ffffff;
+  --primary: #60a5fa;
+  --primary-foreground: #090d16;
   --secondary: #1e293b;
   --secondary-foreground: #f1f5f9;
-  --destructive: #ef4444;
-  --destructive-foreground: #ffffff;
-  --ring: #3b82f6;
+  --destructive: #f87171;
+  --destructive-foreground: #090d16;
+  --ring: #60a5fa;
 }
 
 @layer base {
@@ -73,13 +73,40 @@
   .dark body {
     letter-spacing: 0.008em;
   }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
+html[data-blur-sensitive="true"] [data-sensitive-value="true"],
+html[data-blur-sensitive="true"] .pr-sensitive-blur,
+html[data-blur-sensitive="true"] [data-sensitive-module="true"] .tabular-nums,
+html[data-blur-sensitive="true"] [data-sensitive-module="true"] .font-mono,
+html[data-blur-sensitive="true"] [data-sensitive-module="true"] input[type="text"],
+html[data-blur-sensitive="true"] [data-sensitive-module="true"] input[type="number"],
+html[data-blur-sensitive="true"] [data-sensitive-module="true"] textarea {
+  filter: blur(7px);
+  user-select: none;
+  transition: filter 140ms ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

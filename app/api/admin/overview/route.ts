@@ -24,6 +24,7 @@ import {
   runDailyAlertScanAndDigest,
   sendTestAlertEmail,
 } from '../../../../src/lib/outbox-worker';
+import { getDbObservabilitySnapshot } from '../../../../src/lib/observability';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -283,6 +284,8 @@ export async function GET(request: NextRequest) {
       migrations,
       auditLogs: auditRes.rows,
       moduleOverrides,
+      observability: getDbObservabilitySnapshot(),
+      clientErrors: auditRes.rows.filter((a) => a.action === 'client.error').slice(0, 25),
     },
     { headers: { 'Cache-Control': 'no-store' } },
   );

@@ -21,7 +21,7 @@ interface GroupLandingPageProps {
 
 export const GroupLandingPage: React.FC<GroupLandingPageProps> = ({ section }) => {
   const { groupSlug } = useParams<{ groupSlug: string }>();
-  const { pinnedIds, togglePinModule } = useApp();
+  const { pinnedIds, togglePinModule, featureFlags } = useApp();
   const [disabledIds, setDisabledIds] = useState<Set<string>>(new Set());
   const [summaries, setSummaries] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -33,10 +33,10 @@ export const GroupLandingPage: React.FC<GroupLandingPageProps> = ({ section }) =
 
   const modules: RegistryEntry[] = useMemo(() => {
     if (!group) return [];
-    return REGISTRY.filter((m) => m.group === group.id && !disabledIds.has(m.id)).sort(
-      (a, b) => a.order - b.order,
-    );
-  }, [group, disabledIds]);
+    return REGISTRY.filter(
+      (m) => m.group === group.id && !disabledIds.has(m.id) && featureFlags[m.id] !== 'hidden',
+    ).sort((a, b) => a.order - b.order);
+  }, [group, disabledIds, featureFlags]);
 
   useEffect(() => {
     let active = true;
@@ -147,9 +147,16 @@ export const GroupLandingPage: React.FC<GroupLandingPageProps> = ({ section }) =
                       <Icon className="h-5 w-5" aria-hidden="true" />
                     </span>
                     <div className="min-w-0">
-                      <h2 className="text-base font-semibold text-foreground group-hover:text-primary transition-colors truncate">
-                        {mod.title}
-                      </h2>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <h2 className="text-base font-semibold text-foreground group-hover:text-primary transition-colors truncate">
+                          {mod.title}
+                        </h2>
+                        {featureFlags[mod.id] === 'beta' && (
+                          <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-700 dark:text-amber-300">
+                            Beta
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs font-mono tabular-nums text-muted-foreground truncate">
                         {loading ? 'Loading...' : (summaries[mod.id] ?? 'Ready')}
                       </p>

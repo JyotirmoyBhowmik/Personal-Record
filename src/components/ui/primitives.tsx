@@ -14,10 +14,10 @@ const buttonVariants = cva(
         destructive: 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
       },
       size: {
-        default: 'h-10 px-4 py-2',
-        sm: 'h-9 px-3 text-xs',
-        lg: 'h-11 px-6',
-        icon: 'h-10 w-10',
+        default: 'min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-4 py-2',
+        sm: 'min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3 text-xs',
+        lg: 'min-h-[44px] h-11 px-6',
+        icon: 'min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 h-11 w-11 sm:h-10 sm:w-10',
       },
     },
     defaultVariants: {
@@ -55,7 +55,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
     <input
       ref={ref}
       className={cn(
-        'flex h-10 w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        'flex min-h-[44px] sm:min-h-0 h-11 sm:h-10 w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
         className,
       )}
       {...props}
@@ -83,7 +83,7 @@ export const Select = React.forwardRef<HTMLSelectElement, React.SelectHTMLAttrib
     <select
       ref={ref}
       className={cn(
-        'flex h-10 w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        'flex min-h-[44px] sm:min-h-0 h-11 sm:h-10 w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
         className,
       )}
       {...props}
@@ -107,12 +107,27 @@ export interface SegmentedTabsProps<T extends string> {
 }
 
 export function SegmentedTabs<T extends string>({ value, onChange, options, className }: SegmentedTabsProps<T>) {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (options.length <= 1) return;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % options.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + options.length) % options.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = options.length - 1;
+    if (nextIdx !== null) {
+      e.preventDefault();
+      onChange(options[nextIdx].value);
+      const buttons = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+      buttons?.[nextIdx]?.focus();
+    }
+  };
+
   return (
     <div
       role="tablist"
-      className={cn('inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border', className)}
+      className={cn('inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border overflow-x-auto max-w-full', className)}
     >
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const active = value === opt.value;
         return (
           <button
@@ -120,9 +135,11 @@ export function SegmentedTabs<T extends string>({ value, onChange, options, clas
             type="button"
             role="tab"
             aria-selected={active}
+            tabIndex={active ? 0 : -1}
             onClick={() => onChange(opt.value)}
+            onKeyDown={(e) => handleKeyDown(e, idx)}
             className={cn(
-              'px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               active
                 ? 'bg-card text-foreground shadow-xs'
                 : 'text-muted-foreground hover:text-foreground',

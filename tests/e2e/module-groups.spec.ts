@@ -75,7 +75,7 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     const healthData = await healthRes.json();
     expect(healthData.status).toBe('ok');
     expect(healthData.dbConnected).toBe(true);
-    expect(healthData.schemaVersion).toBe('0022_module_states_and_site_config.sql');
+    expect(healthData.schemaVersion).toBe('0048_feature_flags.sql');
     expect(healthData.lastCronRun).toBeDefined();
     expect(healthData.outboxBacklog).toBeDefined();
 

@@ -264,7 +264,7 @@ export const DashboardWidgetsBoard: React.FC<DashboardWidgetsBoardProps> = ({
             </div>
           ) : (
             <div className="mt-3 space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline justify-between gap-2" data-sensitive-value="true">
                 <div className="text-xl font-bold font-mono tabular-nums text-foreground">
                   {formatINR(nw.latestNetWorthInr ?? 0)}
                 </div>
@@ -317,7 +317,7 @@ export const DashboardWidgetsBoard: React.FC<DashboardWidgetsBoardProps> = ({
             </div>
             <span className="text-xs text-muted-foreground">{spend?.monthLabel ?? ''}</span>
           </div>
-          <div className="mt-3 space-y-3">
+          <div className="mt-3 space-y-3" data-sensitive-value="true">
             <div className="flex items-baseline justify-between gap-2">
               <div className="text-xl font-bold font-mono tabular-nums text-foreground">
                 {formatINR(spend?.totalInr ?? 0)}

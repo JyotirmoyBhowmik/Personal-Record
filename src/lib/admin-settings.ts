@@ -329,6 +329,46 @@ export const SETTING_DEFINITIONS: Record<string, SettingDefinition> = {
     isSecret: false,
     description: 'Daily total token budget across all AI proxy requests',
   },
+  'ai.monthly_limit': {
+    key: 'ai.monthly_limit',
+    envVar: 'AI_MONTHLY_LIMIT',
+    defaultValue: '1500',
+    isSecret: false,
+    description: 'Monthly request cap (hard stop) for /api/ai proxy',
+  },
+  'ai.monthly_token_budget': {
+    key: 'ai.monthly_token_budget',
+    envVar: 'AI_MONTHLY_TOKEN_BUDGET',
+    defaultValue: '2000000',
+    isSecret: false,
+    description: 'Monthly total token budget (hard stop) across all AI proxy requests',
+  },
+  'ai.selected_model': {
+    key: 'ai.selected_model',
+    envVar: 'AI_SELECTED_MODEL',
+    defaultValue: 'gemini-4-hydrogen',
+    isSecret: false,
+    description: 'Active Gemini model configured in Admin AI Governance',
+  },
+  'ai.enabled': {
+    key: 'ai.enabled',
+    envVar: 'AI_ENABLED',
+    defaultValue: 'true',
+    isSecret: false,
+    description: 'Global switch enabling or hard-disabling all AI proxy features',
+  },
+  'ai.cache_enabled': {
+    key: 'ai.cache_enabled',
+    defaultValue: 'true',
+    isSecret: false,
+    description: 'Enable response caching for identical redacted AI inputs',
+  },
+  'ai.cache_ttl_hours': {
+    key: 'ai.cache_ttl_hours',
+    defaultValue: '168',
+    isSecret: false,
+    description: 'TTL in hours for cached redacted AI responses',
+  },
   'ai.max_request_chars': {
     key: 'ai.max_request_chars',
     envVar: 'AI_MAX_REQUEST_CHARS',
@@ -342,6 +382,31 @@ export const SETTING_DEFINITIONS: Record<string, SettingDefinition> = {
     defaultValue: '',
     isSecret: true,
     description: 'Optional VirusTotal API key for opt-in URL reputation lookup',
+  },
+  'backup.schedule_passphrase': {
+    key: 'backup.schedule_passphrase',
+    envVar: 'BACKUP_ENCRYPTION_PASSPHRASE',
+    defaultValue: '',
+    isSecret: true,
+    description: 'Passphrase used to encrypt scheduled automated backups (write-only AES-256-GCM)',
+  },
+  'backup.schedule_enabled': {
+    key: 'backup.schedule_enabled',
+    defaultValue: 'true',
+    isSecret: false,
+    description: 'Enable scheduled encrypted backup cron job',
+  },
+  'backup.email_notify_enabled': {
+    key: 'backup.email_notify_enabled',
+    defaultValue: 'true',
+    isSecret: false,
+    description: 'Send link-less email notifications on scheduled backup completion/failure',
+  },
+  'backup.monthly_restore_test_enabled': {
+    key: 'backup.monthly_restore_test_enabled',
+    defaultValue: 'true',
+    isSecret: false,
+    description: 'Enable monthly automatic restore test against temporary Neon branch',
   },
 };
 

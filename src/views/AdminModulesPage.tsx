@@ -67,6 +67,11 @@ import {
 import { RecordHistoryAdminCard } from '../components/admin/RecordHistoryAdminCard';
 import { DataQualityPanel } from '../components/admin/DataQualityPanel';
 import { NotificationRulesPanel } from '../components/admin/NotificationRulesPanel';
+import { ScheduledBackupPanel } from '../components/admin/ScheduledBackupPanel';
+import { AiGovernancePanel } from '../components/admin/AiGovernancePanel';
+import { FeatureFlagsPanel } from '../components/admin/FeatureFlagsPanel';
+import { ObservabilityPanel, type ClientErrorAuditEntry } from '../components/admin/ObservabilityPanel';
+import type { DbObservabilitySnapshot } from '../lib/observability';
 
 type AdminTabId =
   | 'admin-dashboard'
@@ -239,6 +244,8 @@ export const AdminModulesPage: React.FC = () => {
     Array<{ table: string; activeCount: number; trashCount: number }>
   >([]);
   const [migrations, setMigrations] = useState<Array<{ version: string; applied_at: string }>>([]);
+  const [observability, setObservability] = useState<DbObservabilitySnapshot | null>(null);
+  const [clientErrors, setClientErrors] = useState<ClientErrorAuditEntry[]>([]);
 
   // Email & Alerts form state
   const [provider, setProvider] = useState<'smtp' | 'resend'>('smtp');
@@ -278,6 +285,7 @@ export const AdminModulesPage: React.FC = () => {
       failureWindowMinutes: number;
       lockoutHours: number;
       sessionLifetimeHours: number;
+      idleLockMinutes?: number;
       cronExceptionEnabled: boolean;
       ingestExceptionEnabled: boolean;
       publicBookingExceptionEnabled: boolean;
@@ -313,6 +321,8 @@ export const AdminModulesPage: React.FC = () => {
       is_admin: boolean;
       ip: string | null;
       user_agent: string | null;
+      device_label?: string | null;
+      last_seen_at?: string | null;
       created_at: string;
       expires_at: string;
       revoked_at: string | null;
@@ -330,6 +340,7 @@ export const AdminModulesPage: React.FC = () => {
   const [policyWindowMin, setPolicyWindowMin] = useState(60);
   const [policyLockHours, setPolicyLockHours] = useState(24);
   const [policySessionHours, setPolicySessionHours] = useState(12);
+  const [policyIdleLockMinutes, setPolicyIdleLockMinutes] = useState(30);
   const [newAllowSubnet, setNewAllowSubnet] = useState('');
   const [newAllowLabel, setNewAllowLabel] = useState('');
   const [newDeviceLabel, setNewDeviceLabel] = useState('');
@@ -512,6 +523,8 @@ export const AdminModulesPage: React.FC = () => {
         if (ovData.tableStats) setTableStats(ovData.tableStats);
         if (ovData.migrations) setMigrations(ovData.migrations);
         if (ovData.auditLogs) setDbAuditLogs(ovData.auditLogs);
+        if (ovData.observability) setObservability(ovData.observability);
+        if (Array.isArray(ovData.clientErrors)) setClientErrors(ovData.clientErrors);
         if (ovData.moduleOverrides && Object.keys(ovData.moduleOverrides).length > 0) {
           setModuleOverrides(ovData.moduleOverrides);
           await setModuleOverridesMap(ovData.moduleOverrides);
@@ -529,6 +542,9 @@ export const AdminModulesPage: React.FC = () => {
           setPolicyWindowMin(sData.config.failureWindowMinutes);
           setPolicyLockHours(sData.config.lockoutHours);
           setPolicySessionHours(sData.config.sessionLifetimeHours);
+          if (typeof sData.config.idleLockMinutes === 'number') {
+            setPolicyIdleLockMinutes(sData.config.idleLockMinutes);
+          }
         }
       }
     } catch {
@@ -1310,6 +1326,8 @@ export const AdminModulesPage: React.FC = () => {
             </Card>
           </div>
 
+          <ObservabilityPanel observability={observability} clientErrors={clientErrors} />
+
           {/* Env-Only Keys Notice Card */}
           <Card className="p-5 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1552,6 +1570,8 @@ export const AdminModulesPage: React.FC = () => {
             </div>
           </Card>
 
+          <AiGovernancePanel />
+
           <SettingsPage />
         </div>
       )}
@@ -1685,6 +1705,7 @@ export const AdminModulesPage: React.FC = () => {
               )}
             </Card>
           </div>
+          <ScheduledBackupPanel />
         </div>
       )}
 
@@ -2238,11 +2259,12 @@ export const AdminModulesPage: React.FC = () => {
                       failureWindowMinutes: policyWindowMin,
                       lockoutHours: policyLockHours,
                       sessionLifetimeHours: policySessionHours,
+                      idleLockMinutes: policyIdleLockMinutes,
                     }),
                   });
                   if (res.ok) {
-                    toast.success('Updated subnet lockout policy in app_settings.');
-                    await refreshAdminData();
+                    toast.success('Updated lock & idle auto-lock policy in app_settings.');
+                    await Promise.all([refreshAdminData(), refreshAuthSession()]);
                   } else {
                     const d = await res.json().catch(() => ({}));
                     toast.error(d.error || 'Elevation required to update security policy.');
@@ -2250,7 +2272,7 @@ export const AdminModulesPage: React.FC = () => {
                 }}
                 className="space-y-3"
               >
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
                   <div>
                     <label className="block font-medium text-foreground mb-1">
                       Max Attempts
@@ -2297,6 +2319,18 @@ export const AdminModulesPage: React.FC = () => {
                       max={720}
                       value={policySessionHours}
                       onChange={(e) => setPolicySessionHours(Number(e.target.value) || 12)}
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-foreground mb-1">
+                      Idle Auto-Lock (min, 0=off)
+                    </label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={1440}
+                      value={policyIdleLockMinutes}
+                      onChange={(e) => setPolicyIdleLockMinutes(Math.max(0, Number(e.target.value) || 0))}
                     />
                   </div>
                 </div>
@@ -2723,8 +2757,8 @@ export const AdminModulesPage: React.FC = () => {
                   return (
                     <div key={sess.id} className="py-2.5 flex items-center justify-between gap-2">
                       <div>
-                        <div className="font-mono font-semibold text-foreground flex items-center gap-1.5">
-                          <span>{sess.id.slice(0, 8)}…</span>
+                        <div className="font-mono font-semibold text-foreground flex flex-wrap items-center gap-1.5">
+                          <span>{sess.device_label || sess.id.slice(0, 8)}</span>
                           {sess.is_admin && (
                             <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-700 dark:text-violet-300">
                               is_admin
@@ -2737,7 +2771,8 @@ export const AdminModulesPage: React.FC = () => {
                           )}
                         </div>
                         <div className="text-[11px] text-muted-foreground">
-                          IP: {sess.ip || 'local'} · Created:{' '}
+                          IP: {sess.ip || 'local'} · Last seen:{' '}
+                          {new Date(sess.last_seen_at || sess.created_at).toLocaleString('en-IN')} · Created:{' '}
                           {new Date(sess.created_at).toLocaleString('en-IN')}
                         </div>
                       </div>
@@ -2815,6 +2850,8 @@ export const AdminModulesPage: React.FC = () => {
          =================================================================== */}
       {activeTab === 'admin-modules' && (
         <div className="space-y-4">
+          <FeatureFlagsPanel />
+
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-md">
               <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />

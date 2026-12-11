@@ -18,7 +18,8 @@
     "scan:secrets": "node scripts/scan-secrets.mjs",
     "scan:build": "node scripts/scan-build-secrets.mjs",
     "verify:env": "node scripts/verify-env-and-hashes.mjs",
-    "verify:gate": "node scripts/verify-gate.mjs"
+    "verify:gate": "node scripts/verify-gate.mjs",
+    "verify:routes": "node scripts/check-route-registry.mjs"
   },
   "overrides": {
     "zod": "^4.6.7",

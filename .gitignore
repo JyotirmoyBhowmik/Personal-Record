@@ -15,3 +15,4 @@ test-results/
 playwright-report/
 blob-report/
 playwright-results.json
+.backups-private/

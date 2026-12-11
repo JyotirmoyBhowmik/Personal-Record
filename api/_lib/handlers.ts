@@ -15,6 +15,15 @@ import { getResolvedSetting } from '../../src/lib/admin-settings';
 
 import { executeSql } from '../../src/db/index';
 import { redactAiInput } from '../../src/lib/ai-redaction';
+import {
+  checkAiGovernanceCaps,
+  computeRedactedCacheKey,
+  getAiGovernanceConfig,
+  getAiGovernanceDashboard,
+  lookupCachedAiResponse,
+  recordAiUsageEvent,
+  storeCachedAiResponse,
+} from '../../src/lib/ai-governance';
 
 const aiRequestSchema = z.object({
   task: z.enum([
@@ -60,130 +69,19 @@ const notifyRequestSchema = z.object({
   message: z.string().min(1).max(1000),
 });
 
-// Simple per-day fallback counters when DB is unavailable
-const aiDailyUsage = new Map<string, number>();
-const aiDailyTokensFallback = new Map<string, number>();
-
-function checkAiDailyQuota(limit = 100): { allowed: boolean; used: number; limit: number } {
-  const dayKey = new Date().toISOString().slice(0, 10);
-  const used = aiDailyUsage.get(dayKey) ?? 0;
-  if (used >= limit) {
-    return { allowed: false, used, limit };
-  }
-  aiDailyUsage.set(dayKey, used + 1);
-  return { allowed: true, used: used + 1, limit };
-}
-
-async function getTodayTokenUsage(): Promise<number> {
-  const dayKey = new Date().toISOString().slice(0, 10);
-  try {
-    const result = await executeSql<{ total?: number }>(
-      `select coalesce(sum(total_tokens), 0)::int as total from ai_usage_logs where usage_date = current_date and archived_at is null`,
-    );
-    const total = Number(result.rows[0]?.total ?? 0);
-    if (Number.isFinite(total)) return total;
-  } catch {
-    // Fallback to in-memory counter if DB is unavailable
-  }
-  return aiDailyTokensFallback.get(dayKey) ?? 0;
-}
-
-async function recordAiUsageLog(entry: {
-  moduleId: string;
-  taskMode: string;
-  model: string;
-  promptTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-  redacted: boolean;
-}): Promise<void> {
-  const dayKey = new Date().toISOString().slice(0, 10);
-  aiDailyTokensFallback.set(dayKey, (aiDailyTokensFallback.get(dayKey) ?? 0) + entry.totalTokens);
-  try {
-    await executeSql(
-      `insert into ai_usage_logs (module_id, task_mode, model, prompt_tokens, output_tokens, total_tokens, redacted, usage_date)
-       values ($1, $2, $3, $4, $5, $6, $7, current_date)`,
-      [
-        entry.moduleId,
-        entry.taskMode,
-        entry.model,
-        entry.promptTokens,
-        entry.outputTokens,
-        entry.totalTokens,
-        entry.redacted,
-      ],
-    );
-  } catch {
-    // Best-effort log; never leak prompt/response text
-  }
-}
-
 export async function handleAiUsageSummary() {
-  let dailyTokenBudget = 100_000;
-  let maxRequestChars = 16_000;
-  let dailyLimit = 100;
-  try {
-    const [b, m, l] = await Promise.all([
-      getResolvedSetting('ai.daily_token_budget'),
-      getResolvedSetting('ai.max_request_chars'),
-      getResolvedSetting('ai.daily_limit'),
-    ]);
-    if (b?.value && Number.isFinite(Number(b.value))) {
-      dailyTokenBudget = Math.max(1000, Math.min(10_000_000, Number(b.value)));
-    }
-    if (m?.value && Number.isFinite(Number(m.value))) {
-      maxRequestChars = Math.max(500, Math.min(200_000, Number(m.value)));
-    }
-    if (l?.value && Number.isFinite(Number(l.value))) {
-      dailyLimit = Math.max(5, Math.min(5000, Number(l.value)));
-    }
-  } catch {
-    // Use defaults
-  }
-
-  const usedTokensToday = await getTodayTokenUsage();
-  let logs: Array<{
-    id: string;
-    moduleId: string;
-    taskMode: string;
-    model: string;
-    totalTokens: number;
-    redacted: boolean;
-    usageDate: string;
-    createdAt: string;
-  }> = [];
-
-  try {
-    const result = await executeSql<Record<string, unknown>>(
-      `select id, module_id, task_mode, model, total_tokens, redacted, usage_date, created_at
-       from ai_usage_logs
-       where archived_at is null
-       order by created_at desc
-       limit 50`,
-    );
-    logs = result.rows.map((r) => ({
-      id: String(r.id),
-      moduleId: String(r.module_id),
-      taskMode: String(r.task_mode),
-      model: String(r.model),
-      totalTokens: Number(r.total_tokens ?? 0),
-      redacted: Boolean(r.redacted),
-      usageDate: String(r.usage_date ?? '').slice(0, 10),
-      createdAt: String(r.created_at ?? ''),
-    }));
-  } catch {
-    logs = [];
-  }
-
+  const dashboard = await getAiGovernanceDashboard();
+  const usedTokensToday = dashboard.today.totalTokens;
   return {
     status: 200,
     json: {
-      dailyTokenBudget,
+      dailyTokenBudget: dashboard.config.dailyTokenBudget,
       usedTokensToday,
-      remainingTokens: Math.max(0, dailyTokenBudget - usedTokensToday),
-      maxRequestChars,
-      dailyLimit,
-      logs,
+      remainingTokens: Math.max(0, dashboard.config.dailyTokenBudget - usedTokensToday),
+      maxRequestChars: dashboard.config.maxRequestChars,
+      dailyLimit: dashboard.config.dailyLimit,
+      logs: dashboard.recentLogs,
+      governance: dashboard,
     },
   };
 }
@@ -293,73 +191,69 @@ export async function handleAiRequest(body: unknown) {
     return { status: 400, json: { error: 'Invalid AI request payload.', details: parsed.error.flatten() } };
   }
 
-  let apiKey = process.env.GEMINI_API_KEY?.trim() || '';
-  let dailyLimit = 100;
-  let dailyTokenBudget = 100_000;
-  let maxRequestChars = 16_000;
-  try {
-    const [dbKey, dbLimit, dbBudget, dbMaxChars] = await Promise.all([
-      getResolvedSetting('ai.gemini_api_key'),
-      getResolvedSetting('ai.daily_limit'),
-      getResolvedSetting('ai.daily_token_budget'),
-      getResolvedSetting('ai.max_request_chars'),
-    ]);
-    if (dbKey?.value?.trim()) apiKey = dbKey.value.trim();
-    if (dbLimit?.value && Number.isFinite(Number(dbLimit.value))) {
-      dailyLimit = Math.max(5, Math.min(5000, Number(dbLimit.value)));
-    }
-    if (dbBudget?.value && Number.isFinite(Number(dbBudget.value))) {
-      dailyTokenBudget = Math.max(1000, Math.min(10_000_000, Number(dbBudget.value)));
-    }
-    if (dbMaxChars?.value && Number.isFinite(Number(dbMaxChars.value))) {
-      maxRequestChars = Math.max(500, Math.min(200_000, Number(dbMaxChars.value)));
-    }
-  } catch {
-    // Fallback cleanly to env/defaults when DB is unavailable
+  const cfg = await getAiGovernanceConfig();
+  const effectiveModuleId =
+    parsed.data.moduleId ||
+    (parsed.data.task === 'inbox_triage' ||
+    parsed.data.task === 'meeting_actions' ||
+    parsed.data.task === 'summarise' ||
+    parsed.data.task === 'rewrite'
+      ? 'ai-assistant'
+      : parsed.data.task);
+
+  if (!cfg.enabled) {
+    await recordAiUsageEvent({
+      moduleId: effectiveModuleId,
+      taskMode: parsed.data.task,
+      model: cfg.selectedModel,
+      promptTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      redacted: parsed.data.redact !== false,
+      blockedReason: 'global_disabled',
+    });
+    return {
+      status: 403,
+      json: {
+        code: 'AI_DISABLED',
+        error: 'AI assistant is globally disabled in Admin → AI Governance.',
+      },
+    };
   }
 
   // Enforce per-request input size limit (Admin setting ai.max_request_chars)
-  if (parsed.data.input.length > maxRequestChars) {
+  if (parsed.data.input.length > cfg.maxRequestChars) {
     return {
       status: 413,
       json: {
-        error: `Input exceeds per-request size limit (${parsed.data.input.length.toLocaleString()} / ${maxRequestChars.toLocaleString()} chars). Shorten the text or raise ai.max_request_chars in Admin.`,
-        maxRequestChars,
+        error: `Input exceeds per-request size limit (${parsed.data.input.length.toLocaleString()} / ${cfg.maxRequestChars.toLocaleString()} chars). Shorten the text or raise ai.max_request_chars in Admin.`,
+        maxRequestChars: cfg.maxRequestChars,
       },
     };
   }
 
-  // Enforce daily token budget before calling upstream Gemini API
-  const usedTokensBefore = await getTodayTokenUsage();
-  if (usedTokensBefore >= dailyTokenBudget) {
+  // Enforce daily & monthly hard-stop caps before serving cache or hitting Gemini
+  const capCheck = await checkAiGovernanceCaps(cfg);
+  if (!capCheck.allowed) {
+    await recordAiUsageEvent({
+      moduleId: effectiveModuleId,
+      taskMode: parsed.data.task,
+      model: cfg.selectedModel,
+      promptTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      redacted: parsed.data.redact !== false,
+      blockedReason: capCheck.code || 'CAP_EXCEEDED',
+    });
     return {
-      status: 429,
+      status: capCheck.status ?? 429,
       json: {
-        error: `Daily AI token budget reached (${usedTokensBefore.toLocaleString()}/${dailyTokenBudget.toLocaleString()} tokens). Try again tomorrow or raise ai.daily_token_budget in Admin.`,
-        usedTokensToday: usedTokensBefore,
-        dailyTokenBudget,
-      },
-    };
-  }
-
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return {
-      status: 200,
-      json: {
-        provider: 'fallback',
-        text: '',
-        warning:
-          'AI assistant is not configured yet (no Gemini API key set on server). Local features and offline analysis remain fully active.',
-      },
-    };
-  }
-
-  const quota = checkAiDailyQuota(dailyLimit);
-  if (!quota.allowed) {
-    return {
-      status: 429,
-      json: {
-        error: `Daily AI request quota reached (${quota.used}/${quota.limit}). Try again tomorrow or raise ai.daily_limit in Admin.`,
+        code: capCheck.code || 'AI_CAP_REACHED',
+        error: capCheck.error || 'AI usage cap reached.',
+        usedTokensToday: capCheck.dailyTokens,
+        dailyTokenBudget: cfg.dailyTokenBudget,
+        monthlyTokensUsed: capCheck.monthlyTokens,
+        monthlyTokenBudget: cfg.monthlyTokenBudget,
       },
     };
   }
@@ -368,7 +262,76 @@ export async function handleAiRequest(body: unknown) {
   const redaction = shouldRedact
     ? redactAiInput(parsed.data.input)
     : { redactedText: parsed.data.input, counts: { emails: 0, phones: 0, ips: 0, hostnames: 0, total: 0 } };
-  const effectiveModuleId = parsed.data.moduleId || (parsed.data.task === 'inbox_triage' || parsed.data.task === 'meeting_actions' || parsed.data.task === 'summarise' || parsed.data.task === 'rewrite' ? 'ai-assistant' : parsed.data.task);
+
+  const modelName = cfg.selectedModel;
+  const cacheKey = computeRedactedCacheKey({
+    model: modelName,
+    task: parsed.data.task,
+    redactedInput: redaction.redactedText,
+    options: parsed.data.options,
+  });
+
+  if (cfg.cacheEnabled && !parsed.data.pdfBase64) {
+    const hit = await lookupCachedAiResponse(cacheKey);
+    if (hit) {
+      await recordAiUsageEvent({
+        moduleId: effectiveModuleId,
+        taskMode: parsed.data.task,
+        model: hit.model,
+        promptTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        redacted: shouldRedact,
+        cacheHit: true,
+        inputHash: cacheKey,
+      });
+      return {
+        status: 200,
+        json: {
+          provider: 'cache',
+          cached: true,
+          cacheHitCount: hit.hitCount,
+          model: hit.model,
+          text: hit.responseText,
+          redacted: shouldRedact,
+          redactionCounts: redaction.counts,
+          usage: {
+            promptTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            estimatedCostUsd: 0,
+            usedTokensToday: capCheck.dailyTokens,
+            dailyTokenBudget: cfg.dailyTokenBudget,
+            monthlyTokensUsed: capCheck.monthlyTokens,
+            monthlyTokenBudget: cfg.monthlyTokenBudget,
+          },
+          quota: { used: capCheck.dailyCalls, limit: cfg.dailyLimit },
+        },
+      };
+    }
+  }
+
+  let apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+  try {
+    const dbKey = await getResolvedSetting('ai.gemini_api_key');
+    if (dbKey?.value?.trim()) apiKey = dbKey.value.trim();
+  } catch {
+    // Fallback cleanly to env when DB unavailable
+  }
+
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return {
+      status: 200,
+      json: {
+        provider: 'fallback',
+        cached: false,
+        model: modelName,
+        text: '',
+        warning:
+          'AI assistant is not configured yet (no Gemini API key set on server). Local features and offline analysis remain fully active.',
+      },
+    };
+  }
 
   try {
     const ai = new GoogleGenAI({
@@ -396,7 +359,6 @@ export async function handleAiRequest(body: unknown) {
           }
         : prompt.contents;
 
-    const modelName = 'gemini-4-hydrogen';
     const response = await ai.models.generateContent({
       model: modelName,
       contents,
@@ -414,7 +376,7 @@ export async function handleAiRequest(body: unknown) {
     const outputTokens = Number(usageMeta?.candidatesTokenCount ?? Math.ceil(outText.length / 4));
     const totalTokens = Number(usageMeta?.totalTokenCount ?? promptTokens + outputTokens);
 
-    await recordAiUsageLog({
+    const estimatedCostUsd = await recordAiUsageEvent({
       moduleId: effectiveModuleId,
       taskMode: parsed.data.task,
       model: modelName,
@@ -422,12 +384,29 @@ export async function handleAiRequest(body: unknown) {
       outputTokens,
       totalTokens,
       redacted: shouldRedact,
+      cacheHit: false,
+      inputHash: cacheKey,
     });
+
+    if (cfg.cacheEnabled && !parsed.data.pdfBase64 && outText.trim()) {
+      await storeCachedAiResponse({
+        cacheKey,
+        moduleId: effectiveModuleId,
+        taskMode: parsed.data.task,
+        model: modelName,
+        responseText: outText,
+        promptTokens,
+        outputTokens,
+        ttlHours: cfg.cacheTtlHours,
+      });
+    }
 
     return {
       status: 200,
       json: {
         provider: 'gemini',
+        cached: false,
+        model: modelName,
         text: outText,
         redacted: shouldRedact,
         redactionCounts: redaction.counts,
@@ -435,10 +414,13 @@ export async function handleAiRequest(body: unknown) {
           promptTokens,
           outputTokens,
           totalTokens,
-          usedTokensToday: usedTokensBefore + totalTokens,
-          dailyTokenBudget,
+          estimatedCostUsd,
+          usedTokensToday: capCheck.dailyTokens + totalTokens,
+          dailyTokenBudget: cfg.dailyTokenBudget,
+          monthlyTokensUsed: capCheck.monthlyTokens + totalTokens,
+          monthlyTokenBudget: cfg.monthlyTokenBudget,
         },
-        quota: { used: quota.used, limit: quota.limit },
+        quota: { used: capCheck.dailyCalls + 1, limit: cfg.dailyLimit },
       },
     };
   } catch (err) {
