@@ -66,7 +66,15 @@ function matchesEntrySearch(entry: NoteEntry, q: string): boolean {
   return tokens.every((tok) => haystack.includes(tok));
 }
 
-export const NotesVaultModule: React.FC = () => {
+export interface NotesVaultModuleProps {
+  defaultViewMode?: ViewMode;
+  defaultTypeFilter?: NoteEntryType | 'all';
+}
+
+export const NotesVaultModule: React.FC<NotesVaultModuleProps> = ({
+  defaultViewMode = 'grid',
+  defaultTypeFilter = 'all',
+}) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     rawEntries,
@@ -90,9 +98,9 @@ export const NotesVaultModule: React.FC = () => {
     copyToClipboard,
   } = useNotesVault();
 
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [viewMode, setViewMode] = useState<ViewMode>(defaultViewMode);
   const [scope, setScope] = useState<ScopeMode>('active');
-  const [typeFilter, setTypeFilter] = useState<NoteEntryType | 'all'>('all');
+  const [typeFilter, setTypeFilter] = useState<NoteEntryType | 'all'>(defaultTypeFilter);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [tagFilter, setTagFilter] = useState<string>('all');
   const [pinnedOnly, setPinnedOnly] = useState(false);
