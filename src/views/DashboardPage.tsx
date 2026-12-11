@@ -4,24 +4,25 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   GripVertical,
   Lock,
+  Moon,
   Plus,
   Star,
+  Tag,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   HOME_QUICK_ADD_ACTIONS,
   MODULE_REGISTRY_BY_ID,
   getAllModuleSummaries,
-  getNeedsAttentionItems,
   getRecentRecords,
   recordRecentRecord,
-  type AttentionItem,
   type RecentRecordEntry,
 } from '../core/moduleRegistry';
 import {
@@ -37,7 +38,11 @@ import {
 } from '../core/registry';
 import { db } from '../lib/db';
 import { useApp } from '../context/AppContext';
-import { Card, StatusText } from '../components/ui/primitives';
+import { apiFetch } from '../lib/csrf-client';
+import type { NeedsAttentionV2Item, NeedsAttentionV2Response } from '../lib/needs-attention-v2';
+import { Badge, Button, Card } from '../components/ui/primitives';
+import { QuickCaptureBar } from '../components/QuickCaptureBar';
+import { GlobalTagBrowserModal } from '../components/RecordLinksAndTagsPanel';
 import { cn } from '../lib/utils';
 
 const QuickAddNoteSheet = lazy(() =>
@@ -328,18 +333,65 @@ export const DashboardPage: React.FC = () => {
   const [disabledIds, setDisabledIds] = useState<Set<string>>(new Set());
   const [summaries, setSummaries] = useState<Record<string, string>>({});
   const [summariesLoading, setSummariesLoading] = useState(true);
-  const [attentionItems, setAttentionItems] = useState<AttentionItem[]>([]);
+  const [attentionV2, setAttentionV2] = useState<NeedsAttentionV2Response | null>(null);
   const [attentionLoading, setAttentionLoading] = useState(true);
+  const [attentionBusyId, setAttentionBusyId] = useState<string | null>(null);
+  const [showQuietItems, setShowQuietItems] = useState(false);
+  const [tagBrowserOpen, setTagBrowserOpen] = useState(false);
   const [recentRecords, setRecentRecords] = useState<RecentRecordEntry[]>([]);
   const [recentLoading, setRecentLoading] = useState(true);
 
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
+  const loadNeedsAttentionV2 = useCallback(async () => {
+    setAttentionLoading(true);
+    try {
+      const res = await apiFetch('/api/needs-attention');
+      if (res.ok) {
+        const json = (await res.json()) as NeedsAttentionV2Response;
+        setAttentionV2(json);
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setAttentionLoading(false);
+    }
+  }, []);
+
+  const handleAttentionAction = useCallback(
+    async (item: NeedsAttentionV2Item, action: 'done' | 'snooze', snoozeDays?: number) => {
+      if (!item.actionTarget) return;
+      setAttentionBusyId(item.id);
+      try {
+        const res = await apiFetch('/api/calendar/reminders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actionTarget: item.actionTarget,
+            sourceModule: item.sourceModule,
+            recordId: item.recordId,
+            action,
+            snoozeDays,
+          }),
+        });
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { error?: string };
+          toast.error(err.error || 'Could not update item.');
+          return;
+        }
+        toast.success(action === 'done' ? `Marked done: ${item.title}` : `Snoozed +${snoozeDays ?? 7}d`);
+        await loadNeedsAttentionV2();
+      } finally {
+        setAttentionBusyId(null);
+      }
+    },
+    [loadNeedsAttentionV2],
+  );
+
   useEffect(() => {
     let active = true;
     setSummariesLoading(true);
-    setAttentionLoading(true);
     setRecentLoading(true);
 
     void getDisabledModuleIds().then((set) => {
@@ -360,15 +412,7 @@ export const DashboardPage: React.FC = () => {
         if (active) setSummariesLoading(false);
       });
 
-    void getNeedsAttentionItems()
-      .then((items) => {
-        if (!active) return;
-        setAttentionItems(items);
-        setAttentionLoading(false);
-      })
-      .catch(() => {
-        if (active) setAttentionLoading(false);
-      });
+    void loadNeedsAttentionV2();
 
     void getRecentRecords(6)
       .then((recs) => {
@@ -383,7 +427,7 @@ export const DashboardPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [dbVersionTick]);
+  }, [dbVersionTick, loadNeedsAttentionV2]);
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const pinnedModules = useMemo(
@@ -408,16 +452,25 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-8">
-      {/* Greeting line with the date */}
-      <section aria-labelledby="home-greeting" className="space-y-1">
-        <p className="text-xs font-medium text-muted-foreground">{dateLabel}</p>
-        <h1
-          id="home-greeting"
-          className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground"
-        >
-          {greeting}
-        </h1>
+      {/* Greeting line with the date + Global Tag Browser trigger */}
+      <section aria-labelledby="home-greeting" className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-1">
+          <p className="text-xs font-medium text-muted-foreground">{dateLabel}</p>
+          <h1
+            id="home-greeting"
+            className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground"
+          >
+            {greeting}
+          </h1>
+        </div>
+        <Button size="sm" variant="outline" onClick={() => setTagBrowserOpen(true)}>
+          <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Tag Browser</span>
+        </Button>
       </section>
+
+      {/* Quick Capture (Rule-based + Optional Redacted AI) */}
+      <QuickCaptureBar onCaptured={() => void loadNeedsAttentionV2()} />
 
       {/* Quick Add row */}
       {visibleSections.quickAdd && (
@@ -606,7 +659,7 @@ export const DashboardPage: React.FC = () => {
               className={cn(visibleSections.recent ? 'lg:col-span-6' : 'lg:col-span-12')}
             >
               <Card className="p-4 sm:p-5">
-                <div className="flex items-center justify-between gap-2 pb-3 border-b border-border">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                   <h2
                     id="section-attention"
                     className="flex items-center gap-2 text-sm font-semibold text-foreground"
@@ -614,11 +667,20 @@ export const DashboardPage: React.FC = () => {
                     <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                     <span>Needs Attention</span>
                   </h2>
-                  {!attentionLoading && (
-                    <span className="text-xs font-mono tabular-nums text-muted-foreground">
-                      {attentionItems.length} {attentionItems.length === 1 ? 'item' : 'items'}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {attentionV2?.quietHours.active && (
+                      <Badge tone="neutral">
+                        <Moon className="h-3 w-3 inline mr-1" />
+                        Quiet Hours ({attentionV2.quietHours.start}–{attentionV2.quietHours.end})
+                      </Badge>
+                    )}
+                    {!attentionLoading && attentionV2 && (
+                      <span className="text-xs font-mono tabular-nums text-muted-foreground">
+                        {attentionV2.counts.total}{' '}
+                        {attentionV2.counts.total === 1 ? 'item' : 'items'}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {attentionLoading ? (
@@ -627,53 +689,139 @@ export const DashboardPage: React.FC = () => {
                       <div key={i} className="h-11 rounded-md bg-muted animate-pulse" />
                     ))}
                   </div>
-                ) : attentionItems.length === 0 ? (
+                ) : !attentionV2 || attentionV2.counts.total === 0 ? (
                   <div className="py-6 text-center">
                     <p className="text-sm font-medium text-foreground">All clear</p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      No unchecked shopping items, low kitchen stock, laundry/repair tasks, or warranties expiring within 60 days.
+                      No overdue reminders, low stock, unpaid invoices, or backup alerts.
                     </p>
                   </div>
                 ) : (
-                  <ul className="mt-2 divide-y divide-border/70">
-                    {attentionItems.slice(0, 8).map((item) => {
-                      const tone =
-                        item.severity === 'high'
-                          ? 'danger'
-                          : item.severity === 'medium'
-                            ? 'warn'
-                            : 'neutral';
-                      const label =
-                        item.severity === 'high'
-                          ? 'Urgent'
-                          : item.severity === 'medium'
-                            ? 'Soon'
-                            : 'Check';
-                      return (
-                        <li key={item.id}>
-                          <Link
-                            to={canonicalizeRoute(item.route)}
-                            className="flex items-center justify-between gap-3 py-2.5 px-1.5 -mx-1.5 rounded-md hover:bg-muted/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  <div className="mt-3 space-y-4">
+                    {(
+                      [
+                        {
+                          key: 'critical' as const,
+                          label: 'Critical & Overdue',
+                          tone: 'danger' as const,
+                          items: attentionV2.groups.critical,
+                        },
+                        {
+                          key: 'soon' as const,
+                          label: 'Due Soon',
+                          tone: 'warn' as const,
+                          items: attentionV2.groups.soon,
+                        },
+                        {
+                          key: 'attention' as const,
+                          label: 'Attention',
+                          tone: 'neutral' as const,
+                          items: attentionV2.groups.attention,
+                        },
+                      ] as const
+                    ).map((group) => {
+                      if (group.items.length === 0) return null;
+                      const suppressedByQuiet =
+                        attentionV2.quietHours.active &&
+                        group.key !== 'critical' &&
+                        !showQuietItems;
+                      if (suppressedByQuiet) {
+                        return (
+                          <div
+                            key={group.key}
+                            className="flex items-center justify-between rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
                           >
-                            <div className="min-w-0">
-                              <div className="text-sm font-medium text-foreground truncate">
-                                {item.title}
-                              </div>
-                              <div className="text-xs text-muted-foreground truncate">
-                                {item.moduleTitle} · {item.detail}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <StatusText tone={tone}>{label}</StatusText>
-                              <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                            </div>
-                          </Link>
-                        </li>
+                            <span>
+                              {group.label}: {group.items.length} muted during quiet hours
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowQuietItems(true)}
+                              className="font-medium text-foreground underline cursor-pointer"
+                            >
+                              Show
+                            </button>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div key={group.key} className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <Badge tone={group.tone}>{group.label}</Badge>
+                            <span className="text-[11px] font-mono text-muted-foreground">
+                              {group.items.length}
+                            </span>
+                          </div>
+                          <ul className="divide-y divide-border/70">
+                            {group.items.slice(0, 6).map((item) => {
+                              const isBusy = attentionBusyId === item.id;
+                              return (
+                                <li
+                                  key={item.id}
+                                  className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 text-sm font-medium text-foreground truncate">
+                                      {item.locked && (
+                                        <Lock
+                                          className="h-3 w-3 text-violet-500 shrink-0"
+                                          aria-label="Level 2 locked"
+                                        />
+                                      )}
+                                      <span className="truncate">{item.title}</span>
+                                    </div>
+                                    <div className="text-xs text-muted-foreground truncate">
+                                      {item.subtitle}
+                                      {typeof item.amountOptional === 'number' && !item.locked
+                                        ? ` · ₹${item.amountOptional.toLocaleString('en-IN')}`
+                                        : ''}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {item.canMarkDone && (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={isBusy}
+                                        onClick={() => void handleAttentionAction(item, 'done')}
+                                        aria-label={`Mark ${item.title} done`}
+                                      >
+                                        <Check className="h-3 w-3" />
+                                        <span>Done</span>
+                                      </Button>
+                                    )}
+                                    {item.canSnooze && (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={isBusy}
+                                        onClick={() => void handleAttentionAction(item, 'snooze', 7)}
+                                        aria-label={`Snooze ${item.title} 7 days`}
+                                      >
+                                        <span>+7d</span>
+                                      </Button>
+                                    )}
+                                    <Link
+                                      to={canonicalizeRoute(item.deepLink)}
+                                      className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground hover:bg-muted"
+                                    >
+                                      <span>Open</span>
+                                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                                    </Link>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
                       );
                     })}
-                  </ul>
+                  </div>
                 )}
               </Card>
+              {tagBrowserOpen && (
+                <GlobalTagBrowserModal onClose={() => setTagBrowserOpen(false)} />
+              )}
             </section>
           )}
 

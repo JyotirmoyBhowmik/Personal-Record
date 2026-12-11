@@ -24,6 +24,9 @@ import {
   resolveLegacyRedirect,
 } from '../src/core/redirects';
 import { MODULE_ID_ALIASES } from '../src/lib/sensitive-modules';
+import { extractLegacyExportRecords } from '../src/db/import-tool';
+import { buildIndexedDocuments, GlobalSearchEngine } from '../src/core/search';
+import { BACKUP_SCHEMA_VERSION } from '../src/core/backup';
 
 async function setupToolboxDb(): Promise<PGlite> {
   const db = new PGlite();
@@ -197,5 +200,32 @@ describe('Merge D — Security Toolbox (Phishing + Secrets + 8 Browser-Only Util
     for (const target of Object.values(LEGACY_ROUTE_REDIRECTS)) {
       expect(LEGACY_ROUTE_REDIRECTS[target.split('?')[0]]).toBeUndefined();
     }
+  });
+
+  it('maps legacy Professional export tables cleanly on import and indexes new tools in global search', () => {
+    expect(BACKUP_SCHEMA_VERSION).toBe(4);
+    const extracted = extractLegacyExportRecords({
+      tables: {
+        firewall_reviews: [{ rulesetName: 'Edge FW' }],
+        log_analyses: [{ title: 'BGP Flap' }],
+        phishing_inspections: [{ targetUrl: 'https://phish.example' }],
+        secret_scan_audits: [{ scanLabel: 'Env Scan' }],
+        suppliers: [{ clientName: 'Fiber Optic Supply' }],
+      },
+    });
+    expect(extracted.map((e) => e.moduleSlug)).toEqual([
+      'firewall-reviewer',
+      'config-log-analyzer',
+      'phishing-checker',
+      'secrets-scanner',
+      'suppliers',
+    ]);
+
+    const docs = buildIndexedDocuments({ moduleStates: [], vaultItems: [] });
+    const search = new GlobalSearchEngine(docs);
+    expect(search.search('vlsm').groups.some((g) => g.moduleId === 'security-toolbox')).toBe(true);
+    expect(search.search('cron').groups.some((g) => g.moduleId === 'security-toolbox')).toBe(true);
+    expect(search.search('palo alto').groups.some((g) => g.moduleId === 'config-analyzer')).toBe(true);
+    expect(search.search('suppliers').groups.some((g) => g.moduleId === 'clients-projects')).toBe(true);
   });
 });

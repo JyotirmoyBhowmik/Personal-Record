@@ -485,6 +485,7 @@ export interface GateDecisionDependencies {
   isSessionActiveInDb?: (sessionId: string) => Promise<boolean>;
   isIpBlockedInDb?: (clientIp: string) => Promise<boolean>;
   isPublicBookingEnabledInDb?: () => Promise<boolean>;
+  isIcsFeedEnabledInDb?: () => Promise<boolean>;
   getClientIp?: (headers: Headers) => string;
   scriptNonce?: string;
   logger?: { error: (...args: unknown[]) => void };
@@ -494,6 +495,7 @@ export type GateDecisionAction =
   | { action: 'allow'; session?: SessionPayload | null }
   | { action: 'robots_txt'; status: 200; body: string }
   | { action: 'favicon'; status: 204 }
+  | { action: 'not_found_404'; status: 404 }
   | { action: 'render_lock'; status: 200 | 403 | 423; html: string }
   | { action: 'redirect_lock'; status: 307; location: string }
   | { action: 'redirect_permanent'; status: 301; location: string }
@@ -612,6 +614,21 @@ export async function evaluateGateDecision(
         return { action: 'allow' };
       }
       // When toggle is off (default), fall through to require a valid session!
+    }
+
+    // 5b. Optional ICS subscription feed (/api/calendar/feed/<token>) ONLY if admin toggle is ON (default OFF).
+    //     When disabled, or for non-GET/HEAD or missing token segment, return 404 (never leak feed existence).
+    if (pathname === '/api/calendar/feed' || pathname.startsWith('/api/calendar/feed/')) {
+      const icsFeedOpen = deps.isIcsFeedEnabledInDb
+        ? await deps.isIcsFeedEnabledInDb()
+        : false;
+      const tokenSegment = pathname.startsWith('/api/calendar/feed/')
+        ? pathname.slice('/api/calendar/feed/'.length)
+        : '';
+      if (!icsFeedOpen || (method !== 'GET' && method !== 'HEAD') || !tokenSegment || tokenSegment.includes('/')) {
+        return { action: 'not_found_404', status: 404 };
+      }
+      return { action: 'allow' };
     }
 
     // 6. Verify session token (JWT signature, expiration, SESSION_VERSION) + DB active session row

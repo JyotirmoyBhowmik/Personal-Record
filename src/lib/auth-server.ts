@@ -184,6 +184,7 @@ export interface SecurityGateConfig {
   cronExceptionEnabled: boolean;
   ingestExceptionEnabled: boolean;
   publicBookingExceptionEnabled: boolean;
+  icsFeedExceptionEnabled: boolean;
 }
 
 export const DEFAULT_SECURITY_GATE_CONFIG: SecurityGateConfig = {
@@ -194,6 +195,7 @@ export const DEFAULT_SECURITY_GATE_CONFIG: SecurityGateConfig = {
   cronExceptionEnabled: true, // Requirement 8: default off except the first (/api/cron/*)
   ingestExceptionEnabled: false,
   publicBookingExceptionEnabled: false,
+  icsFeedExceptionEnabled: false,
 };
 
 export async function getSecurityGateConfig(): Promise<SecurityGateConfig> {
@@ -208,7 +210,8 @@ export async function getSecurityGateConfig(): Promise<SecurityGateConfig> {
          'security.session_lifetime_hours',
          'security.exception_cron_enabled',
          'security.exception_ingest_enabled',
-         'security.exception_booking_enabled'
+         'security.exception_booking_enabled',
+         'security.exception_ics_feed_enabled'
        )`,
     );
     const map = new Map(res.rows.map((r) => [r.key, r.value ?? '']));
@@ -232,6 +235,7 @@ export async function getSecurityGateConfig(): Promise<SecurityGateConfig> {
       cronExceptionEnabled: parseBool('security.exception_cron_enabled', true),
       ingestExceptionEnabled: parseBool('security.exception_ingest_enabled', false),
       publicBookingExceptionEnabled: parseBool('security.exception_booking_enabled', false),
+      icsFeedExceptionEnabled: parseBool('security.exception_ics_feed_enabled', false),
     };
   } catch {
     return { ...DEFAULT_SECURITY_GATE_CONFIG };
@@ -1286,6 +1290,15 @@ export async function isPublicBookingExceptionEnabled(): Promise<boolean> {
   try {
     const cfg = await getSecurityGateConfig();
     return Boolean(cfg.publicBookingExceptionEnabled);
+  } catch {
+    return false;
+  }
+}
+
+export async function isIcsFeedExceptionEnabled(): Promise<boolean> {
+  try {
+    const cfg = await getSecurityGateConfig();
+    return Boolean(cfg.icsFeedExceptionEnabled);
   } catch {
     return false;
   }

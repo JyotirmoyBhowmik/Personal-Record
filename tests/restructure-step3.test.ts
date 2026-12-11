@@ -174,8 +174,8 @@ describe('STEP 3 Restructure — Merge Migrations, Freeze Triggers, Access Level
     await pg.close();
   }, 45_000);
 
-  it('verifies aliases, Level 2 sensitive defaults, backup schema v3, one-hop redirects, and dynamic verify-gate', async () => {
-    expect(BACKUP_SCHEMA_VERSION).toBe(3);
+  it('verifies aliases, Level 2 sensitive defaults, backup schema v4, one-hop redirects, and dynamic verify-gate', async () => {
+    expect(BACKUP_SCHEMA_VERSION).toBe(4);
     expect(TARGET_GROUPS).toHaveLength(9);
     expect(REGISTRY).toHaveLength(36);
 

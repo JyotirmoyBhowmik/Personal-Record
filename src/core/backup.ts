@@ -66,7 +66,7 @@ import {
   type HomeWishlistItem,
 } from '../modules/home-inventory/types';
 
-export const BACKUP_SCHEMA_VERSION = 3;
+export const BACKUP_SCHEMA_VERSION = 4;
 
 export interface VersionedBackupPayload {
   schemaVersion: number;

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Card } from '../../components/ui/primitives';
 import { StructuredRecordModule } from '../shared/StructuredRecordModule';
 import { formatINR } from '../../lib/utils';
+import { CalendarRemindersWorkspace } from './CalendarRemindersWorkspace';
 
 export const InsuranceModule: React.FC = () => (
   <StructuredRecordModule
@@ -653,77 +654,7 @@ export const HealthModule: React.FC = () => (
   />
 );
 
-export const CalendarRemindersModule: React.FC = () => (
-  <StructuredRecordModule
-    moduleId="calendar-reminders"
-    tabs={[
-      {
-        id: 'events',
-        label: 'Events & Schedule',
-        panel: {
-          apiSlug: 'calendar-reminders',
-          itemLabel: 'Event',
-          primaryField: 'title',
-          subtitleField: 'category',
-          fields: [
-            { key: 'title', label: 'Event Title', kind: 'text', required: true },
-            { key: 'category', label: 'Category', kind: 'text', defaultValue: 'personal' },
-            { key: 'startsAt', label: 'Starts At', kind: 'datetime-local', required: true },
-            { key: 'endsAt', label: 'Ends At', kind: 'datetime-local' },
-            { key: 'location', label: 'Location / Link', kind: 'text' },
-            { key: 'notes', label: 'Notes', kind: 'textarea' },
-          ],
-          metrics: [
-            { label: 'Scheduled Events', compute: (rows) => String(rows.filter((r) => r.status !== 'cancelled').length) },
-          ],
-        },
-      },
-      {
-        id: 'reminders',
-        label: 'Recurring Reminders',
-        panel: {
-          apiSlug: 'recurring-reminders',
-          itemLabel: 'Reminder',
-          primaryField: 'title',
-          subtitleField: 'cadence',
-          fields: [
-            { key: 'title', label: 'Reminder Title', kind: 'text', required: true },
-            {
-              key: 'cadence',
-              label: 'Cadence',
-              kind: 'select',
-              options: [
-                { value: 'daily', label: 'Daily' },
-                { value: 'weekly', label: 'Weekly' },
-                { value: 'monthly', label: 'Monthly' },
-                { value: 'quarterly', label: 'Quarterly' },
-                { value: 'yearly', label: 'Yearly' },
-                { value: 'once', label: 'One-Time' },
-              ],
-              defaultValue: 'monthly',
-            },
-            { key: 'dueDate', label: 'Next Due Date', kind: 'date', required: true },
-            { key: 'remindDaysBefore', label: 'Lead Days', kind: 'number', defaultValue: 3 },
-            {
-              key: 'status',
-              label: 'Status',
-              kind: 'select',
-              options: [
-                { value: 'pending', label: 'Pending' },
-                { value: 'done', label: 'Done' },
-                { value: 'snoozed', label: 'Snoozed' },
-              ],
-              defaultValue: 'pending',
-            },
-          ],
-          metrics: [
-            { label: 'Pending Reminders', compute: (rows) => String(rows.filter((r) => r.status === 'pending').length) },
-          ],
-        },
-      },
-    ]}
-  />
-);
+export const CalendarRemindersModule: React.FC = () => <CalendarRemindersWorkspace />;
 
 export const TravelModule: React.FC = () => (
   <StructuredRecordModule

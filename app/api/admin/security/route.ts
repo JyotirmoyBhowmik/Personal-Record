@@ -15,6 +15,11 @@ import {
   revokeIngestTokenById,
   type IngestEndpointScope,
 } from '../../../../src/lib/ingest-tokens';
+import {
+  getActiveIcsFeedTokenMeta,
+  mintOrRotateIcsFeedToken,
+  revokeAllIcsFeedTokens,
+} from '../../../../src/lib/ics-feed-tokens';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -41,6 +46,7 @@ export async function GET(request: NextRequest) {
     sessionsRes,
     devicesRes,
     migratedRes,
+    icsFeedToken,
   ] =
     await Promise.all([
       getSecurityGateConfig(),
@@ -100,6 +106,7 @@ export async function GET(request: NextRequest) {
       executeSql<{ value: string | null }>(
         `select value from app_settings where key = 'security.migrated_ingest_tokens_once' limit 1`,
       ),
+      getActiveIcsFeedTokenMeta(),
     ]);
 
   const ingestDevices = devicesRes.rows.map((d) => ({
@@ -134,6 +141,7 @@ export async function GET(request: NextRequest) {
       recentAttempts: attemptsRes.rows,
       activeSessions: sessionsRes.rows,
       ingestDevices,
+      icsFeedToken,
       ...(migratedIngestTokens.length > 0 ? { migratedIngestTokens } : {}),
     },
     { headers: { 'Cache-Control': 'no-store' } },
@@ -342,6 +350,12 @@ export async function POST(request: NextRequest) {
         String(Boolean(body.publicBookingExceptionEnabled)),
       ]);
     }
+    if (body.icsFeedExceptionEnabled !== undefined) {
+      updates.push([
+        'security.exception_ics_feed_enabled',
+        String(Boolean(body.icsFeedExceptionEnabled)),
+      ]);
+    }
 
     for (const [key, value] of updates) {
       await executeSql(
@@ -406,6 +420,47 @@ export async function POST(request: NextRequest) {
       ip,
     });
     return NextResponse.json({ ok: true, deviceId });
+  }
+
+  if (action === 'rotate-ics-feed-token') {
+    const label = String(body.label || 'Calendar Subscription Feed').trim().slice(0, 100);
+    const minted = await mintOrRotateIcsFeedToken(label);
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'security.ics_feed_token_rotate',
+      target: minted.record.id,
+      meta: { label: minted.record.label, tokenPrefix: minted.record.tokenPrefix },
+      ip,
+    });
+    return NextResponse.json(
+      {
+        ok: true,
+        token: minted.record,
+        plaintextToken: minted.plaintextToken,
+        feedPath: `/api/calendar/feed/${minted.plaintextToken}.ics`,
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  if (action === 'revoke-ics-feed-token') {
+    const revokedCount = await revokeAllIcsFeedTokens();
+    await executeSql(
+      `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+       values ('security.exception_ics_feed_enabled', 'false', false, 'admin', now())
+       on conflict (key) do update set value = 'false', updated_by = 'admin', updated_at = now()`,
+    );
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'security.ics_feed_token_revoke',
+      target: 'calendar_feed_tokens',
+      meta: { revokedCount },
+      ip,
+    });
+    return NextResponse.json(
+      { ok: true, revokedCount, config: await getSecurityGateConfig() },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   }
 
   return NextResponse.json({ error: 'Unsupported security action.' }, { status: 400 });

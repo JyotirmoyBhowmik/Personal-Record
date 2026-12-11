@@ -1,0 +1,1730 @@
+import {
+  getRegisteredReminderSources,
+  registerReminderSource,
+  type ReminderItem,
+  type ReminderKind,
+  type ReminderRange,
+  type ReminderSeverity,
+  type ReminderSource,
+} from '../core/engines';
+import { executeSql } from '../db';
+import { ensureDatabaseMigrated } from '../db/migrate';
+import { getResolvedSetting } from './admin-settings';
+import { DEFAULT_ALERT_RULES, type AlertRulesConfig } from './admin-types';
+import { isSensitiveModuleSlug, type ModuleOverrideEntry } from './sensitive-modules';
+
+/**
+ * Cross-Module Reminder Source Engine (Server-Side)
+ *
+ * Registers all 17 built-in ReminderSource providers (one parameterized query per source)
+ * and aggregates them concurrently via `Promise.all` with pagination, advance-notice rules,
+ * Level 2 sensitive-module redaction, and direct source-record write-back for Mark Done / Snooze.
+ */
+
+export const BUILTIN_REMINDER_SOURCE_IDS = [
+  'bills-subscriptions',
+  'card-dues',
+  'fd-sip-maturities',
+  'insurance-renewals',
+  'loan-emis',
+  'documents-certificates',
+  'warranties',
+  'maintenance',
+  'lending-returns',
+  'pantry-lpg',
+  'dr-tests',
+  'change-windows',
+  'appointments',
+  'invoices-overdue',
+  'tasks',
+  'birthdays-occasions',
+  'vehicle-service-insurance',
+] as const;
+
+export type BuiltinReminderSourceId = (typeof BUILTIN_REMINDER_SOURCE_IDS)[number];
+
+function toDateOnly(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+function addDays(base: Date, days: number): Date {
+  const copy = new Date(base.getTime());
+  copy.setUTCDate(copy.getUTCDate() + days);
+  return copy;
+}
+
+function parseDateValue(raw: string | Date | null | undefined): Date | null {
+  if (!raw) return null;
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  const str = String(raw).trim();
+  if (!str) return null;
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(str) ? `${str}T00:00:00Z` : str;
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function daysBetween(targetDate: Date, now: Date): number {
+  const startNow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const startTarget = Date.UTC(
+    targetDate.getUTCFullYear(),
+    targetDate.getUTCMonth(),
+    targetDate.getUTCDate(),
+  );
+  return Math.round((startTarget - startNow) / (1000 * 60 * 60 * 24));
+}
+
+function computeSeverity(daysUntil: number, leadDays = 7): ReminderSeverity {
+  if (daysUntil < 0) return 'critical';
+  if (daysUntil <= 2) return 'high';
+  if (daysUntil <= Math.max(leadDays, 7)) return 'medium';
+  return 'low';
+}
+
+function isWithinRange(
+  dateStr: string,
+  range: ReminderRange,
+  now: Date,
+): { include: boolean; overdue: boolean; daysUntil: number } {
+  const parsed = parseDateValue(dateStr);
+  if (!parsed) return { include: false, overdue: false, daysUntil: 9999 };
+  const fromDate = parseDateValue(range.from) ?? now;
+  const toDate = parseDateValue(range.to) ?? addDays(now, 30);
+  const dUntil = daysBetween(parsed, now);
+  const overdue = dUntil < 0;
+
+  if (overdue && range.includeOverdue !== false) {
+    return { include: true, overdue: true, daysUntil: dUntil };
+  }
+  const targetDay = Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate());
+  const fromDay = Date.UTC(fromDate.getUTCFullYear(), fromDate.getUTCMonth(), fromDate.getUTCDate());
+  const toDay = Date.UTC(toDate.getUTCFullYear(), toDate.getUTCMonth(), toDate.getUTCDate());
+  return {
+    include: targetDay >= fromDay && targetDay <= toDay,
+    overdue,
+    daysUntil: dUntil,
+  };
+}
+
+function parseAmount(raw: unknown): number | undefined {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function nextAnnualOccurrence(dateStr: string, refNow: Date): string | null {
+  const parsed = parseDateValue(dateStr);
+  if (!parsed) return null;
+  const month = parsed.getUTCMonth();
+  const day = parsed.getUTCDate();
+  const thisYear = new Date(Date.UTC(refNow.getUTCFullYear(), month, day));
+  const diff = daysBetween(thisYear, refNow);
+  // If more than 14 days in the past, project to next year; keep recently-past within 14d visible
+  const chosen = diff < -14 ? new Date(Date.UTC(refNow.getUTCFullYear() + 1, month, day)) : thisYear;
+  return toDateOnly(chosen);
+}
+
+function computeNextDayOfMonth(dueDay: number, refNow: Date): string {
+  const clamped = Math.min(Math.max(Math.round(dueDay || 5), 1), 28);
+  const candidate = new Date(Date.UTC(refNow.getUTCFullYear(), refNow.getUTCMonth(), clamped));
+  // Keep recently-due within 7 days so overdue bills are caught; otherwise move to next month
+  if (daysBetween(candidate, refNow) < -7) {
+    return toDateOnly(new Date(Date.UTC(refNow.getUTCFullYear(), refNow.getUTCMonth() + 1, clamped)));
+  }
+  return toDateOnly(candidate);
+}
+
+function getAdvanceNoticeForSource(sourceId: string, rules: AlertRulesConfig): number {
+  const maxLead = (arr?: number[], fallback = 7) =>
+    arr && arr.length > 0 ? Math.max(...arr) : fallback;
+  switch (sourceId) {
+    case 'bills-subscriptions':
+      return maxLead(rules.subscriptionRenewal?.leadDays, 7);
+    case 'card-dues':
+      return maxLead(rules.creditCardDue?.leadDays, 5);
+    case 'fd-sip-maturities':
+      return maxLead(rules.fdMaturity?.leadDays, 30);
+    case 'documents-certificates':
+      return maxLead(rules.documentExpiry?.leadDays, 30);
+    case 'warranties':
+      return maxLead(rules.warrantyExpiry?.leadDays, 30);
+    case 'maintenance':
+      return maxLead(rules.maintenanceDue?.leadDays, 7);
+    case 'dr-tests':
+      return maxLead(rules.drTestOverdue?.leadDays, 14);
+    case 'appointments':
+      return maxLead(rules.appointmentReminders?.leadDays, 1);
+    case 'insurance-renewals':
+    case 'vehicle-service-insurance':
+      return 30;
+    default:
+      return 7;
+  }
+}
+
+// =============================================================================
+// 17 BUILT-IN REMINDER SOURCES (1 SQL query each)
+// =============================================================================
+
+function createBuiltinSources(): ReminderSource[] {
+  return [
+    // 1. Bills & Subscriptions (subscriptions + utility_meter_readings)
+    {
+      id: 'bills-subscriptions',
+      label: 'Bills & Subscriptions',
+      sourceModule: 'bills',
+      sensitive: false,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          title: string;
+          due_date: string;
+          amount: string | null;
+          status: string;
+          action_target: string;
+        }>(
+          `select id::text, name || coalesce(' (' || provider || ')', '') as title,
+                  next_due_date::text as due_date, amount::text as amount, status,
+                  'subscriptions' as action_target
+           from subscriptions
+           where archived_at is null and status not in ('cancelled', 'paused', 'paid', 'done')
+             and next_due_date is not null and next_due_date <= $1::date
+           union all
+           select id::text, initcap(utility_type) || ' bill (' || meter_identifier || ')' as title,
+                  due_date::text as due_date, bill_amount::text as amount, status,
+                  'utility_meter_readings' as action_target
+           from utility_meter_readings
+           where archived_at is null and status not in ('paid', 'done', 'settled')
+             and due_date is not null and due_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.due_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'bills',
+              sourceLabel: 'Bills & Subscriptions',
+              sourceId: 'bills-subscriptions',
+              recordId: row.id,
+              title: row.title,
+              date: row.due_date.slice(0, 10),
+              kind: 'due' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 7),
+              amountOptional: parseAmount(row.amount),
+              deepLink: `/personal/money/bills?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: false,
+              actionTarget: row.action_target,
+            },
+          ];
+        });
+      },
+    },
+
+    // 2. Credit Card Dues
+    {
+      id: 'card-dues',
+      label: 'Credit Card Dues',
+      sourceModule: 'credit-cards',
+      sensitive: false,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          card_name: string;
+          bank_name: string;
+          due_day: number;
+          current_spend: string | null;
+          status: string;
+          state_json: string | null;
+        }>(
+          `select c.id::text, c.card_name, c.bank_name, c.due_day, c.current_spend::text, c.status,
+                  s.value as state_json
+           from credit_cards c
+           left join app_settings s on s.key = 'calendar.card_due_state.' || c.id::text
+           where c.archived_at is null and c.status = 'active'`,
+        );
+        return res.rows.flatMap((row) => {
+          let state: Record<string, unknown> | null = null;
+          if (row.state_json) {
+            try {
+              state = JSON.parse(row.state_json) as Record<string, unknown>;
+            } catch {
+              state = null;
+            }
+          }
+          const snoozedTo = typeof state?.snoozedUntil === 'string' ? state.snoozedUntil : null;
+          const paidCycle = typeof state?.lastPaidCycle === 'string' ? state.lastPaidCycle : null;
+          const currentCycle = toDateOnly(now).slice(0, 7);
+          if (paidCycle === currentCycle && !snoozedTo) return [];
+          const dueDate = snoozedTo || computeNextDayOfMonth(row.due_day, now);
+          const check = isWithinRange(dueDate, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'credit-cards',
+              sourceLabel: 'Credit Card Dues',
+              sourceId: 'card-dues',
+              recordId: row.id,
+              title: `${row.bank_name} ${row.card_name} Bill Due`,
+              date: dueDate.slice(0, 10),
+              kind: 'due' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 5),
+              amountOptional: parseAmount(row.current_spend),
+              deepLink: `/personal/money/credit-cards?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: false,
+              actionTarget: 'credit_cards',
+            },
+          ];
+        });
+      },
+    },
+
+    // 3. FD & SIP Maturities
+    {
+      id: 'fd-sip-maturities',
+      label: 'FD & SIP Maturities',
+      sourceModule: 'investments',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          title: string;
+          due_date: string;
+          amount: string | null;
+          status: string;
+          action_target: string;
+        }>(
+          `select id::text, name || ' (' || upper(kind) || ')' as title,
+                  maturity_date::text as due_date,
+                  coalesce(nullif(maturity_amount, 0), principal_or_invested)::text as amount,
+                  status, 'investment_accounts' as action_target
+           from investment_accounts
+           where archived_at is null and status not in ('matured', 'closed', 'redeemed')
+             and maturity_date is not null and maturity_date <= $1::date
+           union all
+           select id::text, name || ' (' || upper(instrument_type) || ')' as title,
+                  maturity_date::text as due_date,
+                  coalesce(nullif(maturity_amount, 0), principal_amount)::text as amount,
+                  status, 'fd_sip_instruments' as action_target
+           from fd_sip_instruments
+           where archived_at is null and status not in ('matured', 'closed', 'redeemed')
+             and maturity_date is not null and maturity_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.due_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'investments',
+              sourceLabel: 'FD & SIP Maturities',
+              sourceId: 'fd-sip-maturities',
+              recordId: row.id,
+              title: `${row.title} Maturity`,
+              date: row.due_date.slice(0, 10),
+              kind: 'expiry' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 30),
+              amountOptional: parseAmount(row.amount),
+              deepLink: `/personal/money/investments?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: true,
+              actionTarget: row.action_target,
+            },
+          ];
+        });
+      },
+    },
+
+    // 4. Insurance Renewals
+    {
+      id: 'insurance-renewals',
+      label: 'Insurance Renewals',
+      sourceModule: 'insurance',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          insurer: string;
+          policy_type: string;
+          renewal_date: string;
+          premium_amount: string | null;
+          status: string;
+        }>(
+          `select id::text, insurer, policy_type, renewal_date::text, premium_amount::text, status
+           from insurance_policies
+           where archived_at is null and status not in ('cancelled', 'expired', 'closed')
+             and renewal_date is not null and renewal_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.renewal_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'insurance',
+              sourceLabel: 'Insurance Renewals',
+              sourceId: 'insurance-renewals',
+              recordId: row.id,
+              title: `${row.insurer} (${row.policy_type}) Renewal`,
+              date: row.renewal_date.slice(0, 10),
+              kind: 'expiry' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 30),
+              amountOptional: parseAmount(row.premium_amount),
+              deepLink: `/personal/money/insurance?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: true,
+              actionTarget: 'insurance_policies',
+            },
+          ];
+        });
+      },
+    },
+
+    // 5. Loan EMIs
+    {
+      id: 'loan-emis',
+      label: 'Loan EMIs',
+      sourceModule: 'loans',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          counterparty: string;
+          loan_type: string;
+          next_due_date: string;
+          emi_amount: string | null;
+          status: string;
+        }>(
+          `select id::text, counterparty, loan_type, next_due_date::text, emi_amount::text, status
+           from loan_accounts
+           where archived_at is null and status not in ('closed', 'paid_off', 'settled')
+             and next_due_date is not null and next_due_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.next_due_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'loans',
+              sourceLabel: 'Loan EMIs',
+              sourceId: 'loan-emis',
+              recordId: row.id,
+              title: `${row.counterparty} (${row.loan_type}) EMI Due`,
+              date: row.next_due_date.slice(0, 10),
+              kind: 'due' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 7),
+              amountOptional: parseAmount(row.emi_amount),
+              deepLink: `/personal/money/loans?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: true,
+              actionTarget: 'loan_accounts',
+            },
+          ];
+        });
+      },
+    },
+
+    // 6. Document & Certificate Expiries
+    {
+      id: 'documents-certificates',
+      label: 'Documents & Certificates',
+      sourceModule: 'document-vault',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          title: string;
+          expiry_date: string;
+          source_module: string;
+          deep_link: string;
+          is_sensitive: boolean;
+          status: string;
+          action_target: string;
+        }>(
+          `select id::text, title, expiry_date::text as expiry_date,
+                  'document-vault' as source_module,
+                  '/personal/vault/documents?record=' || id::text as deep_link,
+                  true as is_sensitive, status, 'vault_documents' as action_target
+           from vault_documents
+           where archived_at is null and status not in ('renewed', 'archived')
+             and expiry_date is not null and expiry_date <= $1::date
+           union all
+           select id::text, 'TLS Cert: ' || hostname as title,
+                  valid_to::date::text as expiry_date,
+                  'cert-tracker' as source_module,
+                  '/professional/security/certs?record=' || id::text as deep_link,
+                  false as is_sensitive, status, 'tracked_certificates' as action_target
+           from tracked_certificates
+           where archived_at is null and status not in ('retired', 'renewed')
+             and valid_to is not null and valid_to::date <= $1::date
+           union all
+           select id::text, certification_name || ' (' || provider || ') Renewal' as title,
+                  renewal_date::text as expiry_date,
+                  'certifications-cpe' as source_module,
+                  '/professional/knowledge/certifications-cpe?record=' || id::text as deep_link,
+                  false as is_sensitive, status, 'cert_cpe_entries' as action_target
+           from cert_cpe_entries
+           where archived_at is null and status not in ('renewed', 'expired')
+             and renewal_date is not null and renewal_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.expiry_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: row.source_module,
+              sourceLabel: 'Documents & Certificates',
+              sourceId: 'documents-certificates',
+              recordId: row.id,
+              title: row.title,
+              date: row.expiry_date.slice(0, 10),
+              kind: 'expiry' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 30),
+              deepLink: row.deep_link,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: Boolean(row.is_sensitive),
+              actionTarget: row.action_target,
+            },
+          ];
+        });
+      },
+    },
+
+    // 7. Warranties (asset_items)
+    {
+      id: 'warranties',
+      label: 'Asset Warranties',
+      sourceModule: 'assets-items',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          name: string;
+          warranty_expiry_date: string;
+          status: string;
+        }>(
+          `select id::text, name, warranty_expiry_date::text, status
+           from asset_items
+           where archived_at is null and status not in ('disposed', 'sold')
+             and warranty_expiry_date is not null and warranty_expiry_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.warranty_expiry_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'assets-items',
+              sourceLabel: 'Asset Warranties',
+              sourceId: 'warranties',
+              recordId: row.id,
+              title: `${row.name} Warranty Expiry`,
+              date: row.warranty_expiry_date.slice(0, 10),
+              kind: 'expiry' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 30),
+              deepLink: `/personal/home/assets-items?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: true,
+              actionTarget: 'asset_items',
+            },
+          ];
+        });
+      },
+    },
+
+    // 8. Maintenance (asset_maintenance_tasks)
+    {
+      id: 'maintenance',
+      label: 'Maintenance Tasks',
+      sourceModule: 'assets-items',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          title: string;
+          next_due_date: string;
+          estimated_cost: string | null;
+          status: string;
+        }>(
+          `select id::text, title, next_due_date::text, estimated_cost::text, status
+           from asset_maintenance_tasks
+           where archived_at is null and status not in ('completed', 'done', 'cancelled')
+             and next_due_date is not null and next_due_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.next_due_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'assets-items',
+              sourceLabel: 'Maintenance Tasks',
+              sourceId: 'maintenance',
+              recordId: row.id,
+              title: row.title,
+              date: row.next_due_date.slice(0, 10),
+              kind: 'maintenance' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 7),
+              amountOptional: parseAmount(row.estimated_cost),
+              deepLink: `/personal/home/assets-items?tab=maintenance&record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: true,
+              actionTarget: 'asset_maintenance_tasks',
+            },
+          ];
+        });
+      },
+    },
+
+    // 9. Lending Returns (asset_lends)
+    {
+      id: 'lending-returns',
+      label: 'Lending Returns',
+      sourceModule: 'assets-items',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          person: string;
+          direction: string;
+          item_name: string | null;
+          expected_return_date: string;
+        }>(
+          `select l.id::text, l.person, l.direction, i.name as item_name, l.expected_return_date::text
+           from asset_lends l
+           left join asset_items i on i.id = l.item_id
+           where l.archived_at is null and l.returned_on is null
+             and l.expected_return_date is not null and l.expected_return_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.expected_return_date, range, now);
+          if (!check.include) return [];
+          const dirLabel = row.direction === 'borrowed' ? 'Return to' : 'Collect from';
+          return [
+            {
+              sourceModule: 'assets-items',
+              sourceLabel: 'Lending Returns',
+              sourceId: 'lending-returns',
+              recordId: row.id,
+              title: `${dirLabel} ${row.person}: ${row.item_name || 'Item'}`,
+              date: row.expected_return_date.slice(0, 10),
+              kind: 'follow-up' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 7),
+              deepLink: `/personal/home/assets-items?tab=lending&record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: 'open',
+              sensitive: true,
+              actionTarget: 'asset_lends',
+            },
+          ];
+        });
+      },
+    },
+
+    // 10. Pantry Expiry & LPG
+    {
+      id: 'pantry-lpg',
+      label: 'Pantry Expiry & LPG',
+      sourceModule: 'kitchen',
+      sensitive: false,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          title: string;
+          due_date: string;
+          kind: string;
+          action_target: string;
+        }>(
+          `select id::text, name || ' (' || storage_zone || ') expires' as title,
+                  expiry_date::text as due_date, 'expiry' as kind, 'kitchen_items' as action_target
+           from kitchen_items
+           where archived_at is null and expiry_date is not null and expiry_date <= $1::date
+           union all
+           select l.id::text, l.cylinder_label || ' LPG refill check' as title,
+                  coalesce(nullif(s.value, ''), (l.connected_date + interval '45 days')::date::text) as due_date,
+                  'maintenance' as kind, 'kitchen_lpg_logs' as action_target
+           from kitchen_lpg_logs l
+           left join app_settings s on s.key = 'calendar.lpg_due.' || l.id::text
+           where l.archived_at is null and l.status = 'active' and l.depleted_date is null`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.due_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'kitchen',
+              sourceLabel: 'Pantry Expiry & LPG',
+              sourceId: 'pantry-lpg',
+              recordId: row.id,
+              title: row.title,
+              date: row.due_date.slice(0, 10),
+              kind: (row.kind === 'maintenance' ? 'maintenance' : 'expiry') as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 7),
+              deepLink: `/personal/home/kitchen?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: 'active',
+              sensitive: false,
+              actionTarget: row.action_target,
+            },
+          ];
+        });
+      },
+    },
+
+    // 11. DR Tests Due (dr_services)
+    {
+      id: 'dr-tests',
+      label: 'DR Drills Due',
+      sourceModule: 'operations',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          service_name: string;
+          next_drill_date: string;
+          status: string;
+        }>(
+          `select id::text, service_name, next_drill_date::text, status
+           from dr_services
+           where archived_at is null and status not in ('retired', 'decommissioned')
+             and next_drill_date is not null and next_drill_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.next_drill_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'operations',
+              sourceLabel: 'DR Drills Due',
+              sourceId: 'dr-tests',
+              recordId: row.id,
+              title: `DR Test: ${row.service_name}`,
+              date: row.next_drill_date.slice(0, 10),
+              kind: 'maintenance' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 14),
+              deepLink: `/professional/ops/operations?tab=dr&record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: true,
+              actionTarget: 'dr_services',
+            },
+          ];
+        });
+      },
+    },
+
+    // 12. Change Windows (network_changes)
+    {
+      id: 'change-windows',
+      label: 'Change Windows',
+      sourceModule: 'operations',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          rfc_number: string;
+          title: string;
+          scheduled_start: string;
+          status: string;
+        }>(
+          `select id::text, rfc_number, title, scheduled_start::text, status
+           from network_changes
+           where archived_at is null and status not in ('completed', 'closed', 'cancelled', 'rolled_back')
+             and scheduled_start is not null and scheduled_start::date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.scheduled_start, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'operations',
+              sourceLabel: 'Change Windows',
+              sourceId: 'change-windows',
+              recordId: row.id,
+              title: `${row.rfc_number}: ${row.title}`,
+              date: row.scheduled_start,
+              kind: 'maintenance' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 3),
+              deepLink: `/professional/ops/operations?tab=changes&record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: true,
+              actionTarget: 'network_changes',
+            },
+          ];
+        });
+      },
+    },
+
+    // 13. Appointments
+    {
+      id: 'appointments',
+      label: 'Appointments',
+      sourceModule: 'appointments',
+      sensitive: false,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          client_name: string;
+          service_title: string;
+          starts_at: string;
+          fee_amount: string | null;
+          status: string;
+        }>(
+          `select id::text, client_name, service_title, starts_at::text, fee_amount::text, status
+           from appointments
+           where archived_at is null and status not in ('completed', 'cancelled', 'no_show')
+             and starts_at::date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.starts_at, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'appointments',
+              sourceLabel: 'Appointments',
+              sourceId: 'appointments',
+              recordId: row.id,
+              title: `${row.service_title} — ${row.client_name}`,
+              date: row.starts_at,
+              kind: 'appointment' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 1),
+              amountOptional: parseAmount(row.fee_amount),
+              deepLink: `/professional/business/appointments?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: false,
+              actionTarget: 'appointments',
+            },
+          ];
+        });
+      },
+    },
+
+    // 14. Invoices Overdue / Due (gst_invoices)
+    {
+      id: 'invoices-overdue',
+      label: 'Invoices Due & Overdue',
+      sourceModule: 'gst-invoices',
+      sensitive: false,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          invoice_number: string;
+          buyer_name: string;
+          due_date: string;
+          total_amount: string | null;
+          status: string;
+        }>(
+          `select id::text, invoice_number, buyer_name, due_date::text, total_amount::text, status
+           from gst_invoices
+           where archived_at is null and status not in ('paid', 'cancelled', 'void')
+             and due_date is not null and due_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.due_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'gst-invoices',
+              sourceLabel: 'Invoices Due & Overdue',
+              sourceId: 'invoices-overdue',
+              recordId: row.id,
+              title: `Invoice ${row.invoice_number} (${row.buyer_name})`,
+              date: row.due_date.slice(0, 10),
+              kind: 'due' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 7),
+              amountOptional: parseAmount(row.total_amount),
+              deepLink: `/professional/business/gst-invoices?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: false,
+              actionTarget: 'gst_invoices',
+            },
+          ];
+        });
+      },
+    },
+
+    // 15. Tasks (calendar_events + recurring_reminders + meeting_action_items)
+    {
+      id: 'tasks',
+      label: 'Tasks & Reminders',
+      sourceModule: 'calendar-reminders',
+      sensitive: false,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          title: string;
+          due_date: string;
+          kind: string;
+          status: string;
+          source_module: string;
+          deep_link: string;
+          action_target: string;
+        }>(
+          `select id::text, title, starts_at::text as due_date,
+                  case when category in ('appointment', 'meeting') then 'appointment' else 'follow-up' end as kind,
+                  status, 'calendar-reminders' as source_module,
+                  '/personal/plan-learn/calendar-reminders?record=' || id::text as deep_link,
+                  'calendar_events' as action_target
+           from calendar_events
+           where archived_at is null and status not in ('completed', 'done', 'cancelled')
+             and starts_at::date <= $1::date
+           union all
+           select id::text, title, due_date::text as due_date,
+                  'due' as kind, status, 'calendar-reminders' as source_module,
+                  '/personal/plan-learn/calendar-reminders?tab=reminders&record=' || id::text as deep_link,
+                  'recurring_reminders' as action_target
+           from recurring_reminders
+           where archived_at is null and status not in ('completed', 'done', 'cancelled')
+             and due_date <= $1::date
+           union all
+           select id::text, title || ' (' || owner_name || ')' as title, due_date::text as due_date,
+                  'follow-up' as kind, status, 'ai-assistant' as source_module,
+                  '/professional/productivity/ai-assistant?tab=meetings&record=' || id::text as deep_link,
+                  'meeting_action_items' as action_target
+           from meeting_action_items
+           where archived_at is null and status not in ('done', 'completed', 'cancelled')
+             and due_date is not null and due_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.due_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: row.source_module,
+              sourceLabel: 'Tasks & Reminders',
+              sourceId: 'tasks',
+              recordId: row.id,
+              title: row.title,
+              date: row.due_date,
+              kind: (row.kind as ReminderKind) || 'follow-up',
+              severity: computeSeverity(check.daysUntil, 3),
+              deepLink: row.deep_link,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: row.status,
+              sensitive: false,
+              actionTarget: row.action_target,
+            },
+          ];
+        });
+      },
+    },
+
+    // 16. Birthdays & Occasions (people_directory + occasion_reminders)
+    {
+      id: 'birthdays-occasions',
+      label: 'Birthdays & Occasions',
+      sourceModule: 'people-occasions',
+      sensitive: false,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          title: string;
+          raw_date: string;
+          recurring_annual: boolean;
+          amount: string | null;
+          action_target: string;
+        }>(
+          `select id::text, full_name || '''s Birthday' as title, birthday::text as raw_date,
+                  true as recurring_annual, null::text as amount, 'people_directory' as action_target
+           from people_directory
+           where archived_at is null and birthday is not null
+           union all
+           select id::text, full_name || '''s Anniversary' as title, anniversary::text as raw_date,
+                  true as recurring_annual, null::text as amount, 'people_directory' as action_target
+           from people_directory
+           where archived_at is null and anniversary is not null
+           union all
+           select id::text, title, occasion_date::text as raw_date,
+                  false as recurring_annual, gift_budget::text as amount, 'occasion_reminders' as action_target
+           from occasion_reminders
+           where archived_at is null and gift_status not in ('done', 'completed', 'gifted')`,
+        );
+        return res.rows.flatMap((row) => {
+          const effectiveDate = row.recurring_annual
+            ? nextAnnualOccurrence(row.raw_date, now)
+            : row.raw_date.slice(0, 10);
+          if (!effectiveDate) return [];
+          const check = isWithinRange(effectiveDate, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'people-occasions',
+              sourceLabel: 'Birthdays & Occasions',
+              sourceId: 'birthdays-occasions',
+              recordId: row.id,
+              title: row.title,
+              date: effectiveDate,
+              kind: 'follow-up' as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 7),
+              amountOptional: parseAmount(row.amount),
+              deepLink: `/personal/plan-learn/people-occasions?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: 'upcoming',
+              sensitive: false,
+              actionTarget: row.action_target,
+            },
+          ];
+        });
+      },
+    },
+
+    // 17. Vehicle Service & Insurance (vehicles + vehicle_service_logs)
+    {
+      id: 'vehicle-service-insurance',
+      label: 'Vehicle Service & Insurance',
+      sourceModule: 'vehicles',
+      sensitive: false,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const res = await executeSql<{
+          id: string;
+          title: string;
+          due_date: string;
+          kind: string;
+          amount: string | null;
+          action_target: string;
+        }>(
+          `select id::text, name || ' Insurance Expiry' as title,
+                  insurance_expiry_date::text as due_date, 'expiry' as kind,
+                  null::text as amount, 'vehicles:insurance' as action_target
+           from vehicles
+           where archived_at is null and status = 'active'
+             and insurance_expiry_date is not null and insurance_expiry_date <= $1::date
+           union all
+           select id::text, name || ' PUC Expiry' as title,
+                  puc_expiry_date::text as due_date, 'expiry' as kind,
+                  null::text as amount, 'vehicles:puc' as action_target
+           from vehicles
+           where archived_at is null and status = 'active'
+             and puc_expiry_date is not null and puc_expiry_date <= $1::date
+           union all
+           select s.id::text, coalesce(v.name, 'Vehicle') || ' ' || initcap(s.service_type) || ' Service' as title,
+                  s.next_service_date::text as due_date, 'maintenance' as kind,
+                  s.cost_inr::text as amount, 'vehicle_service_logs' as action_target
+           from vehicle_service_logs s
+           left join vehicles v on v.id = s.vehicle_id
+           where s.archived_at is null and s.next_service_date is not null
+             and s.next_service_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        return res.rows.flatMap((row) => {
+          const check = isWithinRange(row.due_date, range, now);
+          if (!check.include) return [];
+          return [
+            {
+              sourceModule: 'vehicles',
+              sourceLabel: 'Vehicle Service & Insurance',
+              sourceId: 'vehicle-service-insurance',
+              recordId: row.id,
+              title: row.title,
+              date: row.due_date.slice(0, 10),
+              kind: (row.kind === 'maintenance' ? 'maintenance' : 'expiry') as ReminderKind,
+              severity: computeSeverity(check.daysUntil, 14),
+              amountOptional: parseAmount(row.amount),
+              deepLink: `/personal/home/vehicles?record=${row.id}`,
+              overdue: check.overdue,
+              daysUntil: check.daysUntil,
+              status: 'active',
+              sensitive: false,
+              actionTarget: row.action_target,
+            },
+          ];
+        });
+      },
+    },
+  ];
+}
+
+let builtinsRegistered = false;
+
+export function ensureBuiltinReminderSourcesRegistered(): void {
+  if (builtinsRegistered) {
+    // Re-ensure all builtins exist even if tests called clearReminderSources()
+    const existing = new Set(getRegisteredReminderSources().map((s) => s.id));
+    if (BUILTIN_REMINDER_SOURCE_IDS.every((id) => existing.has(id))) {
+      return;
+    }
+  }
+  for (const src of createBuiltinSources()) {
+    registerReminderSource(src);
+  }
+  builtinsRegistered = true;
+}
+
+export interface AggregateRemindersOptions {
+  from?: string;
+  to?: string;
+  includeOverdue?: boolean;
+  moduleFilter?: string;
+  kindFilter?: ReminderKind | 'all';
+  onlyOverdue?: boolean;
+  page?: number;
+  pageSize?: number;
+  level2Unlocked?: boolean;
+  sensitiveModuleOverrides?: Record<string, ModuleOverrideEntry> | null;
+  now?: Date;
+}
+
+export interface AggregatedRemindersResult {
+  items: ReminderItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  sourcesQueried: number;
+  range: { from: string; to: string };
+}
+
+/**
+ * Queries all registered ReminderSources concurrently via `Promise.all` (one query per source),
+ * applies admin advance-notice rules, enforces Level 2 sensitive redaction when locked,
+ * and returns a paginated, sorted list.
+ */
+export async function aggregateReminders(
+  options: AggregateRemindersOptions = {},
+): Promise<AggregatedRemindersResult> {
+  await ensureDatabaseMigrated();
+  ensureBuiltinReminderSourcesRegistered();
+
+  const now = options.now ?? new Date();
+  const from = options.from || toDateOnly(now);
+  const to = options.to || toDateOnly(addDays(now, 30));
+  const range: ReminderRange = {
+    from,
+    to,
+    includeOverdue: options.includeOverdue ?? true,
+    now,
+  };
+
+  let alertRules: AlertRulesConfig = DEFAULT_ALERT_RULES;
+  try {
+    const resolved = await getResolvedSetting('alerts.rules');
+    if (resolved?.value) {
+      const parsed = JSON.parse(resolved.value) as Partial<AlertRulesConfig>;
+      alertRules = { ...DEFAULT_ALERT_RULES, ...parsed };
+    }
+  } catch {
+    alertRules = DEFAULT_ALERT_RULES;
+  }
+
+  const sources = getRegisteredReminderSources();
+  const perSourceArrays = await Promise.all(
+    sources.map(async (source) => {
+      try {
+        const raw = await source.getItems(range);
+        const leadDays = getAdvanceNoticeForSource(source.id, alertRules);
+        return raw.map((item) => {
+          const isSens =
+            Boolean(item.sensitive) ||
+            Boolean(source.sensitive) ||
+            isSensitiveModuleSlug(item.sourceModule, options.sensitiveModuleOverrides);
+          const dUntil =
+            typeof item.daysUntil === 'number'
+              ? item.daysUntil
+              : daysBetween(parseDateValue(item.date) ?? now, now);
+          const severity = computeSeverity(dUntil, leadDays);
+          const locked = isSens && !options.level2Unlocked;
+
+          return {
+            ...item,
+            sourceId: item.sourceId || source.id,
+            sourceLabel: item.sourceLabel || source.label,
+            daysUntil: dUntil,
+            overdue: dUntil < 0,
+            advanceNoticeDays: leadDays,
+            severity,
+            sensitive: isSens,
+            locked,
+            // Enforce Level 2: hide sensitive financial amounts when locked
+            amountOptional: locked ? undefined : item.amountOptional,
+          };
+        });
+      } catch {
+        return [] as ReminderItem[];
+      }
+    }),
+  );
+
+  let combined = perSourceArrays.flat();
+
+  if (options.moduleFilter && options.moduleFilter !== 'all') {
+    const mod = options.moduleFilter.trim().toLowerCase();
+    combined = combined.filter(
+      (i) =>
+        i.sourceModule.toLowerCase() === mod ||
+        (i.sourceId && i.sourceId.toLowerCase() === mod),
+    );
+  }
+
+  if (options.kindFilter && options.kindFilter !== 'all') {
+    combined = combined.filter((i) => i.kind === options.kindFilter);
+  }
+
+  if (options.onlyOverdue) {
+    combined = combined.filter((i) => Boolean(i.overdue));
+  }
+
+  // Sort chronologically (most overdue first, then earliest upcoming)
+  combined.sort((a, b) => {
+    const ta = parseDateValue(a.date)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    const tb = parseDateValue(b.date)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    if (ta !== tb) return ta - tb;
+    return a.title.localeCompare(b.title);
+  });
+
+  const pageSize = Math.min(Math.max(Math.round(options.pageSize ?? 50), 1), 500);
+  const page = Math.max(Math.round(options.page ?? 1), 1);
+  const total = combined.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const offset = (page - 1) * pageSize;
+
+  return {
+    items: combined.slice(offset, offset + pageSize),
+    total,
+    page,
+    pageSize,
+    totalPages,
+    sourcesQueried: sources.length,
+    range: { from, to },
+  };
+}
+
+export interface ReminderActionInput {
+  actionTarget: string;
+  recordId: string;
+  action: 'done' | 'snooze';
+  snoozeDays?: number;
+}
+
+/**
+ * Writes back Mark Done or Snooze directly to the authoritative Postgres source record.
+ */
+export async function applyReminderAction(input: ReminderActionInput): Promise<{
+  ok: boolean;
+  updatedTable?: string;
+  newDate?: string;
+  error?: string;
+}> {
+  await ensureDatabaseMigrated();
+  const { actionTarget, recordId, action } = input;
+  const snoozeDays = Math.min(Math.max(Math.round(input.snoozeDays ?? 7), 1), 365);
+
+  if (!/^[0-9a-f-]{36}$/i.test(recordId)) {
+    return { ok: false, error: 'Invalid record UUID.' };
+  }
+
+  const snoozeDate = toDateOnly(addDays(new Date(), snoozeDays));
+  const today = toDateOnly(new Date());
+
+  switch (actionTarget) {
+    case 'subscriptions': {
+      if (action === 'done') {
+        const res = await executeSql<{ next_due_date: string }>(
+          `update subscriptions
+           set next_due_date = case
+                 when billing_cycle = 'yearly' then (coalesce(next_due_date, current_date) + interval '1 year')::date
+                 when billing_cycle = 'quarterly' then (coalesce(next_due_date, current_date) + interval '3 months')::date
+                 when billing_cycle = 'weekly' then (coalesce(next_due_date, current_date) + interval '7 days')::date
+                 else (coalesce(next_due_date, current_date) + interval '1 month')::date
+               end,
+               updated_at = now()
+           where id = $1::uuid
+           returning next_due_date::text`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'subscriptions', newDate: res.rows[0]?.next_due_date };
+      }
+      const res = await executeSql(
+        `update subscriptions set next_due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'subscriptions', newDate: snoozeDate };
+    }
+
+    case 'utility_meter_readings': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update utility_meter_readings set status = 'paid', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'utility_meter_readings' };
+      }
+      const res = await executeSql(
+        `update utility_meter_readings set due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'utility_meter_readings', newDate: snoozeDate };
+    }
+
+    case 'credit_cards': {
+      const existsRes = await executeSql<{ id: string }>(
+        `select id::text from credit_cards where id = $1::uuid`,
+        [recordId],
+      );
+      if (existsRes.rowCount === 0) {
+        return { ok: false, updatedTable: 'credit_cards', error: 'Credit card not found' };
+      }
+      const cycle = today.slice(0, 7);
+      const patch =
+        action === 'done'
+          ? JSON.stringify({ lastPaidCycle: cycle, snoozedUntil: null })
+          : JSON.stringify({ snoozedUntil: snoozeDate });
+      await executeSql(
+        `insert into app_settings (key, value, value_type, is_secret, updated_by, updated_at)
+         values ($1, $2, 'json', false, 'calendar', now())
+         on conflict (key) do update set value = excluded.value, updated_at = now()`,
+        [`calendar.card_due_state.${recordId}`, patch],
+      );
+      return { ok: true, updatedTable: 'credit_cards', newDate: action === 'snooze' ? snoozeDate : undefined };
+    }
+
+    case 'investment_accounts': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update investment_accounts set status = 'matured', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'investment_accounts' };
+      }
+      const res = await executeSql(
+        `update investment_accounts set maturity_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'investment_accounts', newDate: snoozeDate };
+    }
+
+    case 'fd_sip_instruments': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update fd_sip_instruments set status = 'matured', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'fd_sip_instruments' };
+      }
+      const res = await executeSql(
+        `update fd_sip_instruments set maturity_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'fd_sip_instruments', newDate: snoozeDate };
+    }
+
+    case 'insurance_policies': {
+      if (action === 'done') {
+        const res = await executeSql<{ renewal_date: string }>(
+          `update insurance_policies
+           set renewal_date = (coalesce(renewal_date, current_date) + interval '1 year')::date,
+               updated_at = now()
+           where id = $1::uuid
+           returning renewal_date::text`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'insurance_policies', newDate: res.rows[0]?.renewal_date };
+      }
+      const res = await executeSql(
+        `update insurance_policies set renewal_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'insurance_policies', newDate: snoozeDate };
+    }
+
+    case 'loan_accounts': {
+      if (action === 'done') {
+        const res = await executeSql<{ next_due_date: string }>(
+          `update loan_accounts
+           set next_due_date = (coalesce(next_due_date, current_date) + interval '1 month')::date,
+               updated_at = now()
+           where id = $1::uuid
+           returning next_due_date::text`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'loan_accounts', newDate: res.rows[0]?.next_due_date };
+      }
+      const res = await executeSql(
+        `update loan_accounts set next_due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'loan_accounts', newDate: snoozeDate };
+    }
+
+    case 'vault_documents': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update vault_documents set status = 'renewed', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'vault_documents' };
+      }
+      const res = await executeSql(
+        `update vault_documents set expiry_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'vault_documents', newDate: snoozeDate };
+    }
+
+    case 'tracked_certificates': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update tracked_certificates set status = 'renewed', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'tracked_certificates' };
+      }
+      const res = await executeSql(
+        `update tracked_certificates set valid_to = $2::date::timestamptz, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'tracked_certificates', newDate: snoozeDate };
+    }
+
+    case 'cert_cpe_entries': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update cert_cpe_entries set status = 'renewed', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'cert_cpe_entries' };
+      }
+      const res = await executeSql(
+        `update cert_cpe_entries set renewal_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'cert_cpe_entries', newDate: snoozeDate };
+    }
+
+    case 'asset_items': {
+      const targetDate = action === 'done' ? null : snoozeDate;
+      const res = await executeSql(
+        `update asset_items set warranty_expiry_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, targetDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'asset_items', newDate: targetDate ?? undefined };
+    }
+
+    case 'asset_maintenance_tasks': {
+      if (action === 'done') {
+        const res = await executeSql<{ next_due_date: string }>(
+          `update asset_maintenance_tasks
+           set last_completed_date = current_date,
+               next_due_date = (current_date + (greatest(coalesce(frequency_days, 90), 1) || ' days')::interval)::date,
+               status = 'scheduled',
+               updated_at = now()
+           where id = $1::uuid
+           returning next_due_date::text`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'asset_maintenance_tasks', newDate: res.rows[0]?.next_due_date };
+      }
+      const res = await executeSql(
+        `update asset_maintenance_tasks set next_due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'asset_maintenance_tasks', newDate: snoozeDate };
+    }
+
+    case 'asset_lends': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update asset_lends set returned_on = current_date, updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'asset_lends' };
+      }
+      const res = await executeSql(
+        `update asset_lends set expected_return_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'asset_lends', newDate: snoozeDate };
+    }
+
+    case 'kitchen_items': {
+      const targetDate = action === 'done' ? null : snoozeDate;
+      const res = await executeSql(
+        `update kitchen_items set expiry_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, targetDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'kitchen_items', newDate: targetDate ?? undefined };
+    }
+
+    case 'kitchen_lpg_logs': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update kitchen_lpg_logs set status = 'empty', depleted_date = current_date, updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'kitchen_lpg_logs' };
+      }
+      const existsRes = await executeSql<{ id: string }>(
+        `select id::text from kitchen_lpg_logs where id = $1::uuid`,
+        [recordId],
+      );
+      if (existsRes.rowCount === 0) {
+        return { ok: false, updatedTable: 'kitchen_lpg_logs', error: 'LPG log not found' };
+      }
+      await executeSql(
+        `insert into app_settings (key, value, value_type, is_secret, updated_by, updated_at)
+         values ($1, $2, 'string', false, 'calendar', now())
+         on conflict (key) do update set value = excluded.value, updated_at = now()`,
+        [`calendar.lpg_due.${recordId}`, snoozeDate],
+      );
+      return { ok: true, updatedTable: 'kitchen_lpg_logs', newDate: snoozeDate };
+    }
+
+    case 'dr_services': {
+      if (action === 'done') {
+        const res = await executeSql<{ next_drill_date: string }>(
+          `update dr_services
+           set last_drill_date = current_date,
+               next_drill_date = (current_date + interval '90 days')::date,
+               status = 'compliant',
+               updated_at = now()
+           where id = $1::uuid
+           returning next_drill_date::text`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'dr_services', newDate: res.rows[0]?.next_drill_date };
+      }
+      const res = await executeSql(
+        `update dr_services set next_drill_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'dr_services', newDate: snoozeDate };
+    }
+
+    case 'network_changes': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update network_changes set status = 'completed', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'network_changes' };
+      }
+      const res = await executeSql(
+        `update network_changes set scheduled_start = $2::date::timestamptz, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'network_changes', newDate: snoozeDate };
+    }
+
+    case 'appointments': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update appointments set status = 'completed', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'appointments' };
+      }
+      const res = await executeSql(
+        `update appointments
+         set starts_at = starts_at + ($2::integer || ' days')::interval,
+             ends_at = ends_at + ($2::integer || ' days')::interval,
+             updated_at = now()
+         where id = $1::uuid`,
+        [recordId, snoozeDays],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'appointments', newDate: snoozeDate };
+    }
+
+    case 'gst_invoices': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update gst_invoices set status = 'paid', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'gst_invoices' };
+      }
+      const res = await executeSql(
+        `update gst_invoices set due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'gst_invoices', newDate: snoozeDate };
+    }
+
+    case 'calendar_events': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update calendar_events set status = 'completed', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'calendar_events' };
+      }
+      const res = await executeSql(
+        `update calendar_events
+         set starts_at = starts_at + ($2::integer || ' days')::interval,
+             ends_at = case when ends_at is not null then ends_at + ($2::integer || ' days')::interval else null end,
+             updated_at = now()
+         where id = $1::uuid`,
+        [recordId, snoozeDays],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'calendar_events', newDate: snoozeDate };
+    }
+
+    case 'recurring_reminders': {
+      if (action === 'done') {
+        const res = await executeSql<{ due_date: string }>(
+          `update recurring_reminders
+           set status = case when cadence = 'once' then 'completed' else 'pending' end,
+               due_date = case
+                 when cadence = 'daily' then (coalesce(due_date, current_date) + interval '1 day')::date
+                 when cadence = 'weekly' then (coalesce(due_date, current_date) + interval '7 days')::date
+                 when cadence = 'quarterly' then (coalesce(due_date, current_date) + interval '3 months')::date
+                 when cadence = 'yearly' then (coalesce(due_date, current_date) + interval '1 year')::date
+                 when cadence = 'monthly' then (coalesce(due_date, current_date) + interval '1 month')::date
+                 else due_date
+               end,
+               updated_at = now()
+           where id = $1::uuid
+           returning due_date::text`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'recurring_reminders', newDate: res.rows[0]?.due_date };
+      }
+      const res = await executeSql(
+        `update recurring_reminders set due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'recurring_reminders', newDate: snoozeDate };
+    }
+
+    case 'meeting_action_items': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update meeting_action_items set status = 'done', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'meeting_action_items' };
+      }
+      const res = await executeSql(
+        `update meeting_action_items set due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'meeting_action_items', newDate: snoozeDate };
+    }
+
+    case 'occasion_reminders': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update occasion_reminders set gift_status = 'done', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'occasion_reminders' };
+      }
+      const res = await executeSql(
+        `update occasion_reminders set occasion_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'occasion_reminders', newDate: snoozeDate };
+    }
+
+    case 'vehicles:insurance': {
+      if (action === 'done') {
+        const res = await executeSql<{ insurance_expiry_date: string }>(
+          `update vehicles
+           set insurance_expiry_date = (coalesce(insurance_expiry_date, current_date) + interval '1 year')::date,
+               updated_at = now()
+           where id = $1::uuid
+           returning insurance_expiry_date::text`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'vehicles', newDate: res.rows[0]?.insurance_expiry_date };
+      }
+      const res = await executeSql(
+        `update vehicles set insurance_expiry_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'vehicles', newDate: snoozeDate };
+    }
+
+    case 'vehicles:puc': {
+      if (action === 'done') {
+        const res = await executeSql<{ puc_expiry_date: string }>(
+          `update vehicles
+           set puc_expiry_date = (coalesce(puc_expiry_date, current_date) + interval '6 months')::date,
+               updated_at = now()
+           where id = $1::uuid
+           returning puc_expiry_date::text`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'vehicles', newDate: res.rows[0]?.puc_expiry_date };
+      }
+      const res = await executeSql(
+        `update vehicles set puc_expiry_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'vehicles', newDate: snoozeDate };
+    }
+
+    case 'vehicle_service_logs': {
+      if (action === 'done') {
+        const res = await executeSql<{ next_service_date: string }>(
+          `update vehicle_service_logs
+           set next_service_date = (current_date + interval '6 months')::date,
+               updated_at = now()
+           where id = $1::uuid
+           returning next_service_date::text`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'vehicle_service_logs', newDate: res.rows[0]?.next_service_date };
+      }
+      const res = await executeSql(
+        `update vehicle_service_logs set next_service_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'vehicle_service_logs', newDate: snoozeDate };
+    }
+
+    default:
+      return { ok: false, error: `Unsupported reminder action target: ${actionTarget}` };
+  }
+}

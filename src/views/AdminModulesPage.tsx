@@ -278,7 +278,15 @@ export const AdminModulesPage: React.FC = () => {
       cronExceptionEnabled: boolean;
       ingestExceptionEnabled: boolean;
       publicBookingExceptionEnabled: boolean;
+      icsFeedExceptionEnabled?: boolean;
     };
+    icsFeedToken?: {
+      id: string;
+      label: string;
+      tokenPrefix: string;
+      createdAt: string;
+      lastUsedAt: string | null;
+    } | null;
     ipAllowlist: Array<{ subnet: string; label: string | null; created_at: string }>;
     ipBlocks: Array<{
       subnet: string;
@@ -313,6 +321,8 @@ export const AdminModulesPage: React.FC = () => {
       createdAt: string;
     }>;
   } | null>(null);
+  const [newIcsFeedUrlOnce, setNewIcsFeedUrlOnce] = useState<string | null>(null);
+  const [icsFeedBusy, setIcsFeedBusy] = useState(false);
   const [policyAttempts, setPolicyAttempts] = useState(3);
   const [policyWindowMin, setPolicyWindowMin] = useState(60);
   const [policyLockHours, setPolicyLockHours] = useState(24);
@@ -2294,7 +2304,7 @@ export const AdminModulesPage: React.FC = () => {
             <Card className="p-5 space-y-4">
               <div>
                 <h2 className="text-base font-bold text-foreground">
-                  Explicit Gate Exceptions (3 Toggles)
+                  Explicit Gate Exceptions (4 Toggles)
                 </h2>
                 <p className="text-xs text-muted-foreground">
                   Stored in <code>app_settings</code>. Default OFF except <code>/api/cron/*</code>.
@@ -2323,6 +2333,13 @@ export const AdminModulesPage: React.FC = () => {
                     label: '/book/<slug> (Rate Limited + Turnstile/hCaptcha)',
                     desc: 'Public appointment booking slot page',
                     enabled: secData?.config.publicBookingExceptionEnabled ?? false,
+                  },
+                  {
+                    key: 'icsFeedExceptionEnabled' as const,
+                    settingKey: 'security.exception_ics_feed_enabled',
+                    label: '/api/calendar/feed/<token>.ics (256-bit Hashed Token)',
+                    desc: 'Titles & dates only · zero amounts, numbers, or Level 2 sensitive modules · 404 on error',
+                    enabled: secData?.config.icsFeedExceptionEnabled ?? false,
                   },
                 ].map((item) => (
                   <div key={item.key} className="py-2.5 flex items-center justify-between gap-3">
@@ -2355,6 +2372,104 @@ export const AdminModulesPage: React.FC = () => {
                     </Button>
                   </div>
                 ))}
+              </div>
+
+              {/* Optional ICS Subscription Feed Token Controls */}
+              <div className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-foreground">
+                      ICS Subscription Feed Token (256-bit SHA-256 Hashed)
+                    </div>
+                    <div className="text-muted-foreground">
+                      {secData?.icsFeedToken
+                        ? `Active prefix: ${secData.icsFeedToken.tokenPrefix}… · Last used: ${secData.icsFeedToken.lastUsedAt || 'Never'}`
+                        : 'No active feed token minted.'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={icsFeedBusy}
+                      onClick={async () => {
+                        setIcsFeedBusy(true);
+                        try {
+                          const res = await apiFetch('/api/admin/security', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ action: 'rotate-ics-feed-token' }),
+                          });
+                          if (res.ok) {
+                            const data = (await res.json()) as { feedPath?: string };
+                            const fullUrl =
+                              typeof window !== 'undefined' && data.feedPath
+                                ? `${window.location.origin}${data.feedPath}`
+                                : data.feedPath || '';
+                            setNewIcsFeedUrlOnce(fullUrl);
+                            toast.success('Minted new 256-bit ICS feed token (shown once below).');
+                            await refreshAdminData();
+                          }
+                        } finally {
+                          setIcsFeedBusy(false);
+                        }
+                      }}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>{secData?.icsFeedToken ? 'Rotate Token' : 'Generate Token'}</span>
+                    </Button>
+                    {secData?.icsFeedToken && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={icsFeedBusy}
+                        onClick={async () => {
+                          setIcsFeedBusy(true);
+                          try {
+                            const res = await apiFetch('/api/admin/security', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ action: 'revoke-ics-feed-token' }),
+                            });
+                            if (res.ok) {
+                              setNewIcsFeedUrlOnce(null);
+                              toast.success('Revoked ICS feed token and disabled feed exception.');
+                              await refreshAdminData();
+                            }
+                          } finally {
+                            setIcsFeedBusy(false);
+                          }
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Revoke</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {newIcsFeedUrlOnce && (
+                  <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-1.5">
+                    <div className="font-semibold text-amber-800 dark:text-amber-300">
+                      Copy this subscription URL now — it will never be shown again:
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 break-all rounded bg-background px-2 py-1 font-mono text-[11px] text-foreground">
+                        {newIcsFeedUrlOnce}
+                      </code>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(newIcsFeedUrlOnce);
+                          toast.success('Copied ICS subscription feed URL');
+                        }}
+                      >
+                        Copy
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             </Card>
           </div>

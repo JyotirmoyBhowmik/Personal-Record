@@ -44,6 +44,12 @@ const CORE_PROTECTED_API_AND_ASSETS = [
   '/api/cron/cleanup',
   '/api/ingest/homelab',
   '/api/book/consultation',
+  '/api/calendar/reminders',
+  '/api/calendar/ics',
+  '/api/calendar/feed/invalid-token.ics',
+  '/api/links',
+  '/api/tags',
+  '/api/needs-attention',
   '/manifest.webmanifest',
   '/sw.js',
   '/_next/static/chunks/main.js',
@@ -159,8 +165,10 @@ export async function runGateVerification(rawBaseUrl) {
     const isRedirectToLock =
       (probe.status === 307 || probe.status === 302 || probe.status === 303 || probe.status === 308) &&
       (probe.location.includes('/lock') || probe.location.includes('vercel.com/sso-api'));
+    const isFeedNotFound =
+      routePath.startsWith('/api/calendar/feed/') && probe.status === 404;
     const isBlockedStatus =
-      probe.status === 401 || probe.status === 403 || probe.status === 503;
+      probe.status === 401 || probe.status === 403 || probe.status === 503 || isFeedNotFound;
 
     const passed = probe.status !== 200 && (isRedirectToLock || isBlockedStatus);
     if (!passed) {

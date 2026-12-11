@@ -6,6 +6,7 @@ import { previewOrCommitLegacyImport } from '../../../../src/db/import-tool';
 import { ensureDatabaseMigrated } from '../../../../src/db/migrate';
 import { listModuleRecordsServer } from '../../../../src/db/repository-server';
 import { MODULE_TABLE_REGISTRY } from '../../../../src/db/schema';
+import { BACKUP_SCHEMA_VERSION } from '../../../../src/core/backup';
 import { requireApiAccess } from '../../../../src/lib/api-guard';
 import { verifyAdminStepUp, writeDatabaseAuditLog } from '../../../../src/lib/auth-server';
 
@@ -211,7 +212,7 @@ export async function POST(request: NextRequest) {
     const branding = await getResolvedSiteBranding(request.headers);
     const exportedAt = new Date().toISOString();
     const plaintextPayload = {
-      schemaVersion: 3,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
       app: 'personal-record',
       origin: branding.siteDomain,
       exportedAt,
@@ -244,7 +245,7 @@ export async function POST(request: NextRequest) {
       {
         ok: true,
         backup: {
-          schemaVersion: 3,
+          schemaVersion: BACKUP_SCHEMA_VERSION,
           format: 'personal-record-encrypted-backup',
           encrypted: true,
           exportedAt,

@@ -2097,6 +2097,54 @@ export const businessExpenses = pgTable('business_expenses', {
 });
 
 // =============================================================================
+// 0039 — Cross-Module Platform Tables (Links, Global Tags, ICS Feed Tokens)
+// =============================================================================
+
+export const recordLinks = pgTable('record_links', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  fromModule: text('from_module').notNull(),
+  fromId: text('from_id').notNull(),
+  toModule: text('to_module').notNull(),
+  toId: text('to_id').notNull(),
+  kind: text('kind').notNull().default('related'),
+  note: text('note'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const globalTags = pgTable('global_tags', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  slug: text('slug').notNull(),
+  color: text('color').notNull().default('#3b82f6'),
+  description: text('description'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const recordTags = pgTable('record_tags', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tagId: uuid('tag_id')
+    .notNull()
+    .references(() => globalTags.id, { onDelete: 'cascade' }),
+  moduleId: text('module_id').notNull(),
+  recordId: text('record_id').notNull(),
+  recordTitle: text('record_title'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const calendarFeedTokens = pgTable('calendar_feed_tokens', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  label: text('label').notNull().default('Calendar Subscription Feed'),
+  tokenHash: text('token_hash').notNull(),
+  tokenPrefix: text('token_prefix').notNull().default(''),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+});
+
+// =============================================================================
 // Module Table Descriptor Registry for Dynamic /api/<module> Route Handlers
 // =============================================================================
 

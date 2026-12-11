@@ -333,3 +333,74 @@ export function restoreSoftDeletedEntity<T extends SoftDeletable>(entity: T, now
     updatedAt: now.toISOString(),
   };
 }
+
+// ============================================================================
+// 9. CROSS-MODULE REMINDER SOURCES CONTRACT & REGISTRY
+// ============================================================================
+
+export type ReminderKind =
+  | 'due'
+  | 'expiry'
+  | 'maintenance'
+  | 'appointment'
+  | 'follow-up';
+
+export type ReminderSeverity = 'critical' | 'high' | 'medium' | 'low';
+
+export interface ReminderRange {
+  from: string; // ISO date YYYY-MM-DD or full ISO timestamp
+  to: string; // ISO date YYYY-MM-DD or full ISO timestamp
+  includeOverdue?: boolean;
+  now?: Date;
+}
+
+export interface ReminderItem {
+  sourceModule: string;
+  sourceLabel?: string;
+  sourceId?: string;
+  recordId: string;
+  title: string;
+  date: string; // ISO YYYY-MM-DD or ISO timestamp
+  kind: ReminderKind;
+  severity: ReminderSeverity;
+  amountOptional?: number;
+  deepLink: string;
+  overdue?: boolean;
+  daysUntil?: number;
+  advanceNoticeDays?: number;
+  status?: string;
+  sensitive?: boolean;
+  locked?: boolean;
+  actionTarget?: string;
+}
+
+export interface ReminderSource {
+  id: string;
+  label: string;
+  sourceModule: string;
+  sensitive?: boolean;
+  getItems: (range: ReminderRange) => Promise<ReminderItem[]> | ReminderItem[];
+}
+
+const reminderSourceRegistry = new Map<string, ReminderSource>();
+
+/**
+ * Register a built-in or module-contributed ReminderSource.
+ * New modules can register their own source without modifying the aggregator.
+ */
+export function registerReminderSource(source: ReminderSource): void {
+  reminderSourceRegistry.set(source.id, source);
+}
+
+export function unregisterReminderSource(id: string): boolean {
+  return reminderSourceRegistry.delete(id);
+}
+
+export function getRegisteredReminderSources(): ReminderSource[] {
+  return Array.from(reminderSourceRegistry.values());
+}
+
+export function clearReminderSources(): void {
+  reminderSourceRegistry.clear();
+}
+

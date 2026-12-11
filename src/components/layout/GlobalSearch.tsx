@@ -11,6 +11,7 @@ import {
 } from '../../core/moduleRegistry';
 import { canonicalizeRoute } from '../../core/redirects';
 import { cn } from '../../lib/utils';
+import { QuickCaptureBar } from '../QuickCaptureBar';
 
 function splitHighlightSegments(
   text: string,
@@ -513,6 +514,13 @@ export const CommandPalette: React.FC<{
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        <QuickCaptureBar
+          compact
+          onCaptured={() => {
+            onClose();
+          }}
+        />
 
         <div className="max-h-[60vh] overflow-y-auto divide-y divide-border" role="listbox" aria-label="Command results">
           {!debouncedQuery.trim() ? (

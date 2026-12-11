@@ -3,6 +3,7 @@ import { SESSION_COOKIE_NAME } from './src/lib/auth-token';
 import {
   isDatabaseIpBlocked,
   isDatabaseSessionActive,
+  isIcsFeedExceptionEnabled,
   isPublicBookingExceptionEnabled,
 } from './src/lib/auth-server';
 import { buildCspHeader, generateCspNonce } from './src/lib/csp';
@@ -57,6 +58,7 @@ export async function proxy(request: NextRequest) {
         isIpBlockedInDb: isDatabaseIpBlocked,
         isSessionActiveInDb: isDatabaseSessionActive,
         isPublicBookingEnabledInDb: isPublicBookingExceptionEnabled,
+        isIcsFeedEnabledInDb: isIcsFeedExceptionEnabled,
         scriptNonce: nonce,
       },
     );
@@ -76,6 +78,16 @@ export async function proxy(request: NextRequest) {
         return new NextResponse(null, {
           status: 204,
           headers: {
+            'Cache-Control': 'no-store',
+            'X-Robots-Tag': 'noindex, nofollow',
+          },
+        });
+
+      case 'not_found_404':
+        return new NextResponse('Not Found', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store',
             'X-Robots-Tag': 'noindex, nofollow',
           },

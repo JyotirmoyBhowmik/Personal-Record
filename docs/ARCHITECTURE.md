@@ -11,7 +11,7 @@
 | :--- | :--- | :--- |
 | **Framework** | **Next.js 16.5.1** (App Router, TypeScript) | Server-side HTTP 301 redirects (`proxy.ts`), authenticated API routes (`app/api/*/route.ts`), and single catch-all SPA host (`app/[[...slug]]/page.tsx`) |
 | **Database & ORM** | **Neon Postgres** + **Drizzle ORM (`drizzle-orm`, `drizzle-kit`)** + **`@neondatabase/serverless`** | Server-only PostgreSQL persistence (HTTP driver for Edge, pooled connection for Node routes; PGlite PostgreSQL 16 WASM fallback for zero-config local dev & tests) |
-| **SQL Migrations** | **`db/migrations/0001..0011.sql`**, **`db/schema.sql`**, **`db/seed.sql`** | Plain numbered idempotent SQL migrations tracked in `schema_migrations` via `npm run db:migrate` |
+| **SQL Migrations** | **`db/migrations/0001..0039.sql`**, **`db/schema.sql`**, **`db/seed.sql`** | Plain numbered idempotent SQL migrations tracked in `schema_migrations` via `npm run db:migrate` |
 | **Repository Layer** | **`RecordRepository<T>`** (`src/core/repository.ts` + `src/db/repository-server.ts`) | Server-backed CRUD (`/api/<module>/...`) with Zod input validation, session verification against `sessions`, audit logging (`audit_log`), read-through IndexedDB cache, and offline write queue replay |
 | **Client Encryption** | **Web Crypto API AES-256-GCM** (`src/lib/crypto.ts`) | **PBKDF2-SHA256 (`310,000` iterations)** + random 16-byte salt & 12-byte IV per record for Vault documents, secure numbers, serials, and encrypted file attachments |
 | **Private Attachments** | **`@vercel/blob`** + **`/api/attachments/[[...id]]`** | Encrypted/private file storage served only via authenticated route handlers with short-lived HMAC-signed access tokens |
@@ -69,8 +69,8 @@
 │   │   ├── auth-server.ts        # Postgres sessions table & IP subnet lockout verification
 │   │   ├── auth-token.ts         # HMAC-SHA256 session cookie token with Postgres session `sid`
 │   │   └── db.ts                 # Dexie IndexedDB read-through cache & offline store
-│   └── modules/                  # 32 Personal & Professional module views
-├── docs/                         # ARCHITECTURE.md, MODULES.md, RESTRUCTURE.md, RUNBOOK.md, DEPLOYMENT.md
+│   └── modules/                  # Personal & Professional module views (incl. Calendar & Reminders)
+├── docs/                         # ARCHITECTURE.md, SECURITY.md, CROSS-MODULE-PLATFORM.md, MODULES.md, RUNBOOK.md
 └── tests/                        # Vitest integration & security test suites
 ```
 
