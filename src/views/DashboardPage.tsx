@@ -4,6 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
   ArrowRight,
+  Camera,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -43,6 +44,7 @@ import type { NeedsAttentionV2Item, NeedsAttentionV2Response } from '../lib/need
 import { Badge, Button, Card } from '../components/ui/primitives';
 import { QuickCaptureBar } from '../components/QuickCaptureBar';
 import { GlobalTagBrowserModal } from '../components/RecordLinksAndTagsPanel';
+import { DashboardWidgetsBoard } from '../components/dashboard/DashboardWidgetsBoard';
 import { cn } from '../lib/utils';
 
 const QuickAddNoteSheet = lazy(() =>
@@ -463,10 +465,20 @@ export const DashboardPage: React.FC = () => {
             {greeting}
           </h1>
         </div>
-        <Button size="sm" variant="outline" onClick={() => setTagBrowserOpen(true)}>
-          <Tag className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Tag Browser</span>
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => window.dispatchEvent(new CustomEvent('pr:open-receipt-capture'))}
+          >
+            <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Scan Receipt</span>
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => setTagBrowserOpen(true)}>
+            <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Tag Browser</span>
+          </Button>
+        </div>
       </section>
 
       {/* Quick Capture (Rule-based + Optional Redacted AI) */}
@@ -536,8 +548,10 @@ export const DashboardPage: React.FC = () => {
         </section>
       )}
 
-      {/* Pinned row */}
-      {visibleSections.pinned && (
+      {/* Configurable Dashboard Widgets (per-device order & visibility saved server-side) */}
+      <DashboardWidgetsBoard
+        refreshTick={dbVersionTick}
+        pinnedNode={
         <section aria-labelledby="section-pinned" className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 id="section-pinned" className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -648,17 +662,10 @@ export const DashboardPage: React.FC = () => {
             </div>
           )}
         </section>
-      )}
-
-      {/* Needs Attention & Recent Row */}
-      {(visibleSections.needsAttention || visibleSections.recent) && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {visibleSections.needsAttention && (
-            <section
-              aria-labelledby="section-attention"
-              className={cn(visibleSections.recent ? 'lg:col-span-6' : 'lg:col-span-12')}
-            >
-              <Card className="p-4 sm:p-5">
+        }
+        needsAttentionNode={
+            <section aria-labelledby="section-attention" className="h-full">
+              <Card className="p-4 sm:p-5 h-full">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                   <h2
                     id="section-attention"
@@ -819,18 +826,11 @@ export const DashboardPage: React.FC = () => {
                   </div>
                 )}
               </Card>
-              {tagBrowserOpen && (
-                <GlobalTagBrowserModal onClose={() => setTagBrowserOpen(false)} />
-              )}
             </section>
-          )}
-
-          {visibleSections.recent && (
-            <section
-              aria-labelledby="section-recent"
-              className={cn(visibleSections.needsAttention ? 'lg:col-span-6' : 'lg:col-span-12')}
-            >
-              <Card className="p-4 sm:p-5">
+        }
+        recentNode={
+            <section aria-labelledby="section-recent" className="h-full">
+              <Card className="p-4 sm:p-5 h-full">
                 <div className="flex items-center justify-between gap-2 pb-3 border-b border-border">
                   <h2
                     id="section-recent"
@@ -906,8 +906,11 @@ export const DashboardPage: React.FC = () => {
                 )}
               </Card>
             </section>
-          )}
-        </div>
+        }
+      />
+
+      {tagBrowserOpen && (
+        <GlobalTagBrowserModal onClose={() => setTagBrowserOpen(false)} />
       )}
 
       {/* Two Top-Level Sections: PERSONAL then PROFESSIONAL */}

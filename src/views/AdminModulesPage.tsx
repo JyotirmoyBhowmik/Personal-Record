@@ -64,6 +64,9 @@ import {
   type ReferenceDataConfig,
   type SettingSource,
 } from '../lib/admin-types';
+import { RecordHistoryAdminCard } from '../components/admin/RecordHistoryAdminCard';
+import { DataQualityPanel } from '../components/admin/DataQualityPanel';
+import { NotificationRulesPanel } from '../components/admin/NotificationRulesPanel';
 
 type AdminTabId =
   | 'admin-dashboard'
@@ -1690,6 +1693,8 @@ export const AdminModulesPage: React.FC = () => {
          =================================================================== */}
       {activeTab === 'admin-alerts' && (
         <div className="space-y-6">
+          <NotificationRulesPanel />
+
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <Card className="p-5 space-y-4 lg:col-span-2">
               <div className="flex items-center justify-between">
@@ -3019,6 +3024,8 @@ export const AdminModulesPage: React.FC = () => {
          =================================================================== */}
       {activeTab === 'admin-data' && (
         <div className="space-y-6">
+          <DataQualityPanel />
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <Card className="p-5 space-y-3">
               <div className="flex items-center gap-2">
@@ -3092,6 +3099,8 @@ export const AdminModulesPage: React.FC = () => {
               </form>
             </Card>
           </div>
+
+          <RecordHistoryAdminCard />
 
           {/* Database Stats & Migration Status */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

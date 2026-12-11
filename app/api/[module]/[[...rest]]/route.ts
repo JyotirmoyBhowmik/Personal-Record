@@ -23,6 +23,8 @@ import {
   verifyAdminStepUp,
   writeDatabaseAuditLog,
 } from '../../../../src/lib/auth-server';
+import { captureRecordVersionServer } from '../../../../src/lib/record-history';
+import { evaluateConflictPolicy } from '../../../../src/lib/offline-sync-policy';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -430,12 +432,48 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   }
 
   try {
+    const previousRecord = await getModuleRecordServer(moduleSlug, parsedId.data);
+    const expectedUpdatedAt = request.headers.get('x-expected-updated-at');
+    const conflictResolution = request.headers.get('x-conflict-resolution');
+    if (previousRecord && expectedUpdatedAt && conflictResolution !== 'force_client') {
+      const check = evaluateConflictPolicy({
+        serverRecord: previousRecord,
+        clientPayload: parsedPatch.data,
+        expectedUpdatedAt,
+      });
+      if (check.conflict) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'SYNC_CONFLICT',
+            error: 'Record was modified on the server while offline. Choose how to resolve.',
+            serverRecord: previousRecord,
+            clientPayload: parsedPatch.data,
+            conflictedFields: check.conflictedFields,
+          },
+          { status: 409, headers: { 'Cache-Control': 'no-store' } },
+        );
+      }
+    }
     const updated = await updateModuleRecordServer(moduleSlug, parsedId.data, parsedPatch.data);
     if (!updated) {
       return NextResponse.json(
         buildApiError('NOT_FOUND', 'Record not found.'),
         { status: 404, headers: { 'Cache-Control': 'no-store' } },
       );
+    }
+
+    if (previousRecord) {
+      await captureRecordVersionServer({
+        moduleSlug: meta.slug,
+        tableName: meta.tableName,
+        recordId: String(updated.id),
+        action: 'update',
+        previousJson: previousRecord,
+        changedBy: session.role,
+      }).catch(() => {
+        // Non-blocking snapshot capture should never fail the primary write
+      });
     }
 
     await writeDatabaseAuditLog({
@@ -505,12 +543,26 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
   const hard = request.nextUrl.searchParams.get('hard') === 'true';
 
   try {
+    const previousRecord = await getModuleRecordServer(moduleSlug, parsedId.data);
     const deleted = await deleteModuleRecordServer(moduleSlug, parsedId.data, { hard });
     if (!deleted) {
       return NextResponse.json(
         buildApiError('NOT_FOUND', 'Record not found.'),
         { status: 404, headers: { 'Cache-Control': 'no-store' } },
       );
+    }
+
+    if (previousRecord) {
+      await captureRecordVersionServer({
+        moduleSlug: meta.slug,
+        tableName: meta.tableName,
+        recordId: String(previousRecord.id ?? parsedId.data),
+        action: 'delete',
+        previousJson: previousRecord,
+        changedBy: session.role,
+      }).catch(() => {
+        // Non-blocking snapshot capture
+      });
     }
 
     await writeDatabaseAuditLog({

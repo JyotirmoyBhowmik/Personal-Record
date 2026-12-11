@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ChevronRight, Download, HelpCircle, Link2, Lock, Star, Upload, X } from 'lucide-react';
+import { ChevronRight, Download, HelpCircle, History, Link2, Lock, Star, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { MODULE_BY_ID } from '../../lib/modules';
 import {
@@ -13,6 +13,7 @@ import { downloadTextFile, cn } from '../../lib/utils';
 import { parseCsv, toCsv } from '../../lib/csv';
 import { Button, Card, Input } from '../ui/primitives';
 import { RecordLinksAndTagsPanel } from '../RecordLinksAndTagsPanel';
+import { RecordHistoryPanel } from '../history/RecordHistoryPanel';
 
 interface ModuleShellProps {
   moduleId: string;
@@ -49,6 +50,7 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
   const { level2Status, unlockSensitiveModules, pinnedIds, togglePinModule } = useApp();
   const [showHelp, setShowHelp] = useState(false);
   const [showLinksTags, setShowLinksTags] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [unlockCodeInput, setUnlockCodeInput] = useState('');
   const [unlockError, setUnlockError] = useState('');
   const [unlocking, setUnlocking] = useState(false);
@@ -289,6 +291,17 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
               <Link2 className="h-3.5 w-3.5" />
               <span>Links &amp; Tags</span>
             </Button>
+            {!locked && (
+              <Button
+                variant={showHistory ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setShowHistory((v) => !v)}
+                aria-expanded={showHistory}
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>History</span>
+              </Button>
+            )}
             {mod?.help && (
               <Button
                 variant="ghost"
@@ -361,6 +374,14 @@ export const ModuleShell: React.FC<ModuleShellProps> = ({
           moduleId={canonicalId}
           recordId={new URLSearchParams(location.search).get('record') || 'module-root'}
           recordTitle={title}
+        />
+      )}
+
+      {/* Record History & Undo Panel */}
+      {showHistory && !locked && (
+        <RecordHistoryPanel
+          moduleSlug={canonicalId}
+          recordId={new URLSearchParams(location.search).get('record') || undefined}
         />
       )}
 

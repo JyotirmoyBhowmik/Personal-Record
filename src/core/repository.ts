@@ -166,6 +166,8 @@ export async function clearOfflineCacheOnLogout(): Promise<void> {
       db.homeMoveLogs.clear(),
       db.homeWishlists.clear(),
       db.homeAttachments.clear(),
+      db.offlineWriteQueue.clear(),
+      db.offlineConflicts.clear(),
     ]);
   } catch {
     // Ignore errors when clearing IndexedDB
@@ -175,6 +177,7 @@ export async function clearOfflineCacheOnLogout(): Promise<void> {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem('pr_collapsed_groups');
       localStorage.removeItem('pr_secrets_scanner_suppressions_v1');
+      localStorage.removeItem('pr_recent_searches_v2');
     }
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem('pr_session_booted');

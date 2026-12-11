@@ -6,6 +6,7 @@ import { apiFetch, reportClientDbError } from '../lib/csrf-client';
 import { replaceDexieCache } from '../lib/postgres-sync-helper';
 import { isSensitiveModuleSlug } from '../lib/sensitive-modules';
 import { MODULE_REGISTRY_BY_ID, recordRecentRecord } from '../core/moduleRegistry';
+import { enqueueOfflineWrite } from '../lib/offline-sync';
 import { generateId } from '../lib/utils';
 
 export interface DbCollectionItem {
@@ -166,13 +167,21 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
     const onLevel2Unlocked = () => {
       if (isSensitive) void reload();
     };
+    const onRecordRestored = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ moduleSlug?: string }>).detail;
+      if (!detail?.moduleSlug || detail.moduleSlug === moduleId || detail.moduleSlug === slug) {
+        void reload();
+      }
+    };
     window.addEventListener('pr:dexie-import-completed', onImported);
     window.addEventListener('pr:module-updated', onModuleUpdated);
     window.addEventListener('pr:level2-unlocked', onLevel2Unlocked);
+    window.addEventListener('pr:record-restored', onRecordRestored);
     return () => {
       window.removeEventListener('pr:dexie-import-completed', onImported);
       window.removeEventListener('pr:module-updated', onModuleUpdated);
       window.removeEventListener('pr:level2-unlocked', onLevel2Unlocked);
+      window.removeEventListener('pr:record-restored', onRecordRestored);
     };
   }, [isSensitive, moduleId, reload, slug]);
 
@@ -187,34 +196,65 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
       };
       const payload = toApiPayload ? toApiPayload(candidate) : candidate;
 
-      const res = await apiFetch(`/api/${encodeURIComponent(slug)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
-        const msg = errBody.error || `Database write refused (${res.status}).`;
-        if (res.status === 503) reportClientDbError(msg);
-        setDbError(msg);
-        toast.error(msg);
-        throw new Error(msg);
-      }
+      const endpoint = `/api/${encodeURIComponent(slug)}`;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new TypeError('Offline');
+        }
+        const res = await apiFetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+          const msg = errBody.error || `Database write refused (${res.status}).`;
+          if (res.status === 503) reportClientDbError(msg);
+          setDbError(msg);
+          toast.error(msg);
+          throw new Error(msg);
+        }
 
-      const json = (await res.json()) as { data?: Record<string, unknown> };
-      const saved =
-        json.data && fromApiRow
-          ? fromApiRow(json.data)
-          : (json.data as unknown as T) || candidate;
-      setDbError(null);
-      setItems((prev) => {
-        const next = [saved, ...prev.filter((x) => x.id !== saved.id)];
-        persistLocal(next);
-        return next;
-      });
-      return saved;
+        const json = (await res.json()) as { data?: Record<string, unknown> };
+        const saved =
+          json.data && fromApiRow
+            ? fromApiRow(json.data)
+            : (json.data as unknown as T) || candidate;
+        setDbError(null);
+        setItems((prev) => {
+          const next = [saved, ...prev.filter((x) => x.id !== saved.id)];
+          persistLocal(next);
+          return next;
+        });
+        return saved;
+      } catch (err) {
+        const isNetworkError =
+          err instanceof TypeError || (typeof navigator !== 'undefined' && navigator.onLine === false);
+        if (isNetworkError && !isSensitive) {
+          await enqueueOfflineWrite({
+            moduleSlug: slug,
+            recordId: candidate.id,
+            method: 'POST',
+            endpoint,
+            payload: payload as Record<string, unknown>,
+          });
+          setItems((prev) => {
+            const next = [candidate, ...prev.filter((x) => x.id !== candidate.id)];
+            persistLocal(next);
+            return next;
+          });
+          toast.info('Saved offline — queued to sync when back online.');
+          return candidate;
+        }
+        if (isNetworkError && isSensitive) {
+          const msg = 'Offline writes are disabled for sensitive modules.';
+          toast.error(msg);
+          throw new Error(msg);
+        }
+        throw err;
+      }
     },
-    [fromApiRow, persistLocal, slug, toApiPayload],
+    [fromApiRow, isSensitive, persistLocal, slug, toApiPayload],
   );
 
   const updateItem = useCallback(
@@ -224,33 +264,69 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
         ? { ...existing, ...patch, id, updatedAt: new Date().toISOString() }
         : ({ ...patch, id, updatedAt: new Date().toISOString() } as T);
       const payload = toApiPayload ? toApiPayload(merged) : { ...patch, id };
-
-      const res = await apiFetch(`/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
-        const msg = errBody.error || `Database update refused (${res.status}).`;
-        if (res.status === 503) reportClientDbError(msg);
-        setDbError(msg);
-        toast.error(msg);
-        throw new Error(msg);
+      const endpoint = `/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}`;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (existing?.updatedAt) {
+        headers['X-Expected-Updated-At'] = existing.updatedAt;
       }
 
-      const json = (await res.json()) as { data?: Record<string, unknown> };
-      const saved =
-        json.data && fromApiRow ? fromApiRow(json.data) : (json.data as unknown as T) || merged;
-      setDbError(null);
-      setItems((prev) => {
-        const next = prev.map((item) => (item.id === id ? saved : item));
-        persistLocal(next);
-        return next;
-      });
-      return saved;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new TypeError('Offline');
+        }
+        const res = await apiFetch(endpoint, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+          const msg = errBody.error || `Database update refused (${res.status}).`;
+          if (res.status === 503) reportClientDbError(msg);
+          setDbError(msg);
+          toast.error(msg);
+          throw new Error(msg);
+        }
+
+        const json = (await res.json()) as { data?: Record<string, unknown> };
+        const saved =
+          json.data && fromApiRow ? fromApiRow(json.data) : (json.data as unknown as T) || merged;
+        setDbError(null);
+        setItems((prev) => {
+          const next = prev.map((item) => (item.id === id ? saved : item));
+          persistLocal(next);
+          return next;
+        });
+        return saved;
+      } catch (err) {
+        const isNetworkError =
+          err instanceof TypeError || (typeof navigator !== 'undefined' && navigator.onLine === false);
+        if (isNetworkError && !isSensitive) {
+          await enqueueOfflineWrite({
+            moduleSlug: slug,
+            recordId: id,
+            method: 'PATCH',
+            endpoint,
+            payload: payload as Record<string, unknown>,
+            expectedUpdatedAt: existing?.updatedAt ?? null,
+          });
+          setItems((prev) => {
+            const next = prev.map((item) => (item.id === id ? merged : item));
+            persistLocal(next);
+            return next;
+          });
+          toast.info('Update queued offline — will sync when back online.');
+          return merged;
+        }
+        if (isNetworkError && isSensitive) {
+          const msg = 'Offline writes are disabled for sensitive modules.';
+          toast.error(msg);
+          throw new Error(msg);
+        }
+        throw err;
+      }
     },
-    [fromApiRow, items, persistLocal, slug, toApiPayload],
+    [fromApiRow, isSensitive, items, persistLocal, slug, toApiPayload],
   );
 
   const archiveItem = useCallback(
@@ -282,26 +358,53 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
 
   const deleteItem = useCallback(
     async (id: string, hard = true): Promise<void> => {
-      const res = await apiFetch(
-        `/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}${hard ? '?hard=true' : ''}`,
-        { method: 'DELETE' },
-      );
-      if (!res.ok && res.status !== 404) {
-        const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
-        const msg = errBody.error || `Database delete refused (${res.status}).`;
-        if (res.status === 503) reportClientDbError(msg);
-        setDbError(msg);
-        toast.error(msg);
-        throw new Error(msg);
+      const endpoint = `/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}${hard ? '?hard=true' : ''}`;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new TypeError('Offline');
+        }
+        const res = await apiFetch(endpoint, { method: 'DELETE' });
+        if (!res.ok && res.status !== 404) {
+          const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+          const msg = errBody.error || `Database delete refused (${res.status}).`;
+          if (res.status === 503) reportClientDbError(msg);
+          setDbError(msg);
+          toast.error(msg);
+          throw new Error(msg);
+        }
+        setDbError(null);
+        setItems((prev) => {
+          const next = prev.filter((item) => item.id !== id);
+          persistLocal(next);
+          return next;
+        });
+      } catch (err) {
+        const isNetworkError =
+          err instanceof TypeError || (typeof navigator !== 'undefined' && navigator.onLine === false);
+        if (isNetworkError && !isSensitive) {
+          await enqueueOfflineWrite({
+            moduleSlug: slug,
+            recordId: id,
+            method: 'DELETE',
+            endpoint,
+          });
+          setItems((prev) => {
+            const next = prev.filter((item) => item.id !== id);
+            persistLocal(next);
+            return next;
+          });
+          toast.info('Delete queued offline — will sync when back online.');
+          return;
+        }
+        if (isNetworkError && isSensitive) {
+          const msg = 'Offline writes are disabled for sensitive modules.';
+          toast.error(msg);
+          throw new Error(msg);
+        }
+        throw err;
       }
-      setDbError(null);
-      setItems((prev) => {
-        const next = prev.filter((item) => item.id !== id);
-        persistLocal(next);
-        return next;
-      });
     },
-    [persistLocal, slug],
+    [isSensitive, persistLocal, slug],
   );
 
   const importItems = useCallback(

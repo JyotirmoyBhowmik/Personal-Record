@@ -38,6 +38,8 @@ import { cn } from '../../lib/utils';
 import { Button } from '../ui/primitives';
 import { CommandPalette, GlobalSearchInput } from './GlobalSearch';
 import { PwaUpdatePrompt } from './PwaUpdatePrompt';
+import { NotificationCentreButton } from '../notifications/NotificationCentreDrawer';
+import { OfflineSyncIndicator } from '../pwa/OfflineSyncIndicator';
 
 const QuickAddNoteSheet = lazy(() =>
   import('../../modules/notes-vault/components/QuickAddNoteSheet').then((m) => ({
@@ -62,6 +64,11 @@ const QuickAddKitchenSheet = lazy(() =>
 const QuickAddHomeItemSheet = lazy(() =>
   import('../../modules/home-inventory/components/QuickAddHomeItemSheet').then((m) => ({
     default: m.QuickAddHomeItemSheet,
+  })),
+);
+const ReceiptCaptureModal = lazy(() =>
+  import('../capture/ReceiptCaptureModal').then((m) => ({
+    default: m.ReceiptCaptureModal,
   })),
 );
 
@@ -153,7 +160,14 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const [quickWardrobeOpen, setQuickWardrobeOpen] = useState(false);
   const [quickKitchenOpen, setQuickKitchenOpen] = useState(false);
   const [quickHomeItemOpen, setQuickHomeItemOpen] = useState(false);
+  const [receiptCaptureOpen, setReceiptCaptureOpen] = useState(false);
   const mobileSheetRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onOpenReceipt = () => setReceiptCaptureOpen(true);
+    window.addEventListener('pr:open-receipt-capture', onOpenReceipt);
+    return () => window.removeEventListener('pr:open-receipt-capture', onOpenReceipt);
+  }, []);
 
   useEffect(() => {
     void getDisabledModuleIds().then(setDisabledIds);
@@ -490,6 +504,9 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               <PWAInstallButton />
             </div>
 
+            <OfflineSyncIndicator />
+            <NotificationCentreButton />
+
             {level2Status.unlocked && (
               <Button
                 variant="outline"
@@ -773,6 +790,12 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             open={quickHomeItemOpen}
             onClose={() => setQuickHomeItemOpen(false)}
             showOpenModuleLink
+          />
+        )}
+        {receiptCaptureOpen && (
+          <ReceiptCaptureModal
+            open={receiptCaptureOpen}
+            onClose={() => setReceiptCaptureOpen(false)}
           />
         )}
       </Suspense>

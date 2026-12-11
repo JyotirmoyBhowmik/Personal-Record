@@ -10,6 +10,10 @@ import {
 import { runDailyAlertScanAndDigest } from '../../../../src/lib/outbox-worker';
 import { parseAmfiNavText } from '../../../../src/lib/engines/moneyCalculators';
 import { captureNetWorthSnapshot } from '../../../../src/lib/net-worth-server';
+import {
+  enqueueDigestEmailServer,
+  syncInAppNotificationsFromRemindersServer,
+} from '../../../../src/lib/notifications-centre';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -58,16 +62,38 @@ async function handleCronRequest(
      where revoked_at is null and expires_at <= now()`,
   );
 
+  if (taskName === 'digest-daily' || taskName === 'digest-weekly') {
+    const frequency = taskName === 'digest-weekly' ? 'weekly' : 'daily';
+    const [syncRes, digestRes] = await Promise.all([
+      syncInAppNotificationsFromRemindersServer(),
+      enqueueDigestEmailServer({ frequency }),
+    ]);
+    return NextResponse.json(
+      {
+        ok: true,
+        task: taskName,
+        syncedInApp: syncRes.syncedCount,
+        digest: digestRes,
+        executedAt: new Date().toISOString(),
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
   if (taskName === 'daily') {
-    const [digestResult, netWorthSnapshot] = await Promise.all([
+    const [digestResult, netWorthSnapshot, syncRes, v2Digest] = await Promise.all([
       runDailyAlertScanAndDigest({ ip }),
       captureNetWorthSnapshot({ source: 'cron' }).catch(() => null),
+      syncInAppNotificationsFromRemindersServer().catch(() => ({ syncedCount: 0 })),
+      enqueueDigestEmailServer({ frequency: 'daily' }).catch(() => null),
     ]);
     return NextResponse.json(
       {
         ok: true,
         task: 'daily',
         expiredSessionsRevoked: expiredSessions.rowCount,
+        syncedInAppNotifications: syncRes.syncedCount,
+        digestV2: v2Digest,
         netWorthSnapshot: netWorthSnapshot
           ? {
               id: netWorthSnapshot.id,

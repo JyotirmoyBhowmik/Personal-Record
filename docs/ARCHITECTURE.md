@@ -89,3 +89,40 @@
 3. **End-to-End Client Encryption for Sensitive Data:**
    - Sensitive Vault records (`vault_documents`, `vault_notes`), Insurance policy numbers (`insurance_policies`), Vehicle registration plates (`vehicles`), Health clinical fields (`health_*`), Payslip file attachments (`payslip_entries`), and Vault file attachments are encrypted in the browser with **AES-256-GCM** using **PBKDF2 (`310,000` iterations)** and a random 16-byte salt per record before being sent to `/api/<module>` or `/api/attachments`.
    - Sensitive modules bypass the IndexedDB read-through cache (`isSensitiveModule()`) and clear all client caches on logout via `clearOfflineCacheOnLogout()`.
+
+
+---
+
+## Enhancement 1 — Configurable Dashboard Widgets
+- **Storage:** `dashboard_widget_layouts` (`db/migrations/0042_dashboard_widgets.sql`) stores independent widget order and visibility per device class (`desktop`, `mobile`).
+- **API:** `GET / PUT /api/dashboard/widgets` (Level 1 + CSRF + audit log) returns the active layout alongside live server aggregations for **Next 7 Days**, **Net Worth Trend** (Level 2 masked when locked), **This Month's Spend**, **Cloud Cost vs Budget**, and **System Health**.
+- **UI:** `src/components/dashboard/DashboardWidgetsBoard.tsx` renders drag-and-drop and keyboard-accessible reordering, hide/show controls, and device-class switching inside `DashboardPage`.
+
+
+## Enhancement 2 — Search v2
+- **Engine & API:** `src/lib/search-v2.ts` and `GET /api/search` (Level 1) provide rule-based natural query intents (`warranties expiring this month`, `unpaid invoices`, `upcoming bills`, `expiring documents`, `open risks`, `low stock`), typo-tolerant fuzzy scoring, module/type/date/tag filters, result previews, and strict `"Level 2 locked"` placeholders whenever sensitive modules match while Level 2 is locked.
+- **Command Palette (`src/components/layout/GlobalSearch.tsx`):** Upgraded with filter controls, recent searches, natural query suggestions, a desktop result preview pane, and direct command palette actions (`Add expense`, `Open calendar`, `Scan receipt or invoice`, etc.).
+
+## Enhancement 3 — Receipt and Invoice Capture
+- **Browser-First OCR & PDF Extraction (`src/lib/receipt-capture.ts`):** Dynamically loads `tesseract.js` strictly on demand (`import('tesseract.js')`) for receipt/invoice photos and parses embedded text from PDF buffers locally in TypeScript.
+- **Review & Target Prefill (`src/components/capture/ReceiptCaptureModal.tsx`):** Always shows an editable review screen proposing merchant, date, INR total, GST amount/GSTIN, warranty months/expiry, and target module (**Assets & Items**, **Business Expenses**, **Bills & Subscriptions**, or **Insurance**). An optional AI extraction button redacts PII/Indian IDs via `redactEmailThreadPii` before calling `/api/ai`.
+
+## Enhancement 4 — Record History and Undo
+- **Schema (`db/migrations/0043_record_versions.sql`):** Stores `record_versions (module_slug, table_name, record_id, action, previous_json, changed_by, changed_at)` with composite `(module_slug, record_id, changed_at desc)` and `(changed_at)` indexes.
+- **Automatic Capture & Restore (`src/lib/record-history.ts`, `app/api/record-versions/route.ts`):** `PATCH` and `DELETE` on `/api/[module]/[[...rest]]` snapshot the prior record automatically. Restoring a version enforces Level 2 checks on sensitive modules and snapshots the current state first so restores are themselves reversible.
+- **UI & 90-Day Admin Retention:** `RecordHistoryPanel` is wired into `ModuleShell` via the **History** toolbar button; `RecordHistoryAdminCard` in `/admin/data` reports snapshot counts and provides Level 3 + Step-Up purging (90-day default retention).
+
+## Enhancement 5 — Data Quality Report and Safe Fixes
+- **Server Report & Fixes (`src/lib/data-quality.ts`, `app/api/data-quality/route.ts`):** Scans Postgres for duplicate assets, clients, and contacts; assets missing invoice or photo; expired or soon-expiring documents/certifications; orphan `record_links`; and unreferenced `file_attachments`. Masks sensitive Vault titles/contact names when Level 2 is locked and enforces Level 2 checks on contact deduplication.
+- **UI (`src/components/admin/DataQualityPanel.tsx`):** Rendered in `/admin/data` (linked from Command Palette and System Health) with a live score and reversible one-click cleanup actions (archived rows are snapshotted into `record_versions`).
+
+## Enhancement 6 — Notifications Centre, Digests, Quiet Hours & Web Push
+- **Schema (`db/migrations/0044_notifications_centre.sql`):** Adds `in_app_notifications` (read & snooze tracking, masked sensitive titles) and `web_push_subscriptions`.
+- **Engine & API (`src/lib/notifications-centre.ts`, `app/api/notifications/route.ts`, `app/api/cron/[[...task]]/route.ts`):** Syncs due/overdue reminders into the in-app Notification Centre respecting per-module rules, queues daily and weekly email digests into `notifications_outbox` respecting configured quiet hours, dispatches optional Web Push notifications via `web-push` when VAPID env keys are set, and keeps Telegram strictly off by default.
+- **UI:** `NotificationCentreButton` in the header (`AppLayout.tsx`) provides unread badge, Mark Read, Mark All Read, Snooze (+1d/+3d/+7d), and optional Web Push toggle; `NotificationRulesPanel` in `/admin/email` manages digest toggles, quiet hours, and per-module channels.
+
+## Enhancement 7 — Offline and Sync (PWA)
+- **Non-Sensitive Write Queue (`src/lib/db.ts`, `src/lib/offline-sync.ts`, `src/hooks/useDbModuleCollection.ts`):** Dexie v8 adds `offlineWriteQueue` and `offlineConflicts`. When offline, non-sensitive module mutations (`POST`/`PATCH`/`DELETE`) queue in IndexedDB and replay FIFO automatically on reconnect (`online` event) or manual sync. Sensitive (Level 2) modules are strictly refused offline and never queued or cached.
+- **Conflict Policy & Resolution (`src/lib/offline-sync-policy.ts`, `app/api/[module]/[[...rest]]/route.ts`, `src/components/pwa/OfflineSyncIndicator.tsx`):** `PATCH` requests send `X-Expected-Updated-At`. If the server row changed concurrently with diverging fields, the server returns HTTP `409` (`SYNC_CONFLICT`) with `serverRecord` and `conflictedFields`, surfacing a side-by-side Conflict Resolution modal (**Keep Server**, **Keep Mine**, or per-field **Merge** with `X-Conflict-Resolution: force_client`).
+- **Security & Service Worker (`public/sw.js`, `src/core/repository.ts`):** Logging out wipes `offlineWriteQueue`, `offlineConflicts`, cached module data, and Service Worker Cache Storage. `public/sw.js` adds Web Push (`push`/`notificationclick`) while strictly retaining post-auth caching and HTTP `401` cache purges.
+
