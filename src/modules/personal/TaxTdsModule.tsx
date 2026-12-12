@@ -281,10 +281,20 @@ export const TaxTdsModule: React.FC = () => {
       <Card className="p-3.5 bg-amber-500/5 border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
         <div className="flex items-start gap-2 text-amber-800 dark:text-amber-300">
           <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-          <div>
-            <strong>Estimate only — not tax advice.</strong> Rates loaded from Admin Reference Tables (
-            <span className="font-mono">{refSource === 'db' ? 'Admin DB' : 'Seeded FY defaults'}</span>
-            ). {result.verificationNotice}.
+          <div className="space-y-0.5">
+            <div>
+              <strong>
+                {referenceData.taxFramework?.taxYearLabel ?? `FY ${profile.fy}`} · Estimate only — not tax advice.
+              </strong>{' '}
+              {referenceData.taxFramework?.actFramework ?? 'Income-tax Act, 2025 framework'}. Rates loaded from Admin Reference Tables (
+              <span className="font-mono">{refSource === 'db' ? 'Admin DB' : 'Seeded FY 2026-27 defaults'}</span>
+              ).
+            </div>
+            <div className="text-[11px] opacity-90">
+              Source: {referenceData.taxFramework?.source ?? result.verificationNotice} · Last verified:{' '}
+              <span className="font-mono">{referenceData.taxFramework?.lastVerified ?? '2026-04-01'}</span> · Default regime:{' '}
+              <span className="font-medium capitalize">{referenceData.taxFramework?.defaultRegime ?? 'new'}</span>
+            </div>
           </div>
         </div>
         <Link

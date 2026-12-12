@@ -83,9 +83,11 @@ export interface SettingDefinition {
 export {
   DEFAULT_ALERT_RULES,
   DEFAULT_REFERENCE_DATA,
+  DEFAULT_STATE_STAMP_DUTY_REFERENCE,
   DEFAULT_SURCHARGE_SLABS,
   type AlertRulesConfig,
   type ReferenceDataConfig,
+  type StateStampDutyEntry,
   type SurchargeSlab,
 } from './admin-types';
 import {
@@ -584,6 +586,22 @@ export async function loadAllResolvedSettings(): Promise<{
           typeof parsed.verificationNotice === 'string' && parsed.verificationNotice.trim()
             ? parsed.verificationNotice
             : DEFAULT_REFERENCE_DATA.verificationNotice,
+        taxFramework: parsed.taxFramework
+          ? { ...DEFAULT_REFERENCE_DATA.taxFramework!, ...parsed.taxFramework }
+          : DEFAULT_REFERENCE_DATA.taxFramework,
+        hraCityClassification: parsed.hraCityClassification
+          ? { ...DEFAULT_REFERENCE_DATA.hraCityClassification!, ...parsed.hraCityClassification }
+          : DEFAULT_REFERENCE_DATA.hraCityClassification,
+        statePayrollDeductions: Array.isArray(parsed.statePayrollDeductions) && parsed.statePayrollDeductions.length > 0
+          ? parsed.statePayrollDeductions
+          : DEFAULT_REFERENCE_DATA.statePayrollDeductions,
+        stateStampDutyRegistration:
+          Array.isArray(parsed.stateStampDutyRegistration) && parsed.stateStampDutyRegistration.length > 0
+            ? parsed.stateStampDutyRegistration
+            : DEFAULT_REFERENCE_DATA.stateStampDutyRegistration,
+        exitSettlement: parsed.exitSettlement
+          ? { ...DEFAULT_REFERENCE_DATA.exitSettlement!, ...parsed.exitSettlement }
+          : DEFAULT_REFERENCE_DATA.exitSettlement,
         taxSlabs: Array.isArray(parsed.taxSlabs) ? parsed.taxSlabs : DEFAULT_REFERENCE_DATA.taxSlabs,
         surchargeSlabs: Array.isArray(parsed.surchargeSlabs)
           ? parsed.surchargeSlabs

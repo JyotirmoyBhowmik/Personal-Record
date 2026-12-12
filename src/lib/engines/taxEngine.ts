@@ -59,7 +59,7 @@ export function calculateHraExemption(
 export function calculateIndiaTax(
   input: TaxInput,
   referenceData: ReferenceDataConfig = DEFAULT_REFERENCE_DATA,
-  fy = '2025-26',
+  fy = '2026-27',
 ): TaxComparisonResult {
   const fullInput: FullTaxProfileInput = {
     fy,

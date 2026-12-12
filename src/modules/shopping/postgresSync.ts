@@ -38,6 +38,7 @@ const VALID_SOURCES: ShoppingItemSource[] = [
   'kitchen-low-stock',
   'wardrobe-wishlist',
   'home-wishlist',
+  'relocation-move',
 ];
 
 function mapListStatusToPg(status: ShoppingListStatus): 'active' | 'completed' | 'archived' {

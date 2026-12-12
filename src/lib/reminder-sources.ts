@@ -18,6 +18,19 @@ import {
   type ExitTaxDocumentItem,
   type InsuranceBenefitsState,
 } from './relocation-exit-engine';
+import {
+  computeDepositSummary,
+  computeNoticeDueDate,
+  normalizeAgreementMoveIn,
+  normalizeOldHomeExit,
+} from './relocation-housing-engine';
+import {
+  normalizeInsuranceClaimsPlan,
+  normalizeMoverMeta,
+  normalizePackingMeta,
+  normalizeTempStayPlan,
+  normalizeTransportPlan,
+} from './relocation-move-engine';
 import { isSensitiveModuleSlug, type ModuleOverrideEntry } from './sensitive-modules';
 
 /**
@@ -1418,6 +1431,396 @@ function createPersonalExtensionSources(): ReminderSource[] {
         return items;
       },
     },
+
+    // 19c. Relocation — Housing (Landlord Notice, Deposit Refund, Scheduled Visits, Agreement Milestones) — Level 2
+    {
+      id: 'relocation-housing',
+      label: 'Relocation Housing',
+      sourceModule: 'relocation',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const todayIso = toDateOnly(now);
+        const items: ReminderItem[] = [];
+
+        const [housingRes, visitsRes] = await Promise.all([
+          executeSql<{
+            id: string;
+            plan_id: string;
+            plan_title: string;
+            dest_state: string;
+            move_out_date: string | null;
+            old_home_exit: Record<string, unknown> | null;
+            agreement_move_in: Record<string, unknown> | null;
+          }>(
+            `select h.id::text, h.plan_id::text, p.title as plan_title, p.dest_state,
+                    p.move_out_date::text, h.old_home_exit, h.agreement_move_in
+             from relocation_housing_plans h
+             join relocation_plans p on p.id = h.plan_id
+             where h.archived_at is null and p.archived_at is null and p.status <> 'archived'`,
+          ),
+          executeSql<{
+            id: string;
+            plan_id: string;
+            plan_title: string;
+            title: string;
+            locality: string;
+            stage: string;
+            visit_scheduled_at: string;
+          }>(
+            `select l.id::text, l.plan_id::text, p.title as plan_title, l.title, l.locality,
+                    l.stage, l.visit_scheduled_at::text
+             from relocation_housing_listings l
+             join relocation_plans p on p.id = l.plan_id
+             where l.archived_at is null and p.archived_at is null and p.status <> 'archived'
+               and l.stage not in ('rejected')
+               and l.visit_scheduled_at is not null
+               and l.visit_scheduled_at::date <= $1::date`,
+            [range.to.slice(0, 10)],
+          ),
+        ]);
+
+        const pushHousingItem = (
+          recordId: string,
+          title: string,
+          dateStr: string | null | undefined,
+          kind: ReminderKind,
+          leadDays = 7,
+          amountOptional?: number,
+          status = 'pending',
+        ) => {
+          if (!dateStr) return;
+          const clean = dateStr.slice(0, 10);
+          const check = isWithinRange(clean, range, now);
+          if (!check.include) return;
+          items.push({
+            sourceModule: 'relocation',
+            sourceLabel: 'Relocation Housing',
+            sourceId: 'relocation-housing',
+            recordId,
+            title,
+            date: clean,
+            kind,
+            severity: computeSeverity(check.daysUntil, leadDays),
+            amountOptional,
+            deepLink: `/personal/life-events/relocation?tab=housing`,
+            overdue: check.overdue,
+            daysUntil: check.daysUntil,
+            status,
+            sensitive: true,
+            actionTarget: 'relocation_housing_plans',
+          });
+        };
+
+        for (const row of housingRes.rows) {
+          const prefix = `Housing (${row.plan_title})`;
+          const exitState = normalizeOldHomeExit(row.old_home_exit);
+          const agreementState = normalizeAgreementMoveIn(row.agreement_move_in, row.dest_state);
+
+          // 1. Landlord notice deadline (only if not yet sent or acknowledged)
+          if (!exitState.noticeSentDate && !exitState.noticeAcknowledged) {
+            const notice = computeNoticeDueDate({
+              moveOutDate: row.move_out_date ? row.move_out_date.slice(0, 10) : null,
+              leaseNoticePeriodDays: exitState.leaseNoticePeriodDays,
+              customNoticeDueDate: exitState.customNoticeDueDate,
+              noticeSentDate: exitState.noticeSentDate,
+              noticeAcknowledged: exitState.noticeAcknowledged,
+              todayIso,
+            });
+            if (notice.effectiveDueDate) {
+              pushHousingItem(
+                `${row.id}:landlord-notice`,
+                `${prefix}: Landlord Notice Deadline${exitState.landlordName ? ` (${exitState.landlordName})` : ''}`,
+                notice.effectiveDueDate,
+                'due',
+                7,
+              );
+            }
+          }
+
+          // 2. Old Home deposit refund expected date
+          if (exitState.deposit.status !== 'received' && exitState.deposit.expectedRefundDate) {
+            const depSummary = computeDepositSummary(exitState.deposit);
+            pushHousingItem(
+              `${row.id}:deposit-refund`,
+              `${prefix}: Security Deposit Refund Expected`,
+              exitState.deposit.expectedRefundDate,
+              'due',
+              7,
+              depSummary.outstandingReceivableInr > 0
+                ? depSummary.outstandingReceivableInr
+                : undefined,
+              exitState.deposit.status,
+            );
+          }
+
+          // 3. Agreement & move-in milestones
+          if (!agreementState.policeVerificationDone && agreementState.policeVerificationDueDate) {
+            pushHousingItem(
+              `${row.id}:police-verification`,
+              `${prefix}: Tenant Police Verification Due`,
+              agreementState.policeVerificationDueDate,
+              'due',
+              7,
+            );
+          }
+          if (agreementState.registrationDate) {
+            pushHousingItem(
+              `${row.id}:agreement-registration`,
+              `${prefix}: Lease Stamp Duty & Registration`,
+              agreementState.registrationDate,
+              'due',
+              7,
+            );
+          }
+          if (agreementState.lockInEndDate) {
+            pushHousingItem(
+              `${row.id}:lock-in-end`,
+              `${prefix}: Lease Lock-In Period Ends`,
+              agreementState.lockInEndDate,
+              'expiry',
+              14,
+            );
+          }
+          if (agreementState.renewalOrEscalationDate) {
+            pushHousingItem(
+              `${row.id}:lease-renewal`,
+              `${prefix}: Lease Renewal / Rent Escalation Milestone`,
+              agreementState.renewalOrEscalationDate,
+              'expiry',
+              30,
+            );
+          }
+          if (agreementState.societyMoveIn.liftBookingDate && !agreementState.societyMoveIn.liftBooked) {
+            pushHousingItem(
+              `${row.id}:lift-booking`,
+              `${prefix}: Society Move-In Lift Booking`,
+              agreementState.societyMoveIn.liftBookingDate,
+              'appointment',
+              3,
+            );
+          }
+        }
+
+        // 4. Scheduled property visits
+        for (const v of visitsRes.rows) {
+          pushHousingItem(
+            `${v.id}:visit`,
+            `Home Visit (${v.plan_title}): ${v.title}${v.locality ? ` · ${v.locality}` : ''}`,
+            v.visit_scheduled_at,
+            'appointment',
+            3,
+            undefined,
+            v.stage,
+          );
+        }
+
+        return items;
+      },
+    },
+    // 19e. Relocation Move & Transport Milestones (Level 2: packing, movers, travel, temp-stay checkout, claim deadlines)
+    {
+      id: 'relocation-move',
+      label: 'Relocation Move & Transport',
+      sourceModule: 'relocation',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const items: ReminderItem[] = [];
+
+        const moveRes = await executeSql<{
+          id: string;
+          plan_id: string;
+          plan_title: string;
+          packing_meta: unknown;
+          mover_meta: unknown;
+          transport_plan: unknown;
+          temp_stay_plan: unknown;
+          insurance_claims: unknown;
+        }>(
+          `select mp.id::text, mp.plan_id::text, p.title as plan_title,
+                  mp.packing_meta, mp.mover_meta, mp.transport_plan,
+                  mp.temp_stay_plan, mp.insurance_claims
+           from relocation_move_plans mp
+           join relocation_plans p on p.id = mp.plan_id
+           where mp.archived_at is null and p.archived_at is null and p.status <> 'archived'`,
+        );
+
+        const pushMoveItem = (
+          recordId: string,
+          title: string,
+          dateStr: string | null | undefined,
+          kind: ReminderKind,
+          leadDays = 7,
+          amountOptional?: number,
+          status = 'pending',
+        ) => {
+          if (!dateStr) return;
+          const clean = dateStr.slice(0, 10);
+          const check = isWithinRange(clean, range, now);
+          if (!check.include) return;
+          items.push({
+            sourceModule: 'relocation',
+            sourceLabel: 'Relocation Move & Transport',
+            sourceId: 'relocation-move',
+            recordId,
+            title,
+            date: clean,
+            kind,
+            severity: computeSeverity(check.daysUntil, leadDays),
+            amountOptional,
+            deepLink: `/personal/life-events/relocation?tab=move`,
+            overdue: check.overdue,
+            daysUntil: check.daysUntil,
+            status,
+            sensitive: true,
+            actionTarget: 'relocation_move_plans',
+          });
+        };
+
+        for (const row of moveRes.rows) {
+          const prefix = `Move (${row.plan_title})`;
+          const packing = normalizePackingMeta(row.packing_meta);
+          const mover = normalizeMoverMeta(row.mover_meta);
+          const transport = normalizeTransportPlan(row.transport_plan);
+          const tempStay = normalizeTempStayPlan(row.temp_stay_plan);
+          const insurance = normalizeInsuranceClaimsPlan(row.insurance_claims);
+
+          // 1. Packing milestones
+          if (packing.packingStartDate) {
+            pushMoveItem(
+              `${row.id}:packing-start`,
+              `${prefix}: Start Room-by-Room Packing`,
+              packing.packingStartDate,
+              'follow-up',
+              5,
+            );
+          }
+          if (packing.packingCompleteTargetDate) {
+            pushMoveItem(
+              `${row.id}:packing-cutoff`,
+              `${prefix}: Packing Completion Cutoff`,
+              packing.packingCompleteTargetDate,
+              'due',
+              3,
+            );
+          }
+
+          // 2. Mover dates & pending payments
+          if (mover.surveyDate) {
+            pushMoveItem(
+              `${row.id}:mover-survey`,
+              `${prefix}: Mover Pre-Move Survey`,
+              mover.surveyDate,
+              'appointment',
+              3,
+            );
+          }
+          if (mover.pickupDate) {
+            pushMoveItem(
+              `${row.id}:mover-pickup`,
+              `${prefix}: Movers Pickup & Loading Day`,
+              mover.pickupDate,
+              'appointment',
+              5,
+            );
+          }
+          if (mover.expectedDeliveryDate) {
+            pushMoveItem(
+              `${row.id}:mover-delivery`,
+              `${prefix}: Movers Expected Delivery`,
+              mover.expectedDeliveryDate,
+              'appointment',
+              3,
+            );
+          }
+          for (const pay of mover.payments) {
+            if (pay.status !== 'paid' && pay.dueDate) {
+              pushMoveItem(
+                `${row.id}:mover-pay:${pay.id}`,
+                `${prefix}: Mover Payment Due — ${pay.milestone}`,
+                pay.dueDate,
+                'due',
+                3,
+                pay.amount > 0 ? pay.amount : undefined,
+              );
+            }
+          }
+
+          // 3. Transport dates (people, vehicle, pets)
+          for (const tkt of transport.peopleTickets) {
+            if (tkt.departDate) {
+              pushMoveItem(
+                `${row.id}:travel:${tkt.id}`,
+                `${prefix}: Travel (${tkt.travellerName} · ${tkt.mode.toUpperCase()})`,
+                tkt.departDate,
+                'appointment',
+                3,
+                tkt.costInr > 0 ? tkt.costInr : undefined,
+              );
+            }
+          }
+          if (transport.ownVehicle.mode !== 'none' && transport.ownVehicle.dispatchDate) {
+            pushMoveItem(
+              `${row.id}:vehicle-dispatch`,
+              `${prefix}: Vehicle Dispatch (${transport.ownVehicle.vehicleLabel || transport.ownVehicle.mode})`,
+              transport.ownVehicle.dispatchDate,
+              'appointment',
+              4,
+            );
+          }
+          if (transport.pets.hasPets && transport.pets.fitToFlyCertDate) {
+            pushMoveItem(
+              `${row.id}:pet-cert`,
+              `${prefix}: Pet Fit-to-Travel Vet Certificate`,
+              transport.pets.fitToFlyCertDate,
+              'due',
+              5,
+            );
+          }
+
+          // 4. Temporary stay check-in & checkout dates
+          for (const opt of tempStay.options) {
+            if (!opt.chosen) continue;
+            if (opt.checkIn) {
+              pushMoveItem(
+                `${row.id}:stay-checkin:${opt.id}`,
+                `${prefix}: Temporary Stay Check-In (${opt.name})`,
+                opt.checkIn,
+                'appointment',
+                3,
+              );
+            }
+            if (opt.checkOut) {
+              pushMoveItem(
+                `${row.id}:stay-checkout:${opt.id}`,
+                `${prefix}: Temporary Stay Check-Out (${opt.name})`,
+                opt.checkOut,
+                'due',
+                3,
+              );
+            }
+          }
+
+          // 5. Transit insurance damage claim deadlines
+          for (const dmg of insurance.damageLog) {
+            if (dmg.status !== 'settled' && dmg.status !== 'rejected' && dmg.claimDeadlineDate) {
+              pushMoveItem(
+                `${row.id}:damage-claim:${dmg.id}`,
+                `${prefix}: Transit Insurance Claim Deadline — ${dmg.itemOrBoxRef || dmg.description}`,
+                dmg.claimDeadlineDate,
+                'due',
+                5,
+                dmg.estimatedLossInr > 0 ? dmg.estimatedLossInr : undefined,
+                dmg.status,
+              );
+            }
+          }
+        }
+
+        return items;
+      },
+    },
   ];
 }
 
@@ -1615,6 +2018,7 @@ export function ensureBuiltinReminderSourcesRegistered(): void {
       existing.has('health-reminders') &&
       existing.has('travel-trips') &&
       existing.has('relocation-exit-settlement') &&
+      existing.has('relocation-housing') &&
       existing.has('risk-overdue') &&
       existing.has('cert-renewals') &&
       existing.has('finops-budgets')
@@ -1715,7 +2119,11 @@ export async function aggregateReminders(
             title:
               locked && source.id === 'relocation-exit-settlement'
                 ? 'Exit & Settlement reminder (Level 2 locked)'
-                : item.title,
+                : locked && source.id === 'relocation-housing'
+                  ? 'Relocation Housing reminder (Level 2 locked)'
+                  : locked && source.id === 'relocation-move'
+                    ? 'Relocation Move & Transport reminder (Level 2 locked)'
+                    : item.title,
             daysUntil: dUntil,
             overdue: dUntil < 0,
             advanceNoticeDays: leadDays,

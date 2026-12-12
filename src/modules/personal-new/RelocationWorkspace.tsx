@@ -36,10 +36,13 @@ import {
 import { downloadTextFile, formatINR } from '../../lib/utils';
 import { AnchorRecomputeModal } from './relocation/AnchorRecomputeModal';
 import { ExitSettlementTab } from './relocation/ExitSettlementTab';
+import { HousingTab } from './relocation/HousingTab';
+import { MoveTransportTab } from './relocation/MoveTransportTab';
 import { RelocationCostsView } from './relocation/RelocationCostsView';
 import { RelocationDependenciesView } from './relocation/RelocationDependenciesView';
 import { RelocationTaskDetailDrawer } from './relocation/RelocationTaskDetailDrawer';
 import { RelocationWizardModal } from './relocation/RelocationWizardModal';
+import { RolePayTab } from './relocation/RolePayTab';
 import {
   OWNER_LABELS,
   STATUS_LABELS,
@@ -49,18 +52,29 @@ import {
   type RelocationTaskDto,
 } from './relocation/types';
 
-type WorkspaceTab = 'overview' | 'playbook' | 'dependencies' | 'costs' | 'exit';
+type WorkspaceTab =
+  | 'overview'
+  | 'playbook'
+  | 'dependencies'
+  | 'costs'
+  | 'exit'
+  | 'role_pay'
+  | 'housing'
+  | 'move';
 type DueFilter = 'all' | 'overdue' | 'next7' | 'undated';
 
 function readInitialWorkspaceTab(): WorkspaceTab {
   if (typeof window === 'undefined') return 'overview';
   const param = new URLSearchParams(window.location.search).get('tab');
+  if (param === 'role-pay' || param === 'role_pay') return 'role_pay';
+  if (param === 'move' || param === 'move-transport' || param === 'move_transport') return 'move';
   if (
     param === 'overview' ||
     param === 'playbook' ||
     param === 'dependencies' ||
     param === 'costs' ||
-    param === 'exit'
+    param === 'exit' ||
+    param === 'housing'
   ) {
     return param;
   }
@@ -553,6 +567,9 @@ const RelocationWorkspaceInner: React.FC = () => {
               { value: 'dependencies', label: 'Dependencies' },
               { value: 'costs', label: `Costs & Claims (${costs.length})` },
               { value: 'exit', label: 'Exit & Settlement' },
+              { value: 'role_pay', label: 'Role & Pay' },
+              { value: 'housing', label: 'Housing' },
+              { value: 'move', label: 'Move & Transport' },
             ]}
           />
 
@@ -1128,6 +1145,25 @@ const RelocationWorkspaceInner: React.FC = () => {
             <ExitSettlementTab
               plan={activePlan}
               onPlanAnchorsSynced={() => loadBundle(activePlan.id)}
+            />
+          )}
+
+          {/* TAB 6: ROLE & PAY */}
+          {tab === 'role_pay' && (
+            <RolePayTab
+              plan={activePlan}
+              onCostsSynced={() => loadBundle(activePlan.id)}
+            />
+          )}
+
+          {/* TAB 7: HOUSING */}
+          {tab === 'housing' && <HousingTab plan={activePlan} />}
+
+          {/* TAB 8: MOVE & TRANSPORT */}
+          {tab === 'move' && (
+            <MoveTransportTab
+              planId={activePlan.id}
+              onParentRefresh={() => loadBundle(activePlan.id)}
             />
           )}
         </>

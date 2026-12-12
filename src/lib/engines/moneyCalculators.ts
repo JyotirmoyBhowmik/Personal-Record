@@ -159,7 +159,7 @@ function resolveSlabsForFy(
   if (exact.length > 0) {
     return [...exact].sort((a, b) => a.minIncome - b.minIncome);
   }
-  const fallbackFy = refData.cessAndRebate.fy || '2025-26';
+  const fallbackFy = refData.cessAndRebate.fy || '2026-27';
   const byDefaultFy = refData.taxSlabs.filter((s) => s.fy === fallbackFy && s.regime === regime);
   if (byDefaultFy.length > 0) {
     return [...byDefaultFy].sort((a, b) => a.minIncome - b.minIncome);

@@ -3335,7 +3335,7 @@ export const AdminModulesPage: React.FC = () => {
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  ['taxSlabs', '1. Indian Income Tax Slabs (FY 2025-26)'],
+                  ['taxSlabs', '1. Indian Income Tax Slabs (FY 2026-27)'],
                   ['cessAndRebate', '2. Cess & Section 87A Rebate'],
                   ['gstRates', '3. GST Rate List & SAC Codes'],
                   ['cloudPricing', '4. IaC Cloud Price Table'],
@@ -3377,7 +3377,7 @@ export const AdminModulesPage: React.FC = () => {
                         taxSlabs: [
                           ...prev.taxSlabs,
                           {
-                            fy: '2025-26',
+                            fy: '2026-27',
                             regime: 'new',
                             minIncome: 0,
                             maxIncome: null,
@@ -3811,7 +3811,7 @@ export const AdminModulesPage: React.FC = () => {
               <Input
                 value={refChangeSummary}
                 onChange={(e) => setRefChangeSummary(e.target.value)}
-                placeholder="Change summary for version history (e.g. Updated FY 2025-26 87A rebate limit)..."
+                placeholder="Change summary for version history (e.g. Updated FY 2026-27 rebate limit)..."
                 className="max-w-lg"
               />
               <Button onClick={() => void handleSaveReferenceData()} disabled={savingRefData}>

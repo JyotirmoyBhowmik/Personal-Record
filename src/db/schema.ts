@@ -156,6 +156,106 @@ export const fileAttachments = pgTable('file_attachments', {
   archivedAt: timestamp('archived_at', { withTimezone: true }),
 });
 
+export const relocationMovePlans = pgTable('relocation_move_plans', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .unique()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  volumeUnit: text('volume_unit').notNull().default('boxes'),
+  ratePerVolume: numeric('rate_per_volume', { precision: 14, scale: 2 }).notNull().default('650'),
+  recommendationFactor: numeric('recommendation_factor', { precision: 6, scale: 2 }).notNull().default('1.25'),
+  itNetworkPlan: jsonb('it_network_plan').notNull().default({}),
+  packingMeta: jsonb('packing_meta').notNull().default({}),
+  moverMeta: jsonb('mover_meta').notNull().default({}),
+  transportPlan: jsonb('transport_plan').notNull().default({}),
+  tempStayPlan: jsonb('temp_stay_plan').notNull().default({}),
+  insuranceClaims: jsonb('insurance_claims').notNull().default({}),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const relocationMoveItems = pgTable('relocation_move_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  sourceModule: text('source_module').notNull().default('manual'),
+  sourceRecordId: uuid('source_record_id'),
+  name: text('name').notNull(),
+  category: text('category').notNull().default('General'),
+  room: text('room').notNull().default(''),
+  quantity: numeric('quantity', { precision: 10, scale: 2 }).notNull().default('1'),
+  decision: text('decision').notNull().default('move'),
+  decisionOverridden: boolean('decision_overridden').notNull().default(false),
+  volume: numeric('volume', { precision: 10, scale: 2 }).notNull().default('1'),
+  fragile: boolean('fragile').notNull().default(false),
+  currentValue: numeric('current_value', { precision: 14, scale: 2 }).notNull().default('0'),
+  moveCostOverride: numeric('move_cost_override', { precision: 14, scale: 2 }),
+  resaleEstimate: numeric('resale_estimate', { precision: 14, scale: 2 }).notNull().default('0'),
+  replacementCost: numeric('replacement_cost', { precision: 14, scale: 2 }).notNull().default('0'),
+  shoppingSentAt: timestamp('shopping_sent_at', { withTimezone: true }),
+  shoppingItemId: text('shopping_item_id').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const relocationPackingBoxes = pgTable('relocation_packing_boxes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  boxNumber: integer('box_number').notNull().default(1),
+  room: text('room').notNull().default('Living Room'),
+  label: text('label').notNull().default(''),
+  contents: text('contents').notNull().default(''),
+  fragile: boolean('fragile').notNull().default(false),
+  priority: text('priority').notNull().default('normal'),
+  isOpenFirst: boolean('is_open_first').notNull().default(false),
+  status: text('status').notNull().default('packed'),
+  weightKg: numeric('weight_kg', { precision: 8, scale: 2 }),
+  photoVaultRef: text('photo_vault_ref').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const relocationMoverQuotes = pgTable('relocation_mover_quotes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  company: text('company').notNull(),
+  contactName: text('contact_name').notNull().default(''),
+  contactPhone: text('contact_phone').notNull().default(''),
+  basePrice: numeric('base_price', { precision: 14, scale: 2 }).notNull().default('0'),
+  taxes: numeric('taxes', { precision: 14, scale: 2 }).notNull().default('0'),
+  insuranceIncluded: boolean('insurance_included').notNull().default(false),
+  insuranceCost: numeric('insurance_cost', { precision: 14, scale: 2 }).notNull().default('0'),
+  transitDays: integer('transit_days').notNull().default(4),
+  advancePct: numeric('advance_pct', { precision: 5, scale: 2 }).notNull().default('20'),
+  cancellationTerms: text('cancellation_terms').notNull().default(''),
+  damagePolicy: text('damage_policy').notNull().default(''),
+  vehicleType: text('vehicle_type').notNull().default('Dedicated container'),
+  packingMaterial: text('packing_material').notNull().default('3-layer bubble, corrugated sheet & stretch wrap'),
+  surveyDone: boolean('survey_done').notNull().default(false),
+  writtenQuoteVaultRef: text('written_quote_vault_ref').notNull().default(''),
+  selected: boolean('selected').notNull().default(false),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
 export const taxProfiles = pgTable('tax_profiles', {
   id: uuid('id').primaryKey().defaultRandom(),
   fiscalYear: text('fiscal_year').notNull().default('2025-26'),
@@ -2577,6 +2677,115 @@ export const relocationFnfItems = pgTable('relocation_fnf_items', {
   archivedAt: timestamp('archived_at', { withTimezone: true }),
 });
 
+export const relocationRolePayPlans = pgTable('relocation_role_pay_plans', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .unique()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  fy: text('fy').notNull().default('2026-27'),
+  currentComp: jsonb('current_comp').notNull().default({}),
+  newComp: jsonb('new_comp').notNull().default({}),
+  hraDetails: jsonb('hra_details').notNull().default({}),
+  colCurrent: jsonb('col_current').notNull().default({}),
+  colNew: jsonb('col_new').notNull().default({}),
+  roleChange: jsonb('role_change').notNull().default({}),
+  salaryTransition: jsonb('salary_transition').notNull().default({}),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const relocationBenefits = pgTable('relocation_benefits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  benefitType: text('benefit_type').notNull().default('other'),
+  label: text('label').notNull(),
+  mode: text('mode').notNull().default('actuals'),
+  limitAmount: numeric('limit_amount', { precision: 14, scale: 2 }).notNull().default('0'),
+  unitNote: text('unit_note').notNull().default(''),
+  eligibility: text('eligibility').notNull().default(''),
+  claimDeadline: date('claim_deadline'),
+  documentsNeeded: jsonb('documents_needed').notNull().default([]),
+  status: text('status').notNull().default('not_claimed'),
+  claimedAmount: numeric('claimed_amount', { precision: 14, scale: 2 }).notNull().default('0'),
+  taxabilityNote: text('taxability_note')
+    .notNull()
+    .default('Ask payroll — taxability depends on employer policy and submitted proofs'),
+  linkedCostId: uuid('linked_cost_id').references(() => relocationCosts.id, { onDelete: 'set null' }),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const relocationHousingPlans = pgTable('relocation_housing_plans', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .unique()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  oldHomeExit: jsonb('old_home_exit').notNull().default({}),
+  searchWeights: jsonb('search_weights').notNull().default({}),
+  budgetConfig: jsonb('budget_config').notNull().default({}),
+  scamSafety: jsonb('scam_safety').notNull().default({}),
+  agreementMoveIn: jsonb('agreement_move_in').notNull().default({}),
+  decisionAid: jsonb('decision_aid').notNull().default({}),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const relocationHousingListings = pgTable('relocation_housing_listings', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  stage: text('stage').notNull().default('shortlist'),
+  title: text('title').notNull(),
+  source: text('source').notNull().default('portal'),
+  rent: numeric('rent', { precision: 14, scale: 2 }).notNull().default('0'),
+  depositMonths: numeric('deposit_months', { precision: 6, scale: 2 }).notNull().default('2'),
+  maintenance: numeric('maintenance', { precision: 14, scale: 2 }).notNull().default('0'),
+  brokerage: numeric('brokerage', { precision: 14, scale: 2 }).notNull().default('0'),
+  locality: text('locality').notNull().default(''),
+  sizeType: text('size_type').notNull().default(''),
+  floor: text('floor').notNull().default(''),
+  furnishing: text('furnishing').notNull().default('semi_furnished'),
+  parking: text('parking').notNull().default(''),
+  petPolicy: text('pet_policy').notNull().default(''),
+  tenantRestrictions: text('tenant_restrictions').notNull().default(''),
+  commuteMinutes: integer('commute_minutes').notNull().default(0),
+  commuteMode: text('commute_mode').notNull().default('metro'),
+  safetyNotes: text('safety_notes').notNull().default(''),
+  waterPowerBackup: text('water_power_backup').notNull().default(''),
+  internetProviders: text('internet_providers').notNull().default(''),
+  nearbyEssentials: text('nearby_essentials').notNull().default(''),
+  societyRules: text('society_rules').notNull().default(''),
+  availableFrom: date('available_from'),
+  contactVaultId: uuid('contact_vault_id').references(() => vaultContacts.id, { onDelete: 'set null' }),
+  contactName: text('contact_name').notNull().default(''),
+  photos: jsonb('photos').notNull().default([]),
+  scores: jsonb('scores').notNull().default({}),
+  visitScheduledAt: timestamp('visit_scheduled_at', { withTimezone: true }),
+  visitCalendarEventId: uuid('visit_calendar_event_id').references(() => calendarEvents.id, {
+    onDelete: 'set null',
+  }),
+  visitChecklist: jsonb('visit_checklist').notNull().default({}),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
 // =============================================================================
 // Module Table Descriptor Registry for Dynamic /api/<module> Route Handlers
 // =============================================================================
@@ -3873,6 +4082,86 @@ export const MODULE_TABLE_REGISTRY: Record<string, ModuleTableMeta> = {
     sensitive: true,
     sortableColumns: ['component_type', 'expected_amount', 'actual_amount', 'received_date', 'created_at', 'updated_at'],
     filterableColumns: ['plan_id', 'component_type', 'direction', 'status', 'discrepancy_flag'],
+  },
+  'relocation-role-pay-plans': {
+    slug: 'relocation-role-pay-plans',
+    tableName: 'relocation_role_pay_plans',
+    table: relocationRolePayPlans,
+    primaryTextColumn: 'fy',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['fy', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'fy'],
+  },
+  'relocation-benefits': {
+    slug: 'relocation-benefits',
+    tableName: 'relocation_benefits',
+    table: relocationBenefits,
+    primaryTextColumn: 'label',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['benefit_type', 'limit_amount', 'claimed_amount', 'claim_deadline', 'status', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'benefit_type', 'mode', 'status'],
+  },
+  'relocation-housing-plans': {
+    slug: 'relocation-housing-plans',
+    tableName: 'relocation_housing_plans',
+    table: relocationHousingPlans,
+    primaryTextColumn: 'notes',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['created_at', 'updated_at'],
+    filterableColumns: ['plan_id'],
+  },
+  'relocation-housing-listings': {
+    slug: 'relocation-housing-listings',
+    tableName: 'relocation_housing_listings',
+    table: relocationHousingListings,
+    primaryTextColumn: 'title',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['stage', 'rent', 'maintenance', 'commute_minutes', 'available_from', 'visit_scheduled_at', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'stage', 'source', 'furnishing'],
+  },
+  'relocation-move-plans': {
+    slug: 'relocation-move-plans',
+    tableName: 'relocation_move_plans',
+    table: relocationMovePlans,
+    primaryTextColumn: 'notes',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['volume_unit', 'rate_per_volume', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'volume_unit'],
+  },
+  'relocation-move-items': {
+    slug: 'relocation-move-items',
+    tableName: 'relocation_move_items',
+    table: relocationMoveItems,
+    primaryTextColumn: 'name',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['name', 'source_module', 'decision', 'volume', 'current_value', 'replacement_cost', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'source_module', 'decision', 'fragile'],
+  },
+  'relocation-packing-boxes': {
+    slug: 'relocation-packing-boxes',
+    tableName: 'relocation_packing_boxes',
+    table: relocationPackingBoxes,
+    primaryTextColumn: 'label',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['box_number', 'room', 'priority', 'status', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'room', 'status', 'priority', 'fragile', 'is_open_first'],
+  },
+  'relocation-mover-quotes': {
+    slug: 'relocation-mover-quotes',
+    tableName: 'relocation_mover_quotes',
+    table: relocationMoverQuotes,
+    primaryTextColumn: 'company',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['company', 'base_price', 'transit_days', 'selected', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'selected', 'insurance_included', 'survey_done'],
   },
 };
 

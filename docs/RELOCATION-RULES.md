@@ -107,3 +107,40 @@ Each phase's readiness score is transparent and explained inline:
 - **Escalation Drafts & AI Redaction:** Escalation helpers produce editable drafts only (never auto-sent). Optional AI polish calls `/api/ai` with PII redaction enabled per Admin AI Governance.
 - **Data Minimisation:** UAN, PAN, Aadhaar, policy numbers, and claim references store **last 4 digits only** (`XXXX-1234`); F&F statements, relieving letters, and Form 16 live as encrypted Vault documents or encrypted Level-2 attachments, never duplicated as plaintext.
 
+---
+
+## 10. Role & Pay Tab Rules (Level 2 Sensitive)
+
+- **Access Control:** `/api/relocation/role-pay` and its tables (`relocation_role_pay_plans`, `relocation_benefits`) enforce Level 1 authentication, Level 2 sensitive unlock (5-minute idle lock), CSRF double-submit verification on writes, Zod schema validation, and `audit_log` entries.
+- **Tax & TDS Engine Integration (FY 2026-27 / Income-tax Act, 2025):** Offer & transfer in-hand estimates for both Old and New regimes call the central Tax & TDS calculation engine (`calculateIndiaTaxFull`) using versioned `ReferenceDataConfig` slabs, rebates, standard deductions, and form names—never hard-coded rates. Every figure displays source, last-verified date, and a **Verify** badge.
+- **HRA 8-City Classification & Landlord Disclosure:** HRA city rates (eight 50% metro cities effective 1 April 2026: Delhi, Mumbai, Kolkata, Chennai, Bengaluru, Hyderabad, Pune, Ahmedabad; all other cities 40%) are loaded from `ReferenceDataConfig.hraCityClassification` (flagged **Verify**). Landlord PAN (when annual rent exceeds ₹1,00,000) is minimised strictly to **last 4 digits only** (`XXXX-1234`); landlord relationship disclosure is captured as required under updated Income-tax rules.
+- **State Professional Tax & LWF:** State-level payroll deductions are loaded from `ReferenceDataConfig.statePayrollDeductions` (flagged **Verify**) rather than hard-coded in components.
+- **Relocation Benefits Taxability Guardrail:** Employer relocation benefits (lump sum, household shipment, temporary stay, travel, house-hunting, brokerage, deposit advance, school support, tax gross-up) record taxability **strictly as a free-text note ("Ask payroll")** and **never** compute taxability automatically. Syncing a benefit to `relocation_costs` preserves `who_pays` and `reimbursable`.
+- **Salary Transition Minimisation:** New salary bank account numbers are stored strictly as **last 4 digits only** (`XXXX-1234`), and full raw PAN/Aadhaar/UAN strings are rejected in free-text fields.
+
+---
+
+## 11. Housing Tab Rules (Level 2 Sensitive)
+
+- **Access Control:** `/api/relocation/housing` and its tables (`relocation_housing_plans`, `relocation_housing_listings`) enforce Level 1 site authentication, Level 2 sensitive unlock (5-minute idle lock), CSRF double-submit verification on writes, Zod validation, and `audit_log` entries.
+- **State Stamp Duty & Registration Reference Data (Never Hard-Coded):** Stamp duty rates, registration fees, e-stamp portals, 11-month tenancy rules, and police verification mandates are loaded from `ReferenceDataConfig.stateStampDutyRegistration` with source, `last_verified` date, and a **Verify** badge. Guidance only — not legal or property advice.
+- **Data Minimisation & Vault-First Media:** Landlord PAN (when annual rent exceeds ₹1,00,000) is minimised strictly to **last 4 digits only** (`XXXX-1234`), with landlord relationship disclosed per updated Income-tax rules. Signed agreements, move-in/handover photos, and inventory videos live encrypted in **Vault** or **Assets & Items** and are linked by reference ID — never copied raw into relocation tables. Broker/owner contacts link to **Vault Contacts** (`vault_contacts`).
+- **Neutral Framing & Manual Commute:** Tenant restriction notes on listings are captured neutrally as plain-text landlord/society terms. Office commute minutes and travel mode are entered manually (no third-party maps or tracking API).
+- **Cross-Module Integrations:**
+  - **Net Worth Receivable:** Old Home security deposit refunds feed **Net Worth** (`net_worth_manual_accounts`, `bucket = 'asset'`, `category = 'receivable'`) for the outstanding net expected refund, automatically zeroing out once marked `received`.
+  - **Bills & Utilities:** Old Home utility closure checklists link directly to **Bills** (`/personal/money/bills`).
+  - **Role & Pay Budget Meter:** New Home Search budget meter incorporates monthly net in-hand income and monthly HRA tax savings from the plan's **Role & Pay** calculation.
+  - **Calendar & Level-2 Redacted Reminders:** Property visits schedule directly into `calendar_events`, and the `relocation-housing` reminder source emits alerts for landlord notice deadlines, deposit refund expected dates, scheduled visits, and agreement milestones — redacting titles and financial amounts whenever Level 2 is locked.
+
+---
+
+## 12. Move & Transport Tab Rules (Level 2 Sensitive)
+
+- **Access Control:** `/api/relocation/move-transport` and its tables (`relocation_move_plans`, `relocation_move_items`, `relocation_packing_boxes`, `relocation_mover_quotes`) enforce Level 1 authentication, Level 2 sensitive unlock (5-minute idle lock), CSRF double-submit verification on writes, Zod schema validation, and `audit_log` entries.
+- **Move vs. Sell vs. Buy New Formula (Decimal.js):** Move cost is estimated from item volume (`boxes` or `cft`) multiplied by the user's configured per-volume rate (unless overridden per item). The recommendation rule suggests **Move** when `(replacement_cost - resale_estimate) > (move_cost * recommendation_factor)` with plain-language reasoning shown per item and full manual override support.
+- **Cross-Module Inventory & Shopping Hand-Off:** Items can be pulled directly from **Assets & Items** (`asset_items`), **Wardrobe** (`wardrobe_items`), and **Kitchen** (`kitchen_items`). Items marked **Buy new at destination** hand off cleanly to **Shopping** via `addToShopping()` (`source: 'relocation-move'`).
+- **IT & Network Gear, Vehicles, Travel & Vault Links:** IT/network plans link to **Homelab** (`/professional/cloud-platform/homelab-dashboard`) and **IPAM & VLAN** (`/professional/network-security/ipam-vlan`). Transport plans link to **Travel** (`/personal/plan-learn/travel`) and **Vehicles** (`/personal/home-things/vehicles`). Mover agreements, transit insurance policies, vehicle documents, pre-packing valuable photos, and damage claim photos live encrypted in **Vault** / **Assets** by reference ID — never duplicated raw. Policy numbers and registration/ID strings follow last-4-digit data minimisation.
+- **Temporary Stay Timeline & Cost Feeds:** The old-home exit → temporary stay → new-home move-in timeline detects date **gaps** (unhoused nights) and **overlaps** (double-paying nights) and computes their explicit extra cost. All mover, packing, transport (people, vehicle, pets), temporary stay, and transit insurance costs feed `relocation_costs` idempotently with employer reimbursement linkage.
+- **Level-2 Redacted Reminders:** The `relocation-move` reminder source emits alerts for packing milestones, mover survey/pickup/delivery dates, travel dates, temporary stay checkout dates, and transit insurance claim deadlines — redacting titles and amounts whenever Level 2 is locked.
+
+

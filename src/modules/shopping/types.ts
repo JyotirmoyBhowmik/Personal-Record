@@ -33,7 +33,8 @@ export type ShoppingItemSource =
   | 'manual'
   | 'kitchen-low-stock'
   | 'wardrobe-wishlist'
-  | 'home-wishlist';
+  | 'home-wishlist'
+  | 'relocation-move';
 
 export type ShoppingListColor =
   | 'emerald'
@@ -64,6 +65,7 @@ export const SOURCE_LABELS: Record<ShoppingItemSource, string> = {
   'kitchen-low-stock': 'From Kitchen (Low Stock)',
   'wardrobe-wishlist': 'From Wardrobe',
   'home-wishlist': 'From Home Inventory',
+  'relocation-move': 'From Relocation Move',
 };
 
 // ---------------------------------------------------------------------------
@@ -205,6 +207,7 @@ export const shoppingSourceSchema = z.enum([
   'kitchen-low-stock',
   'wardrobe-wishlist',
   'home-wishlist',
+  'relocation-move',
 ]);
 
 export const shoppingListDraftSchema = z.object({

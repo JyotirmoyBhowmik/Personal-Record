@@ -88,6 +88,7 @@ export async function addToShopping(input: AddToShoppingInput): Promise<AddToSho
     'kitchen-low-stock': 'Grocery',
     'wardrobe-wishlist': 'Clothing',
     'home-wishlist': 'Household',
+    'relocation-move': 'Household',
   };
 
   const resolvedCategory =

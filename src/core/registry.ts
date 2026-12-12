@@ -300,7 +300,7 @@ export const REGISTRY: readonly RegistryEntry[] = [
     icon: IndianRupee,
     route: '/personal/money/tax-tds',
     legacyRoutes: ['/personal/tax-tds'],
-    description: 'Old vs New FY 2025-26 regime tax planner with 87A rebate, cess, and TDS ledger.',
+    description: 'Old vs New FY 2026-27 (Income-tax Act, 2025) regime tax planner with rebate, cess, HRA, and TDS ledger.',
     keywords: ['tax', 'tds', 'salary', 'income tax', 'regime', '80c', '80d', 'hra'],
     accent: 'emerald',
     enabled: true,

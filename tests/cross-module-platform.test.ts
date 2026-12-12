@@ -465,7 +465,7 @@ describe('Cross-Module Platform Features (Migration 0039)', () => {
     });
 
     expect(result.dbHealth.connected).toBe(true);
-    expect(result.dbHealth.schemaVersion).toBe('0050_relocation_exit_settlement.sql');
+    expect(result.dbHealth.schemaVersion).toBe('0053_relocation_move_transport.sql');
     expect(result.groups.critical.some((i) => i.title.includes('Olive Oil Test'))).toBe(true);
     expect(result.groups.critical.some((i) => i.title.includes('INV-TEST-99'))).toBe(true);
 
