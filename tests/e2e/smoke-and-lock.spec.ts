@@ -56,12 +56,15 @@ test.describe('Lock Page Layout, Latency HUD, 9 Canonical Groups & Admin Go-Live
     await page.setViewportSize({ width: 1440, height: 900 });
     await loginOnLockPage(page, '/');
 
-    // 1. Verify Top-Right Latency HUD displays A→DB, A→C, and C→DB cleanly
+    // 1. Verify Top-Right Latency Icon Button + hover full-path breakdown (A→DB, A→C, C→DB)
     const hud = page.getByTestId('latency-hud');
     await expect(hud).toBeVisible();
+    await hud.hover();
+    await expect(hud).toContainText('Full Request Path');
     await expect(hud).toContainText('A→DB');
     await expect(hud).toContainText('A→C');
     await expect(hud).toContainText('C→DB');
+    await expect(hud).toContainText(/\d+ms/);
 
     // 2. Plan & Learn -> Calendar & Reminders: create event, reload, search, export .ics
     const runTag = Date.now().toString(36);

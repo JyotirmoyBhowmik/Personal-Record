@@ -80,7 +80,38 @@ const ReceiptCaptureModal = lazy(() =>
   })),
 );
 
-export const PWAInstallButton: React.FC = () => {
+const TOPBAR_TOOLTIP_CLASS =
+  'pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150 absolute right-0 top-full mt-2 z-50 whitespace-nowrap rounded-md border border-border bg-popover px-2.5 py-1.5 text-[11px] font-medium text-popover-foreground shadow-lg';
+
+const TopBarIconButton: React.FC<{
+  onClick: () => void;
+  tooltip: string;
+  ariaLabel: string;
+  ariaPressed?: boolean;
+  className?: string;
+  wrapperClassName?: string;
+  children: React.ReactNode;
+}> = ({ onClick, tooltip, ariaLabel, ariaPressed, className, wrapperClassName, children }) => (
+  <div className={cn('relative group', wrapperClassName)}>
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={ariaLabel}
+      aria-pressed={ariaPressed}
+      className={cn(
+        'inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        className,
+      )}
+    >
+      {children}
+    </button>
+    <div role="tooltip" className={TOPBAR_TOOLTIP_CLASS}>
+      {tooltip}
+    </div>
+  </div>
+);
+
+export const PWAInstallButton: React.FC<{ iconOnly?: boolean }> = ({ iconOnly = false }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const iosDialogRef = useRef<HTMLDivElement>(null);
@@ -94,6 +125,17 @@ export const PWAInstallButton: React.FC = () => {
   if (isInstalled) return null;
 
   if (isInstallable) {
+    if (iconOnly) {
+      return (
+        <TopBarIconButton
+          onClick={() => void install()}
+          tooltip="Install App — add to desktop or home screen"
+          ariaLabel="Install app"
+        >
+          <Download className="h-4 w-4" aria-hidden="true" />
+        </TopBarIconButton>
+      );
+    }
     return (
       <Button variant="outline" size="sm" onClick={() => void install()}>
         <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -105,10 +147,20 @@ export const PWAInstallButton: React.FC = () => {
   if (isIOS) {
     return (
       <>
-        <Button variant="outline" size="sm" onClick={() => setShowIOSGuide(true)}>
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-          Install iOS
-        </Button>
+        {iconOnly ? (
+          <TopBarIconButton
+            onClick={() => setShowIOSGuide(true)}
+            tooltip="Install on iOS — view Safari Add to Home Screen guide"
+            ariaLabel="Install app on iOS"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+          </TopBarIconButton>
+        ) : (
+          <Button variant="outline" size="sm" onClick={() => setShowIOSGuide(true)}>
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Install iOS
+          </Button>
+        )}
         {showIOSGuide && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
@@ -520,12 +572,12 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         )}
       >
         {/* Top bar */}
-        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-card/95 backdrop-blur-xs px-3 sm:px-4 lg:px-8">
-          <div className="flex items-center gap-2 shrink-0 min-w-0">
+        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border bg-card/95 backdrop-blur-xs px-3 sm:px-4 lg:px-6">
+          <div className="flex items-center gap-2 min-w-0 shrink overflow-hidden">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="lg:hidden inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               aria-label="Open modules navigation"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
@@ -533,7 +585,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
-              className="hidden lg:inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+              className="hidden lg:inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
               aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             >
@@ -545,7 +597,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             >
               {siteName}
             </Link>
-            <div className="hidden lg:flex items-center gap-2 text-sm min-w-0">
+            <div className="hidden lg:flex items-center gap-1.5 text-sm min-w-0 overflow-hidden">
               <Link
                 to="/"
                 className="font-display font-semibold text-foreground hover:text-primary transition-colors whitespace-nowrap shrink-0"
@@ -554,12 +606,12 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               </Link>
               {activeGroup && (
                 <>
-                  <span className="text-muted-foreground" aria-hidden="true">
+                  <span className="text-muted-foreground shrink-0" aria-hidden="true">
                     /
                   </span>
                   <Link
                     to={activeGroup.route}
-                    className="font-medium text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+                    className="font-medium text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap shrink-0"
                   >
                     {activeGroup.title}
                   </Link>
@@ -567,20 +619,20 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               )}
               {activeModule && (
                 <>
-                  <span className="text-muted-foreground" aria-hidden="true">
+                  <span className="text-muted-foreground shrink-0" aria-hidden="true">
                     /
                   </span>
-                  <span className="font-medium text-foreground truncate max-w-[220px]">
+                  <span className="font-medium text-foreground truncate min-w-0">
                     {activeModule.title}
                   </span>
                 </>
               )}
               {(location.pathname === '/admin' || location.pathname.startsWith('/admin/')) && (
                 <>
-                  <span className="text-muted-foreground" aria-hidden="true">
+                  <span className="text-muted-foreground shrink-0" aria-hidden="true">
                     /
                   </span>
-                  <span className="font-medium text-muted-foreground whitespace-nowrap">
+                  <span className="font-medium text-muted-foreground whitespace-nowrap shrink-0">
                     Admin
                   </span>
                 </>
@@ -589,115 +641,108 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           </div>
 
           {/* Inline global search field */}
-          <div className="hidden sm:flex flex-1 justify-center min-w-0 px-2">
+          <div className="hidden sm:flex flex-1 justify-center min-w-[180px] max-w-md px-1">
             <GlobalSearchInput
               inputRef={searchInputRef}
               onOpenPalette={() => setSearchOpen(true)}
             />
           </div>
 
-          {/* Right controls */}
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            <button
-              type="button"
+          {/* Right icon-only controls with instant hover tooltips */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <TopBarIconButton
               onClick={() => setSearchOpen(true)}
-              className="sm:hidden inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              aria-label="Search modules and records"
+              tooltip="Search modules & records (Ctrl+K)"
+              ariaLabel="Search modules and records"
+              wrapperClassName="sm:hidden"
             >
               <Search className="h-4 w-4" aria-hidden="true" />
-            </button>
+            </TopBarIconButton>
 
             <div className="hidden md:inline-flex">
-              <PWAInstallButton />
+              <PWAInstallButton iconOnly />
             </div>
 
             <LatencyIndicator />
             <OfflineSyncIndicator />
             <NotificationCentreButton />
 
-            <button
-              type="button"
+            <TopBarIconButton
               onClick={toggleBlurSensitiveValues}
-              aria-pressed={blurSensitiveValues}
-              title={
+              ariaPressed={blurSensitiveValues}
+              tooltip={
                 blurSensitiveValues
-                  ? 'Sensitive values blurred for screen sharing (click to reveal)'
-                  : 'Blur sensitive values for screen sharing'
+                  ? 'Sensitive values blurred — click to reveal'
+                  : 'Privacy Blur — click to mask sensitive values for screen sharing'
               }
-              aria-label={
+              ariaLabel={
                 blurSensitiveValues ? 'Show sensitive values' : 'Blur sensitive values for screen sharing'
               }
-              className={cn(
-                'inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-md border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              className={
                 blurSensitiveValues
-                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                  : 'border-border bg-background text-muted-foreground hover:text-foreground',
-              )}
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                  : undefined
+              }
             >
               {blurSensitiveValues ? (
                 <EyeOff className="h-4 w-4" aria-hidden="true" />
               ) : (
                 <Eye className="h-4 w-4" aria-hidden="true" />
               )}
-            </button>
+            </TopBarIconButton>
 
-            <button
-              type="button"
+            <TopBarIconButton
               onClick={() => setSessionsModalOpen(true)}
-              title="Active sessions & privacy controls"
-              aria-label="Active sessions and privacy controls"
-              className="hidden sm:inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              tooltip="Active Sessions — click to view devices & privacy controls"
+              ariaLabel="Active sessions and privacy controls"
+              wrapperClassName="hidden sm:inline-flex"
             >
               <Laptop className="h-4 w-4" aria-hidden="true" />
-            </button>
+            </TopBarIconButton>
 
             {level2Status.unlocked && (
-              <Button
-                variant="outline"
-                size="sm"
+              <TopBarIconButton
                 onClick={() => void lockSensitiveModules()}
-                title="Lock Level 2 sensitive modules"
-                aria-label="Lock sensitive modules"
+                tooltip="Lock Vault — click to immediately lock Level 2 sensitive modules"
+                ariaLabel="Lock sensitive modules"
+                className="border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15"
               >
-                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden md:inline">Lock Vault</span>
-              </Button>
+                <Lock className="h-4 w-4" aria-hidden="true" />
+              </TopBarIconButton>
             )}
 
-            <button
-              type="button"
+            <TopBarIconButton
               onClick={toggleTheme}
-              className="inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              tooltip={
+                theme === 'dark'
+                  ? 'Light Theme — click to switch to light mode'
+                  : 'Dark Theme — click to switch to dark mode'
+              }
+              ariaLabel={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
             >
               {theme === 'dark' ? (
                 <Sun className="h-4 w-4" aria-hidden="true" />
               ) : (
                 <Moon className="h-4 w-4" aria-hidden="true" />
               )}
-            </button>
+            </TopBarIconButton>
 
-            <Button
-              variant="outline"
-              size="sm"
+            <TopBarIconButton
               onClick={() => void lockNow()}
-              title="Lock now: revoke all sessions, purge caches, and return to /lock"
-              aria-label="Lock now and revoke all sessions"
+              tooltip="Lock Now — click to revoke all sessions, clear caches & lock"
+              ariaLabel="Lock now and revoke all sessions"
+              className="border-rose-500/35 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 hover:text-rose-700 dark:hover:text-rose-300"
             >
-              <ShieldAlert className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" aria-hidden="true" />
-              <span className="hidden xl:inline">Lock Now</span>
-            </Button>
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+            </TopBarIconButton>
 
-            <Button
-              variant="ghost"
-              size="sm"
+            <TopBarIconButton
               onClick={() => void logoutSite()}
-              title="Sign out and clear local offline cache"
-              aria-label="Sign out and clear offline cache"
+              tooltip="Sign Out — click to end session & clear local offline cache"
+              ariaLabel="Sign out and clear offline cache"
             >
-              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden xl:inline">Sign Out</span>
-            </Button>
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+            </TopBarIconButton>
           </div>
         </header>
 

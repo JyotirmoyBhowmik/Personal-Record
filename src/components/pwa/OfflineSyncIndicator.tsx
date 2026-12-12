@@ -121,45 +121,69 @@ export const OfflineSyncIndicator: React.FC = () => {
   const hasConflicts = conflicts.length > 0;
   const hasQueued = queue.length > 0;
 
+  const statusTooltip = hasConflicts
+    ? `${conflicts.length} sync conflict${conflicts.length === 1 ? '' : 's'} — click to resolve`
+    : !isOnline
+      ? hasQueued
+        ? `Offline (${queue.length} queued) — click to view queue`
+        : 'Offline — click to view sync status'
+      : hasQueued
+        ? `${queue.length} pending write${queue.length === 1 ? '' : 's'} — click to sync`
+        : 'Synced — click to view offline queue & sync status';
+
+  const badgeCount = hasConflicts ? conflicts.length : hasQueued ? queue.length : 0;
+
   return (
     <>
-      <button
-        type="button"
-        onClick={() => {
-          setOpen(true);
-          void refreshCounts();
-        }}
-        className={`inline-flex h-11 min-w-[44px] sm:min-w-0 sm:h-10 items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-          hasConflicts
-            ? 'border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-            : !isOnline || hasQueued
-              ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-              : 'border-border bg-background text-muted-foreground hover:text-foreground'
-        }`}
-        title="Sync status and offline write queue"
-        aria-label={`Sync status: ${!isOnline ? 'Offline' : hasConflicts ? `${conflicts.length} conflicts` : hasQueued ? `${queue.length} queued` : 'Synced'}`}
-      >
-        {syncing ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : hasConflicts ? (
-          <AlertTriangle className="h-3.5 w-3.5" />
-        ) : !isOnline ? (
-          <CloudOff className="h-3.5 w-3.5" />
-        ) : (
-          <Cloud className="h-3.5 w-3.5" />
-        )}
-        <span className="hidden xl:inline">
-          {hasConflicts
-            ? `${conflicts.length} Conflict${conflicts.length === 1 ? '' : 's'}`
-            : !isOnline
-              ? hasQueued
-                ? `Offline (${queue.length})`
-                : 'Offline'
-              : hasQueued
-                ? `Queued (${queue.length})`
-                : 'Synced'}
-        </span>
-      </button>
+      <div className="relative group">
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(true);
+            void refreshCounts();
+          }}
+          className={`relative inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-md border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            hasConflicts
+              ? 'border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15'
+              : !isOnline || hasQueued
+                ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
+                : 'border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+          }`}
+          aria-label={`Sync status: ${!isOnline ? 'Offline' : hasConflicts ? `${conflicts.length} conflicts` : hasQueued ? `${queue.length} queued` : 'Synced'}`}
+        >
+          {syncing ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : hasConflicts ? (
+            <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+          ) : !isOnline ? (
+            <CloudOff className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <Cloud className="h-4 w-4" aria-hidden="true" />
+          )}
+          {badgeCount > 0 ? (
+            <span
+              className={`absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold font-mono text-white ${
+                hasConflicts ? 'bg-rose-600' : 'bg-amber-600'
+              }`}
+            >
+              {badgeCount > 99 ? '99+' : badgeCount}
+            </span>
+          ) : (
+            <span
+              className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${
+                !isOnline ? 'bg-amber-500' : 'bg-emerald-500'
+              }`}
+              aria-hidden="true"
+            />
+          )}
+        </button>
+        <div
+          role="tooltip"
+          className="pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150 absolute right-0 top-full mt-2 z-50 whitespace-nowrap rounded-md border border-border bg-popover px-2.5 py-1.5 text-[11px] font-medium text-popover-foreground shadow-lg"
+        >
+          {statusTooltip}
+        </div>
+      </div>
 
       {open && (
         <div
