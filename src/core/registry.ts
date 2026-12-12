@@ -25,6 +25,7 @@ import {
   Layers,
   LayoutDashboard,
   Lock,
+  MapPin,
   Network,
   PackageSearch,
   Plane,
@@ -86,6 +87,7 @@ export type TargetGroupId =
   | 'kitchen-food'
   | 'vault-health'
   | 'plan-learn'
+  | 'life-events'
   | 'network-security'
   | 'cloud-platform'
   | 'productivity-knowledge'
@@ -207,6 +209,18 @@ export const TARGET_GROUPS: readonly TargetGroupDefinition[] = [
     accent: 'cyan',
     icon: CalendarDays,
   },
+  {
+    id: 'life-events',
+    section: 'personal',
+    slug: 'life-events',
+    route: '/personal/life-events',
+    title: 'Life Events',
+    description:
+      'Major domestic life transitions including India-only city & employer relocation planning, checklists, dependencies, and cost tracking.',
+    order: 6,
+    accent: 'indigo',
+    icon: MapPin,
+  },
 
   // PROFESSIONAL (4 groups)
   {
@@ -217,7 +231,7 @@ export const TARGET_GROUPS: readonly TargetGroupDefinition[] = [
     title: 'Network & Security',
     description:
       'Unified config & firewall/log analyzer, SSL/TLS cert & domain tracker, phishing/secrets security toolbox, IPAM & VLANs, and risk/compliance.',
-    order: 6,
+    order: 7,
     accent: 'rose',
     icon: ShieldAlert,
   },
@@ -229,7 +243,7 @@ export const TARGET_GROUPS: readonly TargetGroupDefinition[] = [
     title: 'Cloud & Platform',
     description:
       'IaC drift & FinOps budgets, unified operations (runbooks, change plans, DR tests), and homelab telemetry.',
-    order: 7,
+    order: 8,
     accent: 'cyan',
     icon: CloudCog,
   },
@@ -241,7 +255,7 @@ export const TARGET_GROUPS: readonly TargetGroupDefinition[] = [
     title: 'Productivity & Knowledge',
     description:
       'Unified AI assistant (Inbox Triage, Meeting Actions, Summarise, Rewrite), engineering knowledge base, CPE credits, and work journal.',
-    order: 8,
+    order: 9,
     accent: 'violet',
     icon: Sparkles,
   },
@@ -253,7 +267,7 @@ export const TARGET_GROUPS: readonly TargetGroupDefinition[] = [
     title: 'Business',
     description:
       'GST invoicing & quotations, appointment booking, SKU inventory, clients & projects CRM, and GST ITC business expenses.',
-    order: 9,
+    order: 10,
     accent: 'emerald',
     icon: FileSpreadsheet,
   },
@@ -883,6 +897,51 @@ export const REGISTRY: readonly RegistryEntry[] = [
     getSummary: () => delegateSummary('learn', 'Flashcard decks ready'),
     quickAdd: { label: 'Practice Cards', route: '/personal/plan-learn/learn?tab=languages' },
     sourceModuleIds: ['learn', 'language-companion', 'cert-prep', 'learn-custom-decks'],
+  },
+
+  // ===========================================================================
+  // 5b. PERSONAL -> LIFE EVENTS (1 module)
+  // ===========================================================================
+  {
+    id: 'relocation',
+    title: 'Relocation',
+    section: 'personal',
+    group: 'life-events',
+    subItems: [],
+    icon: MapPin,
+    route: '/personal/life-events/relocation',
+    legacyRoutes: ['/personal/relocation'],
+    description:
+      'India-only city & employer relocation playbook: 10-question wizard, 9-phase roadmap, anchor-date recompute, dependencies, beginner guidance, and INR cost/reimbursement tracker.',
+    keywords: [
+      'relocation',
+      'move',
+      'transfer',
+      'life events',
+      'packers',
+      'movers',
+      'epf',
+      'fnf',
+      'notice',
+      'rent',
+      'reimbursement',
+      'rto',
+    ],
+    accent: 'indigo',
+    enabled: true,
+    order: 37,
+    sensitive: isSensitiveModuleSlug('relocation'),
+    getSummary: () => delegateSummary('relocation', 'No relocation plans yet'),
+    quickAdd: { label: 'Start Relocation Wizard', route: '/personal/life-events/relocation' },
+    sourceModuleIds: [
+      'relocation',
+      'relocation-planner',
+      'move-planner',
+      'relocation-plans',
+      'relocation-tasks',
+      'relocation-costs',
+      'relocation-templates',
+    ],
   },
 
   // ===========================================================================
@@ -1580,7 +1639,7 @@ export function getRegistrySections(
     {
       section: 'personal',
       title: 'Personal',
-      description: 'Money, Home & Things, Kitchen & Food, Vault & Health, and Plan & Learn.',
+      description: 'Money, Home & Things, Kitchen & Food, Vault & Health, Plan & Learn, and Life Events.',
       groups: allGroups.filter((g) => g.group.section === 'personal'),
     },
     {

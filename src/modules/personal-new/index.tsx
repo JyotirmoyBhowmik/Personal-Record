@@ -8,6 +8,7 @@ import { VehiclesWorkspace } from './VehiclesWorkspace';
 import { HealthWorkspace } from './HealthWorkspace';
 import { TravelWorkspace } from './TravelWorkspace';
 import { PeopleOccasionsWorkspace } from './PeopleOccasionsWorkspace';
+import { RelocationWorkspace } from './RelocationWorkspace';
 
 export const InsuranceModule: React.FC = () => <InsuranceWorkspace />;
 
@@ -26,3 +27,5 @@ export const CalendarRemindersModule: React.FC = () => <CalendarRemindersWorkspa
 export const TravelModule: React.FC = () => <TravelWorkspace />;
 
 export const PeopleOccasionsModule: React.FC = () => <PeopleOccasionsWorkspace />;
+
+export const RelocationModule: React.FC = () => <RelocationWorkspace />;

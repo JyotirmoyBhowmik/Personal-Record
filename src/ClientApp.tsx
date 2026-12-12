@@ -104,6 +104,9 @@ const TravelModule = lazy(() =>
 const PeopleOccasionsModule = lazy(() =>
   import('./modules/personal-new').then((m) => ({ default: m.PeopleOccasionsModule })),
 );
+const RelocationModule = lazy(() =>
+  import('./modules/personal-new').then((m) => ({ default: m.RelocationModule })),
+);
 
 // New Professional Modules (STEP 3)
 const IpamVlanModule = lazy(() =>
@@ -237,7 +240,10 @@ export function ClientApp() {
                 <Route path="/personal/plan-learn/people-occasions" element={<PeopleOccasionsModule />} />
                 <Route path="/personal/plan-learn/learn" element={<LearnWorkspace />} />
 
-                {/* 6. Professional -> Network & Security (5 modules) */}
+                {/* 6. Personal -> Life Events (1 module) */}
+                <Route path="/personal/life-events/relocation" element={<RelocationModule />} />
+
+                {/* 7. Professional -> Network & Security (5 modules) */}
                 <Route path="/professional/network-security/config-analyzer" element={<ConfigAnalyzerWorkspace />} />
                 <Route path="/professional/network-security/cert-domain-tracker" element={<CertDomainTrackerModule />} />
                 <Route path="/professional/network-security/security-toolbox" element={<SecurityToolboxWorkspace />} />

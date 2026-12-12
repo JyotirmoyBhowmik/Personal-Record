@@ -55,8 +55,61 @@ export interface SurchargeSlab {
   ratePct: number;
 }
 
+export interface ExitSettlementReferenceData {
+  wagesClock: {
+    workingDays: number;
+    citation: string;
+    verify: boolean;
+    lastVerified: string;
+    note: string;
+    defaultCompanyPolicyDays: number;
+  };
+  gratuityClock: {
+    calendarDays: number;
+    citation: string;
+    verify: boolean;
+    lastVerified: string;
+    note: string;
+  };
+  gratuity: {
+    formulaNumerator: number;
+    formulaDivisor: number;
+    capInr: number;
+    regularMinYears: number;
+    fixedTermMinYears: number;
+    sixMonthRoundingThresholdMonths: number;
+    wageDefinitionNote: string;
+    citation: string;
+    verify: boolean;
+    lastVerified: string;
+  };
+  leaveEncashment: {
+    defaultDivisor: 26 | 30;
+    allowedDivisors: Array<26 | 30>;
+    taxExemptCapNonGovtInr: number;
+    citation: string;
+    verify: boolean;
+    lastVerified: string;
+  };
+  taxForms: {
+    fy: string;
+    form16Label: string;
+    form12bLabel: string;
+    verify: boolean;
+    lastVerified: string;
+  };
+  epfo: {
+    transferFormName: string;
+    autoTransferNote: string;
+    doNotWithdrawNote: string;
+    verify: boolean;
+    lastVerified: string;
+  };
+}
+
 export interface ReferenceDataConfig {
   verificationNotice?: string;
+  exitSettlement?: ExitSettlementReferenceData;
   taxSlabs: Array<{
     fy: string;
     regime: 'new' | 'old';
@@ -134,8 +187,66 @@ export const DEFAULT_SURCHARGE_SLABS: SurchargeSlab[] = [
   { fy: '2026-27', regime: 'old', minIncome: 50000000, maxIncome: null, ratePct: 37 },
 ];
 
+export const DEFAULT_EXIT_SETTLEMENT_REFERENCE: ExitSettlementReferenceData = {
+  wagesClock: {
+    workingDays: 2,
+    citation: 'Code on Wages, 2019 — Section 17(2)',
+    verify: true,
+    lastVerified: '2026-04-01',
+    note: 'Statutory wages-settlement timeline is 2 working days after removal/resignation; interpretation varies across employers/state rules and company F&F policies frequently specify 30–45 days.',
+    defaultCompanyPolicyDays: 45,
+  },
+  gratuityClock: {
+    calendarDays: 30,
+    citation: 'Payment of Gratuity Act, 1972 — Section 7(3) / Code on Social Security, 2020',
+    verify: true,
+    lastVerified: '2026-04-01',
+    note: 'Gratuity is payable within 30 calendar days from the date it becomes payable; simple interest applies if employer delays without statutory exemption.',
+  },
+  gratuity: {
+    formulaNumerator: 15,
+    formulaDivisor: 26,
+    capInr: 2000000,
+    regularMinYears: 5,
+    fixedTermMinYears: 1,
+    sixMonthRoundingThresholdMonths: 6,
+    wageDefinitionNote:
+      'Last drawn Basic + Dearness Allowance (DA). Under India Labour Codes wage definition, verify if allowances exceeding 50% of total remuneration are added back into Wages.',
+    citation: 'Payment of Gratuity Act, 1972 / Code on Social Security, 2020 (verify cap & notification)',
+    verify: true,
+    lastVerified: '2026-04-01',
+  },
+  leaveEncashment: {
+    defaultDivisor: 26,
+    allowedDivisors: [26, 30],
+    taxExemptCapNonGovtInr: 2500000,
+    citation: 'Income-tax Act Section 10(10AA) / corresponding Income-tax Act, 2025 provision (verify)',
+    verify: true,
+    lastVerified: '2026-04-01',
+  },
+  taxForms: {
+    fy: '2026-27',
+    form16Label:
+      'Form 16 (Income-tax Act, 1961) / Annual Salary TDS Certificate (Income-tax Act, 2025 — verify notified form number for FY 2026-27)',
+    form12bLabel:
+      'Form 12B / Previous-Employer Salary & TDS Details Statement (verify notified form under Income-tax Act, 2025)',
+    verify: true,
+    lastVerified: '2026-04-01',
+  },
+  epfo: {
+    transferFormName: 'Form 13 (EPFO Unified Member Portal)',
+    autoTransferNote:
+      'Automatic EPF transfer may trigger when Aadhaar-verified UAN and employer Date of Exit match; always verify passbook credit on the EPFO Member Portal.',
+    doNotWithdrawNote:
+      'Do not withdraw your EPF balance if continuing employment: withdrawal before 5 years of continuous service makes the payout taxable and breaks compounding and EPS service continuity.',
+    verify: true,
+    lastVerified: '2026-04-01',
+  },
+};
+
 export const DEFAULT_REFERENCE_DATA: ReferenceDataConfig = {
   verificationNotice: 'Verify with the Income Tax Department (incometaxindia.gov.in)',
+  exitSettlement: DEFAULT_EXIT_SETTLEMENT_REFERENCE,
   taxSlabs: [
     // FY 2025-26 (Union Budget 2025)
     { fy: '2025-26', regime: 'new', minIncome: 0, maxIncome: 400000, ratePct: 0 },

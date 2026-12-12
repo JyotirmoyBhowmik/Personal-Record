@@ -72,6 +72,8 @@ const CORE_PROTECTED_API_AND_ASSETS = [
   '/api/check-cert',
   '/api/notify',
   '/api/portfolio-nav',
+  '/api/relocation',
+  '/api/relocation/exit',
   '/manifest.webmanifest',
   '/sw.js',
   '/_next/static/chunks/main.js',

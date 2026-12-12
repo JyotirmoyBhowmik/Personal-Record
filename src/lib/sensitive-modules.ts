@@ -41,6 +41,10 @@ export const MODULE_ID_ALIASES: Readonly<Record<string, string>> = {
   'language-companion': 'learn',
   'cert-prep': 'learn',
   learn: 'learn',
+  // Life Events
+  relocation: 'relocation',
+  'relocation-planner': 'relocation',
+  'move-planner': 'relocation',
   // Professional Network & Security merges
   'firewall-reviewer': 'config-analyzer',
   'config-log-analyzer': 'config-analyzer',
@@ -116,6 +120,15 @@ export const DEFAULT_SENSITIVE_MODULE_IDS = new Set<string>([
   'travel',
   'travel-itinerary',
   'travel-packing',
+  // Life Events (Relocation — settlement, pay, housing agreements, KYC)
+  'relocation',
+  'relocation-plans',
+  'relocation-templates',
+  'relocation-tasks',
+  'relocation-costs',
+  'relocation-exit-plans',
+  'relocation-handover-items',
+  'relocation-fnf-items',
   // Network, Security & Infrastructure
   'config-analyzer',
   'security-toolbox',
@@ -141,7 +154,7 @@ export const DEFAULT_SENSITIVE_MODULE_IDS = new Set<string>([
 ]);
 
 const SENSITIVE_DOMAIN_PATTERN =
-  /(?:^|[-_])(id|ids|identity|passport|license|aadhaar|pan|vault|secret|secrets|finance|financial|tax|tds|bank|card|cards|portfolio|investment|investments|insurance|loan|loans|net-worth|income|payslip|payslips|vehicle|vehicles|travel|ledger|network|firewall|vlan|ipam|risk|compliance|homelab|vpn|dns|health|medical|clinical|prescription|business-expense|business-expenses)(?:$|[-_])/i;
+  /(?:^|[-_])(id|ids|identity|passport|license|aadhaar|pan|vault|secret|secrets|finance|financial|tax|tds|bank|card|cards|portfolio|investment|investments|insurance|loan|loans|net-worth|income|payslip|payslips|vehicle|vehicles|travel|relocation|ledger|network|firewall|vlan|ipam|risk|compliance|homelab|vpn|dns|health|medical|clinical|prescription|business-expense|business-expenses)(?:$|[-_])/i;
 
 const SUBSLUG_TO_CANONICAL_MODULE: Record<string, string> = {
   ...MODULE_ID_ALIASES,
@@ -196,6 +209,14 @@ const SUBSLUG_TO_CANONICAL_MODULE: Record<string, string> = {
   'learn-custom-decks': 'learn',
   'learn-custom-cards': 'learn',
   'cert-prep-flashcards': 'learn',
+  // Life Events
+  'relocation-plans': 'relocation',
+  'relocation-templates': 'relocation',
+  'relocation-tasks': 'relocation',
+  'relocation-costs': 'relocation',
+  'relocation-exit-plans': 'relocation',
+  'relocation-handover-items': 'relocation',
+  'relocation-fnf-items': 'relocation',
   // Professional
   'ipam-sites': 'ipam-vlan',
   'ipam-supernets': 'ipam-vlan',

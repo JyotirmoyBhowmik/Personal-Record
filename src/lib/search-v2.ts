@@ -146,6 +146,26 @@ const SERVER_SEARCH_SOURCES: SearchTableSource[] = [
     routeBase: '/personal/vault-health/vault',
     sensitive: true,
   },
+  {
+    moduleId: 'relocation',
+    moduleTitle: 'Relocation Plans',
+    tableName: 'relocation_plans',
+    titleCol: 'title',
+    subtitleCol: "coalesce(origin_city, '') || ' → ' || coalesce(dest_city, '') || ' · ' || coalesce(status, 'planning')",
+    dateCol: 'coalesce(joining_date::text, move_out_date::text, updated_at::text)',
+    routeBase: '/personal/life-events/relocation',
+    sensitive: true,
+  },
+  {
+    moduleId: 'relocation',
+    moduleTitle: 'Relocation Tasks',
+    tableName: 'relocation_tasks',
+    titleCol: 'title',
+    subtitleCol: "'Phase ' || coalesce(phase::text, '0') || ' · ' || coalesce(status, 'todo') || ' · ' || coalesce(owner, 'me')",
+    dateCol: 'coalesce(due_date::text, updated_at::text)',
+    routeBase: '/personal/life-events/relocation',
+    sensitive: true,
+  },
 ];
 
 export async function executeServerSearchV2(params: {

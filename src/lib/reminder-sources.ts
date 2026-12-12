@@ -10,7 +10,14 @@ import {
 import { executeSql } from '../db';
 import { ensureDatabaseMigrated } from '../db/migrate';
 import { getResolvedSetting } from './admin-settings';
-import { DEFAULT_ALERT_RULES, type AlertRulesConfig } from './admin-types';
+import { DEFAULT_ALERT_RULES, DEFAULT_EXIT_SETTLEMENT_REFERENCE, type AlertRulesConfig } from './admin-types';
+import { addDaysIso } from './relocation-engine';
+import {
+  computeExitClocks,
+  type ClockAStartMode,
+  type ExitTaxDocumentItem,
+  type InsuranceBenefitsState,
+} from './relocation-exit-engine';
 import { isSensitiveModuleSlug, type ModuleOverrideEntry } from './sensitive-modules';
 
 /**
@@ -1213,6 +1220,204 @@ function createPersonalExtensionSources(): ReminderSource[] {
         });
       },
     },
+
+    // 19b. Relocation — Exit & Settlement (Notice, LWD, Two Clocks, Handover, Documents, Insurance Gap) — Level 2
+    {
+      id: 'relocation-exit-settlement',
+      label: 'Relocation Exit & Settlement',
+      sourceModule: 'relocation',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const todayIso = toDateOnly(now);
+        const items: ReminderItem[] = [];
+
+        const [exitRes, handoverRes] = await Promise.all([
+          executeSql<{
+            id: string;
+            plan_id: string;
+            plan_title: string;
+            resignation_letter_date: string | null;
+            last_working_day: string | null;
+            relieving_date: string | null;
+            company_fnf_policy_days: number;
+            clock_a_start_mode: string;
+            clock_a_custom_start: string | null;
+            gratuity_payable_date: string | null;
+            tax_documents: ExitTaxDocumentItem[] | null;
+            insurance_benefits: Partial<InsuranceBenefitsState> | null;
+          }>(
+            `select e.id::text, e.plan_id::text, p.title as plan_title,
+                    e.resignation_letter_date::text, e.last_working_day::text, e.relieving_date::text,
+                    e.company_fnf_policy_days, e.clock_a_start_mode, e.clock_a_custom_start::text,
+                    e.gratuity_payable_date::text, e.tax_documents, e.insurance_benefits
+             from relocation_exit_plans e
+             join relocation_plans p on p.id = e.plan_id
+             where e.archived_at is null and p.archived_at is null and p.status <> 'archived'`,
+          ),
+          executeSql<{
+            id: string;
+            plan_id: string;
+            title: string;
+            receiver_name: string;
+            status: string;
+            due_date: string;
+          }>(
+            `select h.id::text, h.plan_id::text, h.title, h.receiver_name, h.status, h.due_date::text
+             from relocation_handover_items h
+             join relocation_plans p on p.id = h.plan_id
+             where h.archived_at is null and p.archived_at is null
+               and h.status not in ('handed_over', 'verified')
+               and h.due_date is not null and h.due_date <= $1::date`,
+            [range.to.slice(0, 10)],
+          ),
+        ]);
+
+        const pushMilestone = (
+          recordId: string,
+          title: string,
+          dateStr: string | null | undefined,
+          kind: ReminderKind,
+          leadDays = 7,
+          status = 'pending',
+          actionTarget = 'relocation_exit_plans',
+        ) => {
+          if (!dateStr) return;
+          const clean = dateStr.slice(0, 10);
+          const check = isWithinRange(clean, range, now);
+          if (!check.include) return;
+          items.push({
+            sourceModule: 'relocation',
+            sourceLabel: 'Relocation Exit & Settlement',
+            sourceId: 'relocation-exit-settlement',
+            recordId,
+            title,
+            date: clean,
+            kind,
+            severity: computeSeverity(check.daysUntil, leadDays),
+            deepLink: `/personal/life-events/relocation?tab=exit`,
+            overdue: check.overdue,
+            daysUntil: check.daysUntil,
+            status,
+            sensitive: true,
+            actionTarget,
+          });
+        };
+
+        for (const row of exitRes.rows) {
+          const prefix = `Exit (${row.plan_title})`;
+          pushMilestone(
+            `${row.id}:notice`,
+            `${prefix}: Resignation / Transfer Notice Date`,
+            row.resignation_letter_date,
+            'due',
+            7,
+          );
+          pushMilestone(
+            `${row.id}:lwd`,
+            `${prefix}: Last Working Day`,
+            row.last_working_day,
+            'due',
+            14,
+          );
+          pushMilestone(
+            `${row.id}:relieving`,
+            `${prefix}: Relieving Date`,
+            row.relieving_date,
+            'due',
+            7,
+          );
+
+          const clocks = computeExitClocks(
+            {
+              lastWorkingDay: row.last_working_day ? row.last_working_day.slice(0, 10) : null,
+              relievingDate: row.relieving_date ? row.relieving_date.slice(0, 10) : null,
+              clockAStartMode: (row.clock_a_start_mode as ClockAStartMode) || 'last_working_day',
+              clockACustomStart: row.clock_a_custom_start
+                ? row.clock_a_custom_start.slice(0, 10)
+                : null,
+              gratuityPayableDate: row.gratuity_payable_date
+                ? row.gratuity_payable_date.slice(0, 10)
+                : null,
+              companyFnfPolicyDays: Number(row.company_fnf_policy_days ?? 45),
+            },
+            todayIso,
+            DEFAULT_EXIT_SETTLEMENT_REFERENCE,
+          );
+
+          pushMilestone(
+            `${row.id}:clock-a`,
+            `${prefix}: Clock A — Statutory Wages Due (Code on Wages s.17(2))`,
+            clocks.clockA.dueDate,
+            'due',
+            3,
+          );
+          pushMilestone(
+            `${row.id}:clock-a-policy`,
+            `${prefix}: Company Stated F&F Policy Deadline`,
+            clocks.clockA.companyPolicyDueDate ?? null,
+            'due',
+            7,
+          );
+          pushMilestone(
+            `${row.id}:clock-b`,
+            `${prefix}: Clock B — Gratuity 30-Day Statutory Window`,
+            clocks.clockB.dueDate,
+            'due',
+            7,
+          );
+
+          // Missing Exit & Tax Documents
+          const lwdBase = row.last_working_day ? row.last_working_day.slice(0, 10) : null;
+          if (lwdBase && Array.isArray(row.tax_documents)) {
+            for (const doc of row.tax_documents) {
+              if (!doc || doc.status === 'received_in_vault') continue;
+              const docDue = addDaysIso(lwdBase, Number(doc.dueAfterLwdDays ?? 14));
+              pushMilestone(
+                `${row.id}:doc:${doc.key}`,
+                `${prefix}: Collect ${doc.label}`,
+                docDue,
+                'expiry',
+                7,
+                doc.status || 'missing',
+              );
+            }
+          }
+
+          // Insurance gap cover & new employer enrolment deadlines
+          if (row.insurance_benefits && typeof row.insurance_benefits === 'object') {
+            pushMilestone(
+              `${row.id}:ins-health-end`,
+              `${prefix}: Group Health Cover Ends (Arrange Gap Cover)`,
+              row.insurance_benefits.groupHealthEndDate,
+              'expiry',
+              14,
+            );
+            pushMilestone(
+              `${row.id}:ins-new-enrol`,
+              `${prefix}: New Employer Insurance Enrolment Deadline`,
+              row.insurance_benefits.newEmployerEnrolmentDeadline,
+              'due',
+              7,
+            );
+          }
+        }
+
+        for (const h of handoverRes.rows) {
+          pushMilestone(
+            h.id,
+            `Handover: ${h.title}${h.receiver_name ? ` → ${h.receiver_name}` : ''}`,
+            h.due_date,
+            'due',
+            5,
+            h.status,
+            'relocation_handover_items',
+          );
+        }
+
+        return items;
+      },
+    },
   ];
 }
 
@@ -1409,6 +1614,7 @@ export function ensureBuiltinReminderSourcesRegistered(): void {
       BUILTIN_REMINDER_SOURCE_IDS.every((id) => existing.has(id)) &&
       existing.has('health-reminders') &&
       existing.has('travel-trips') &&
+      existing.has('relocation-exit-settlement') &&
       existing.has('risk-overdue') &&
       existing.has('cert-renewals') &&
       existing.has('finops-budgets')
@@ -1506,6 +1712,10 @@ export async function aggregateReminders(
             ...item,
             sourceId: item.sourceId || source.id,
             sourceLabel: item.sourceLabel || source.label,
+            title:
+              locked && source.id === 'relocation-exit-settlement'
+                ? 'Exit & Settlement reminder (Level 2 locked)'
+                : item.title,
             daysUntil: dUntil,
             overdue: dUntil < 0,
             advanceNoticeDays: leadDays,
@@ -2186,6 +2396,21 @@ export async function applyReminderAction(input: ReminderActionInput): Promise<{
         [recordId],
       );
       return { ok: res.rowCount > 0, updatedTable: 'finops_budgets' };
+    }
+
+    case 'relocation_handover_items': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update relocation_handover_items set status = 'handed_over', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'relocation_handover_items' };
+      }
+      const res = await executeSql(
+        `update relocation_handover_items set due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'relocation_handover_items', newDate: snoozeDate };
     }
 
     default:

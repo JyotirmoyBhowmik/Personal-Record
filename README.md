@@ -1,6 +1,6 @@
 # Personal-Record (`personal.jyotirmoyb.com`)
 
-**Personal-Record** is an India-first, mobile-first Personal & Professional Command Center built with Next.js App Router (TypeScript), Neon Serverless PostgreSQL, Tailwind CSS v4, and a hardened zero-trust authentication gate. It consolidates **32 specialized modules** across **10 groups** (6 Personal + 4 Professional) into a single encrypted, self-contained workspace.
+**Personal-Record** is an India-first, mobile-first Personal & Professional Command Center built with Next.js App Router (TypeScript), Neon Serverless PostgreSQL, Tailwind CSS v4, and a hardened zero-trust authentication gate. It consolidates **37 specialized modules** across **10 groups** (6 Personal including Life Events + 4 Professional) into a single encrypted, self-contained workspace.
 
 ---
 
@@ -28,11 +28,13 @@
 │   ├── error.tsx                     # Stack-trace-free error boundary
 │   └── not-found.tsx                 # Clean 404 screen
 ├── db/
-│   ├── migrations/                   # 20 versioned SQL migrations (0001_foundation.sql .. 0020_professional_business_ext.sql)
+│   ├── migrations/                   # Versioned SQL migrations (0001_foundation.sql .. 0049_relocation_life_events.sql)
 │   └── schema.sql                    # Canonical consolidated PostgreSQL schema
 ├── docs/
 │   ├── FINAL_REPORT.md               # Go-Live handover report, known limits, & next improvements
-│   ├── MODULES.md                    # Complete 32-module inventory & persistence matrix
+│   ├── MERGE-RULES.md                # Registry, routing, security gate, and PR merge rules
+│   ├── MODULES.md                    # Complete module inventory & persistence matrix
+│   ├── RELOCATION-RULES.md           # Life Events -> Relocation scope, safety, Level-2 & data minimisation rules
 │   ├── RUNBOOK.md                    # Production deployment, password rotation, subnet unlock, backup restore
 │   ├── SECURITY.md                   # Threat model, gate architecture, SSRF, CSP, & encryption details
 │   ├── personal/                     # Group docs: MONEY, HOME, KITCHEN_FOOD, WARDROBE_THINGS, VAULT, LEARN_AI
@@ -109,7 +111,9 @@ Configure the following environment variable **names** in Vercel (**Production**
 
 - **Operations & Go-Live Runbook:** [`docs/RUNBOOK.md`](./docs/RUNBOOK.md)
 - **Security Architecture & Threat Model:** [`docs/SECURITY.md`](./docs/SECURITY.md)
-- **32-Module Inventory & Data Matrix:** [`docs/MODULES.md`](./docs/MODULES.md)
+- **Merge & Architecture Rules:** [`docs/MERGE-RULES.md`](./docs/MERGE-RULES.md)
+- **Life Events — Relocation Rules (India-only, Level 2):** [`docs/RELOCATION-RULES.md`](./docs/RELOCATION-RULES.md)
+- **Module Inventory & Data Matrix:** [`docs/MODULES.md`](./docs/MODULES.md)
 - **Final Go-Live Handover Report:** [`docs/FINAL_REPORT.md`](./docs/FINAL_REPORT.md)
 - **Personal Module Documentation:**
   - [`docs/personal/MONEY.md`](./docs/personal/MONEY.md)

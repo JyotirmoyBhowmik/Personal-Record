@@ -139,4 +139,127 @@ export const FinopsCostImportSchema = z.object({
   daysInMonth: z.coerce.number().int().min(28).max(31).optional(),
 });
 
+const IsoDateNullableSchema = z
+  .union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date format'), z.literal(''), z.null()])
+  .optional()
+  .transform((v) => (v && v.trim() ? v.trim() : null));
+
+export const RelocationScenarioSchema = z.object({
+  employer_change: z.boolean().default(false),
+  legal_entity_change: z.boolean().default(false),
+  household_size: z.coerce.number().int().min(1).max(20).default(1),
+  has_children_school: z.boolean().default(false),
+  has_elders: z.boolean().default(false),
+  has_pets: z.boolean().default(false),
+  owns_vehicle: z.boolean().default(false),
+  owns_or_rents_old_home: z.enum(['rent', 'own', 'family']).default('rent'),
+  destination_mode: z.enum(['company_housing', 'rent', 'own', 'temporary_first']).default('rent'),
+  household_goods: z.enum(['full', 'partial', 'fresh_start']).default('partial'),
+  company_relocation_policy: z.enum(['none', 'lump_sum', 'actuals']).default('none'),
+});
+
+export const RelocationAnchorsSchema = z.object({
+  decision_on: IsoDateNullableSchema,
+  notice_given_on: IsoDateNullableSchema,
+  last_working_day: IsoDateNullableSchema,
+  relieving_date: IsoDateNullableSchema,
+  move_out_date: IsoDateNullableSchema,
+  move_in_date: IsoDateNullableSchema,
+  joining_date: IsoDateNullableSchema,
+});
+
+export const RelocationGeneratePlanSchema = z.object({
+  action: z.literal('generate_plan'),
+  title: z.string().trim().min(1, 'Plan title is required').max(200),
+  status: z.enum(['planning', 'in_progress', 'done', 'archived']).default('planning'),
+  origin_city: z.string().trim().max(120).default(''),
+  origin_state: z.string().trim().max(120).default(''),
+  dest_city: z.string().trim().max(120).default(''),
+  dest_state: z.string().trim().max(120).default(''),
+  scenario: RelocationScenarioSchema,
+  anchors: RelocationAnchorsSchema.default({
+    decision_on: null,
+    notice_given_on: null,
+    last_working_day: null,
+    relieving_date: null,
+    move_out_date: null,
+    move_in_date: null,
+    joining_date: null,
+  }),
+  budget_total: z.coerce.number().min(0).max(1_000_000_000).default(0),
+  notes: z.string().max(4000).default(''),
+});
+
+export const RelocationRecomputeSchema = z.object({
+  action: z.enum(['recompute_preview', 'recompute_apply']),
+  planId: z.string().uuid(),
+  anchors: RelocationAnchorsSchema,
+  title: z.string().trim().min(1).max(200).optional(),
+  origin_city: z.string().trim().max(120).optional(),
+  origin_state: z.string().trim().max(120).optional(),
+  dest_city: z.string().trim().max(120).optional(),
+  dest_state: z.string().trim().max(120).optional(),
+  budget_total: z.coerce.number().min(0).max(1_000_000_000).optional(),
+  scenario: RelocationScenarioSchema.optional(),
+  notes: z.string().max(4000).optional(),
+});
+
+export const RelocationCreateTaskSchema = z.object({
+  action: z.literal('create_task'),
+  planId: z.string().uuid(),
+  phase: z.coerce.number().int().min(0).max(8),
+  title: z.string().trim().min(1).max(300),
+  why: z.string().max(2000).default(''),
+  owner: z.enum(['me', 'family', 'hr', 'landlord', 'mover', 'other']).default('me'),
+  due_date: IsoDateNullableSchema,
+  due_anchor: z.string().max(64).nullable().optional(),
+  due_offset_days: z.coerce.number().int().min(-365).max(730).default(0),
+  risk_level: z.enum(['low', 'medium', 'high']).default('medium'),
+  est_cost: z.coerce.number().min(0).default(0),
+  depends_on: z.array(z.string().uuid()).max(50).default([]),
+  notes: z.string().max(4000).default(''),
+});
+
+export const RelocationBulkStatusSchema = z.object({
+  action: z.literal('bulk_status'),
+  planId: z.string().uuid(),
+  taskIds: z.array(z.string().uuid()).min(1).max(200),
+  status: z.enum(['todo', 'doing', 'blocked', 'done', 'skipped']),
+  blocked_reason: z.string().max(500).optional(),
+  override_reason: z.string().max(500).optional(),
+});
+
+export const RelocationReorderTasksSchema = z.object({
+  action: z.literal('reorder_tasks'),
+  planId: z.string().uuid(),
+  orderedTaskIds: z.array(z.string().uuid()).min(1).max(500),
+});
+
+export const RelocationCreateCostSchema = z.object({
+  action: z.literal('create_cost'),
+  planId: z.string().uuid(),
+  category: z.string().trim().min(1).max(80).default('moving'),
+  item: z.string().trim().min(1).max(240),
+  estimate: z.coerce.number().min(0).default(0),
+  actual: z.coerce.number().min(0).default(0),
+  paid_on: IsoDateNullableSchema,
+  who_pays: z.enum(['self', 'employer', 'shared']).default('self'),
+  reimbursable: z.boolean().default(false),
+  claim_status: z
+    .enum(['not_applicable', 'draft', 'submitted', 'approved', 'reimbursed', 'rejected'])
+    .default('not_applicable'),
+  claim_deadline: IsoDateNullableSchema,
+  reimbursed_on: IsoDateNullableSchema,
+  receipt_ref: z.string().max(300).default(''),
+  notes: z.string().max(2000).default(''),
+});
+
+export const RelocationImportBundleSchema = z.object({
+  action: z.literal('import_bundle'),
+  plan: z.record(z.string(), z.unknown()),
+  tasks: z.array(z.record(z.string(), z.unknown())).max(1000).default([]),
+  costs: z.array(z.record(z.string(), z.unknown())).max(1000).default([]),
+});
+
+
 

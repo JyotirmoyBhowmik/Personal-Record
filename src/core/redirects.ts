@@ -61,6 +61,11 @@ export const LEGACY_ROUTE_REDIRECTS: Readonly<Record<string, string>> = {
   '/professional/productivity-ai/cert-prep': '/personal/plan-learn/learn?tab=certifications',
 
   // ---------------------------------------------------------------------------
+  // Personal -> Life Events (Relocation)
+  // ---------------------------------------------------------------------------
+  '/personal/relocation': '/personal/life-events/relocation',
+
+  // ---------------------------------------------------------------------------
   // Professional -> Network & Security
   // ---------------------------------------------------------------------------
   '/professional/firewall-reviewer': '/professional/network-security/config-analyzer?tab=firewall',

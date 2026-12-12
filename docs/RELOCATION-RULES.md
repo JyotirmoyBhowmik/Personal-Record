@@ -1,0 +1,109 @@
+# Relocation Module Rules (`docs/RELOCATION-RULES.md`)
+
+This document defines the scope, safety guardrails, access controls, data minimisation rules, phase architecture, and anchor-date contract for the **Life Events -> Relocation** module in **Personal-Record**.
+
+---
+
+## 1. Scope & Geographic Boundary
+
+- **India Only, Location-Neutral:** Origin and destination locations are entered as free-text **City** paired with a **State / Union Territory** chosen from the official 28 States + 8 Union Territories of India list.
+- **No Cross-Border Features:** Visas, work permits, forex/LRS, FEMA non-resident taxation, international shipping, and foreign social security are explicitly out of scope.
+- **Module Placement:**
+  - Group: `life-events` (**Life Events**, `/personal/life-events`, Personal section)
+  - Canonical Route: `/personal/life-events/relocation`
+  - Legacy One-Hop Redirect: `/personal/relocation` -> `/personal/life-events/relocation`
+  - Alias IDs: `relocation`, `relocation-planner`, `move-planner`, `relocation-plans`, `relocation-tasks`, `relocation-costs`, `relocation-templates`
+
+---
+
+## 2. Safety & Guidance Wording (Not Legal or Tax Advice)
+
+- Every workspace banner, wizard screen, and task detail view MUST clearly state:
+  > **Guidance only — not legal, HR, or tax advice.** Rules, statutory limits, and deadlines are loaded from versioned reference templates (`relocation_templates`) with their source and `last_verified` date. Verify current employer policy and official government portals before acting.
+- **No Hard-Coded Rules or Deadlines:** Statutory thresholds (e.g., EPF transfer windows, HRA exemption rules, RTO re-registration windows, notice periods, GST/TDS treatment) MUST reside in versioned `relocation_templates` rows with `source`, `version`, and `last_verified` — never hard-coded as static prose in UI components.
+- **Verified Official Links Only:** Task detail views may display `official_link` **only when `link_verified === true`**. Unverified links are never rendered as clickable links.
+
+---
+
+## 3. Access Levels & Security Posture
+
+Following `docs/MERGE-RULES.md`:
+
+- **Level 2 Sensitive by Default (`sensitive: true`):**
+  - Relocation plans store employment settlement details, pay/reimbursement claims, housing agreements, landlord terms, and KYC address-update checklists.
+  - All API routes (`/api/relocation`, `/api/relocation-plans`, `/api/relocation-templates`, `/api/relocation-tasks`, `/api/relocation-costs`) enforce Level 1 site session + Level 2 sensitive unlock (5-minute idle window), CSRF double-submit verification on mutations, database rate limiting, Zod validation, and `audit_log` entries.
+  - Level 3 Admin elevation is required for `/api/*/export` bulk exports and full encrypted backups.
+- **No Local Plaintext Storage:** Relocation records MUST NOT be cached in browser IndexedDB (`db.*`), `localStorage`, or `sessionStorage`.
+
+---
+
+## 4. Data Minimisation Rules
+
+- **Last 4 Digits Only for IDs:** Any ID number recorded in relocation notes, task metadata, or cost references (Aadhaar, PAN, UAN, Passport, Voter ID, Driving Licence, Bank Account, Policy Number) MUST be minimised to **last 4 digits only** (e.g., `XXXX-1234`). Full raw ID numbers are rejected or redacted on write.
+- **Vault-Linked Documents Only:** Agreements (offer letter, relieving letter, rent agreement, Form 16, NOC, moving receipts, insurance policies) live encrypted inside **Vault** (`/personal/vault-health/vault`) and are referenced from `relocation_tasks.evidence_links` or `relocation_costs.receipt_ref` by record ID/link — **never duplicated or stored raw** inside relocation tables.
+
+---
+
+## 5. Canonical Phases (Fixed Order 0–8)
+
+| Phase | Title | Focus |
+| :---: | :--- | :--- |
+| **0** | Decide and negotiate | Offer comparison, relocation policy negotiation, budget envelope, household alignment |
+| **1** | Notice and handover | Formal resignation/transfer notice, KT plan, asset return, relieving letter prep |
+| **2** | Housing (exit old home, find new) | Landlord notice, deposit recovery, society NOC, destination shortlisting & rent agreement |
+| **3** | Money and legal (F&F, PF, tax, insurance) | Full & Final settlement, EPF/UAN transfer, Form 12B/16, HRA receipts, insurance continuity |
+| **4** | Move logistics | Packers & movers quotes, transit insurance, vehicle transport/NOC, declutter & inventory |
+| **5** | Travel and temporary stay | Travel bookings, transit bag/documents, interim accommodation, pet/elder travel comfort |
+| **6** | Arrival and setup | Society onboarding, utilities/broadband/gas/water, domestic help, local clinics/schools |
+| **7** | Joining and access | Day-1 onboarding, payroll/bank/tax declarations, corporate ID/laptop, reimbursement claims |
+| **8** | Settle in (30, 60, 90 days) | Aadhaar/bank/insurance address updates, RTO/FASTag updates, 30/60/90-day settlement audit |
+
+---
+
+## 6. Anchor Dates & Recompute Contract
+
+Every relocation plan tracks seven optional anchor dates (ISO `YYYY-MM-DD`, nullable when not yet known):
+
+1. `decision_on` — Date the move/offer decision is finalised
+2. `notice_given_on` — Date resignation or transfer notice is submitted
+3. `last_working_day` — Final working day at the outgoing employer/office
+4. `relieving_date` — Formal relieving/exit documentation date
+5. `move_out_date` — Date household vacates the origin home
+6. `move_in_date` — Date household moves into the destination home
+7. `joining_date` — Start date at the destination office/employer
+
+**Recompute Rules:**
+- Each task inherits `due_anchor` and `due_offset_days` (negative = before anchor, positive = after anchor).
+- If the referenced anchor date is unknown (`null`), `due_date` stays `null` (shown as "Pending anchor").
+- When any anchor date changes on a plan:
+  1. Only tasks **not yet started** (`status === 'todo'`) are eligible for date recalculation. Tasks in `doing`, `blocked`, `done`, or `skipped` keep their existing dates.
+  2. The server computes a **before-and-after diff** of every affected task and presents it to the user.
+  3. Dates are persisted **only after explicit user confirmation**.
+
+---
+
+## 7. Dependencies & Override Guard
+
+- Tasks can declare `depends_on` (UUID array referencing sibling tasks in the same plan).
+- Cycles are strictly prohibited (`detectDependencyCycles` rejects circular edges on creation and update).
+- A task **cannot** move to `status = 'doing'` while any upstream dependency is open (`status` not in `done`, `skipped`) **unless** the user provides an explicit non-empty `override_reason`, which is persisted on the task and recorded in the audit log.
+
+---
+
+## 8. Readiness Score Formula
+
+Each phase's readiness score is transparent and explained inline:
+
+- **Completion %:** `round(((done + skipped) / total) * 100)` (or `100%` if a phase has 0 applicable tasks).
+- **What counts:** Tasks marked `done` or `skipped` count toward phase completion; `blocked` tasks and overdue `high`-risk open tasks are flagged separately so a high percentage never hides critical blockers.
+
+---
+
+## 9. Exit & Settlement Tab Rules (Level 2 Sensitive)
+
+- **Access Control:** `/api/relocation/exit` and all exit/handover/F&F tables (`relocation_exit_plans`, `relocation_handover_items`, `relocation_fnf_items`) require Level 1 authentication, Level 2 sensitive unlock (5-minute idle lock), and CSRF double-submit verification on writes.
+- **Statutory Reference Data (Never Hard-Coded):** Both F&F clocks (Code on Wages Section 17(2) 2 working days; Gratuity 30 calendar days), Gratuity formula constants (`15/26`, ₹20L cap, 6-month rounding rule, 5-year regular / 1-year fixed-term eligibility), Leave Encashment divisors (`26` or `30`), Form 16 / Form 12B labels (including Income-tax Act, 2025 verification notices), and EPFO Form 13 notes are loaded from `ReferenceDataConfig.exitSettlement` and flagged **Verify**.
+- **Decimal Precision:** All financial calculators (Gratuity, Leave Encashment, Notice Shortfall, Pro-Rata Salary, Pro-Rata Variable, Relocation Clawback, and F&F Statement Reconciliation) use `Decimal.js` arithmetic with half-up rounding to paise (`0.01`).
+- **Escalation Drafts & AI Redaction:** Escalation helpers produce editable drafts only (never auto-sent). Optional AI polish calls `/api/ai` with PII redaction enabled per Admin AI Governance.
+- **Data Minimisation:** UAN, PAN, Aadhaar, policy numbers, and claim references store **last 4 digits only** (`XXXX-1234`); F&F statements, relieving letters, and Form 16 live as encrypted Vault documents or encrypted Level-2 attachments, never duplicated as plaintext.
+

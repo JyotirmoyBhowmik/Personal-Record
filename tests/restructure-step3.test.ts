@@ -176,8 +176,8 @@ describe('STEP 3 Restructure — Merge Migrations, Freeze Triggers, Access Level
 
   it('verifies aliases, Level 2 sensitive defaults, backup schema v4, one-hop redirects, and dynamic verify-gate', async () => {
     expect(BACKUP_SCHEMA_VERSION).toBe(4);
-    expect(TARGET_GROUPS).toHaveLength(9);
-    expect(REGISTRY).toHaveLength(36);
+    expect(TARGET_GROUPS).toHaveLength(10);
+    expect(REGISTRY).toHaveLength(37);
 
     // Old ID -> new canonical ID aliases
     expect(resolveCanonicalModuleId('fd-sip-ladder')).toBe('investments');
@@ -224,6 +224,7 @@ describe('STEP 3 Restructure — Merge Migrations, Freeze Triggers, Access Level
       'operations',
       'business-expenses',
       'gst-invoice',
+      'relocation',
     ];
     for (const slug of expectedL2) {
       expect(isSensitiveModuleSlug(slug)).toBe(true);

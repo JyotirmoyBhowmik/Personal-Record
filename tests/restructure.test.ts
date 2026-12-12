@@ -48,8 +48,8 @@ import { SESSION_COOKIE_NAME, signSessionToken } from '../src/lib/auth-token';
 import { isPasswordGateEnforced, proxy } from '../proxy';
 
 describe('Target IA Central Registry (src/core/registry.ts)', () => {
-  it('defines the 9 target groups across Personal (5) and Professional (4) sections', () => {
-    expect(TARGET_GROUPS).toHaveLength(9);
+  it('defines the 10 target groups across Personal (6) and Professional (4) sections', () => {
+    expect(TARGET_GROUPS).toHaveLength(10);
     const personalGroups = TARGET_GROUPS.filter((g) => g.section === 'personal').map((g) => g.id);
     const professionalGroups = TARGET_GROUPS.filter((g) => g.section === 'professional').map(
       (g) => g.id,
@@ -61,6 +61,7 @@ describe('Target IA Central Registry (src/core/registry.ts)', () => {
       'kitchen-food',
       'vault-health',
       'plan-learn',
+      'life-events',
     ]);
     expect(professionalGroups).toEqual([
       'network-security',
@@ -70,8 +71,8 @@ describe('Target IA Central Registry (src/core/registry.ts)', () => {
     ]);
   });
 
-  it('registers all 36 target modules with required fields, unique routes, and merged Bills sub-items', async () => {
-    expect(REGISTRY).toHaveLength(36);
+  it('registers all 37 target modules with required fields, unique routes, and merged Bills sub-items', async () => {
+    expect(REGISTRY).toHaveLength(37);
 
     const seenIds = new Set<string>();
     const seenRoutes = new Set<string>();
@@ -134,7 +135,7 @@ describe('Target IA Central Registry (src/core/registry.ts)', () => {
     const sections = getRegistrySections();
     expect(sections).toHaveLength(2);
     expect(sections[0].section).toBe('personal');
-    expect(sections[0].groups).toHaveLength(5);
+    expect(sections[0].groups).toHaveLength(6);
     expect(sections[1].section).toBe('professional');
     expect(sections[1].groups).toHaveLength(4);
 
