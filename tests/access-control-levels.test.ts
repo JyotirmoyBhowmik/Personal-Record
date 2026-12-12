@@ -45,6 +45,7 @@ import { ensureDatabaseMigrated, unlockBlockedSubnet } from '../src/db/migrate';
 import {
   ADMIN_ELEVATION_TTL_MS,
   SENSITIVE_UNLOCK_TTL_MS,
+  clearAllCachedSessions,
   hashPassword,
   verifyAdminElevation,
   verifyLevel2Access,
@@ -91,6 +92,7 @@ describe('Three-Level Access Control, Step-Up Auth, CSRF & Route Protection', ()
     await executeSql('delete from audit_log');
     await executeSql('delete from app_settings');
     await executeSql('delete from sessions');
+    clearAllCachedSessions();
   });
 
   afterAll(() => {

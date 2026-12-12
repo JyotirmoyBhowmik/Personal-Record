@@ -276,13 +276,13 @@ export async function POST(request: NextRequest) {
   }
 
   if (
-    (data.moduleId === 'document-vault' || data.moduleId === 'notes-vault') &&
+    isSensitiveAttachment &&
     (!data.isClientEncrypted || !data.encryptionIv || !data.encryptionSalt)
   ) {
     return NextResponse.json(
       buildApiError(
         'ENCRYPTION_REQUIRED',
-        'Vault file attachments must be client-side encrypted with AES-GCM before upload.',
+        'Attachments for Level 2 sensitive modules must be client-side encrypted with AES-GCM before upload.',
       ),
       { status: 400, headers: { 'Cache-Control': 'no-store' } },
     );
@@ -319,14 +319,24 @@ export async function POST(request: NextRequest) {
         token: blobToken,
         ...storeIdOpt,
       });
-    } catch {
-      blob = await put(objectKey, buffer, {
-        access: 'public',
-        addRandomSuffix: true,
-        contentType: data.contentType,
-        token: blobToken,
-        ...storeIdOpt,
+    } catch (err) {
+      const rawMessage = err instanceof Error ? err.message : 'Private blob upload failed.';
+      const safeMessage = rawMessage.replace(/vercel_blob_[a-z0-9_]+/gi, '[redacted]');
+      console.error('[attachments] Private blob upload failed:', safeMessage);
+      await writeDatabaseAuditLog({
+        actor: session.role,
+        action: 'attachments.blob_upload_failed',
+        target: data.moduleId,
+        meta: { fileName: data.fileName, error: safeMessage, sessionId: session.sid },
+        ip,
       });
+      return NextResponse.json(
+        buildApiError(
+          'BLOB_UPLOAD_FAILED',
+          'Private object storage upload failed; attachment was rejected without public fallback.',
+        ),
+        { status: 502, headers: { 'Cache-Control': 'no-store' } },
+      );
     }
     storageProvider = 'vercel_blob';
     blobPath = blob.url;

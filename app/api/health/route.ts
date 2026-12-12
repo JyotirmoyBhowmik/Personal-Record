@@ -3,6 +3,7 @@ import { executeSql, isDatabaseUnavailableError, isNeonConfigured } from '../../
 import { ensureDatabaseMigrated } from '../../../src/db/migrate';
 import { requireApiAccess } from '../../../src/lib/api-guard';
 import { getDbObservabilitySnapshot } from '../../../src/lib/observability';
+import { diagnoseDatabaseAndAppRegions } from '../../../src/lib/region-diagnostics';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -55,7 +56,8 @@ export async function GET(request: NextRequest) {
       lastCronRun = { ranAt: null };
     }
 
-    const dbLatencyMs = Math.max(1, Date.now() - startedAt);
+    const dbLatencyMs = Math.max(1, Math.round(Date.now() - startedAt));
+    const regionDiag = diagnoseDatabaseAndAppRegions();
 
     return NextResponse.json(
       {
@@ -65,6 +67,11 @@ export async function GET(request: NextRequest) {
         dbConnected: true,
         dbDriver: isNeonConfigured() ? 'neon-postgres' : 'pglite-test',
         dbLatencyMs,
+        appRegion: regionDiag.appRegion,
+        neonRegion: regionDiag.neonRegion,
+        expectedVercelRegion: regionDiag.expectedVercelRegion,
+        regionStatus: regionDiag.status,
+        regionWarning: regionDiag.warning,
         latencyMetrics: getDbObservabilitySnapshot(),
         schemaVersion,
         lastCronRun,

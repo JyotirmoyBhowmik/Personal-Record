@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { executeMultiStatementSql, executeSql } from './index';
+import { executeMultiStatementSql, executeSql, getNeonPool, isNeonConfigured } from './index';
 import { migrateLegacyIngestTokens, type MigratedIngestTokenNotice } from '../lib/ingest-tokens';
+
+export const MIGRATION_ADVISORY_LOCK_KEY = 847291034;
 
 export interface MigrationRunReport {
   applied: string[];
@@ -10,6 +12,7 @@ export interface MigrationRunReport {
   totalFiles: number;
   seeded: boolean;
   migratedIngestTokens?: MigratedIngestTokenNotice[];
+  skippedInRuntime?: boolean;
 }
 
 const globalForMigration = globalThis as typeof globalThis & {
@@ -20,11 +23,15 @@ function computeSha256(content: string): string {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
+export function isVercelMigrationSkipRuntime(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.VERCEL === '1' || Boolean(env.VERCEL_ENV);
+}
+
 /**
  * Applies all numbered SQL files in db/migrations/*.sql in ascending order
- * and records every applied file in the `schema_migrations` table.
- * Because every migration is required to be 100% idempotent (IF NOT EXISTS),
- * `forceReapply: true` re-executes all migration files and updates `applied_at`.
+ * under a session-level PostgreSQL advisory lock so concurrent deployments never race.
  */
 export async function runDatabaseMigrations(options?: {
   migrationsDir?: string;
@@ -38,94 +45,145 @@ export async function runDatabaseMigrations(options?: {
   const applySeed = options?.applySeed ?? true;
   const forceReapply = options?.forceReapply ?? true;
 
-  await executeMultiStatementSql(
-    `
-    create extension if not exists pgcrypto;
-    create table if not exists schema_migrations (
-      filename text primary key,
-      checksum text not null,
-      applied_at timestamptz not null default now()
-    );
-  `,
-    { preferPooled: false },
-  );
+  const neonClient = isNeonConfigured() ? await getNeonPool(false).connect() : null;
 
-  const existingRes = await executeSql<{ filename: string; checksum: string }>(
-    'select filename, checksum from schema_migrations order by filename asc',
-    [],
-    { preferPooled: false },
-  );
-  const existingMap = new Map(existingRes.rows.map((r) => [r.filename, r.checksum]));
-
-  const entries = await fs.readdir(/*turbopackIgnore: true*/ migrationsDir);
-  const sqlFiles = entries
-    .filter((f) => /^\d{4}_.+\.sql$/i.test(f))
-    .sort((a, b) => a.localeCompare(b));
-
-  const applied: string[] = [];
-  const reapplied: string[] = [];
-
-  for (const filename of sqlFiles) {
-    const fullPath = path.join(/*turbopackIgnore: true*/ migrationsDir, filename);
-    const sqlContent = await fs.readFile(/*turbopackIgnore: true*/ fullPath, 'utf8');
-    const checksum = computeSha256(sqlContent);
-    const alreadyExists = existingMap.has(filename);
-
-    if (alreadyExists && !forceReapply && existingMap.get(filename) === checksum) {
-      continue;
+  const execMultiLocked = async (sqlScript: string) => {
+    if (neonClient) {
+      await neonClient.query(sqlScript);
+      return;
     }
-
-    await executeMultiStatementSql(sqlContent, { preferPooled: false });
-    await executeSql(
-      `insert into schema_migrations (filename, checksum, applied_at)
-       values ($1, $2, now())
-       on conflict (filename) do update set
-         checksum = excluded.checksum,
-         applied_at = now()`,
-      [filename, checksum],
-      { preferPooled: false },
-    );
-
-    if (alreadyExists) {
-      reapplied.push(filename);
-    } else {
-      applied.push(filename);
-    }
-  }
-
-  let seeded = false;
-  if (applySeed) {
-    try {
-      const seedSql = await fs.readFile(/*turbopackIgnore: true*/ seedFile, 'utf8');
-      if (seedSql.trim()) {
-        await executeMultiStatementSql(seedSql, { preferPooled: false });
-        seeded = true;
-      }
-    } catch {
-      seeded = false;
-    }
-  }
-
-  let migratedIngestTokens: MigratedIngestTokenNotice[] = [];
-  try {
-    migratedIngestTokens = await migrateLegacyIngestTokens();
-  } catch {
-    // Non-fatal if tables are not present yet in isolated test subsets
-  }
-
-  return {
-    applied,
-    reapplied,
-    totalFiles: sqlFiles.length,
-    seeded,
-    ...(migratedIngestTokens.length > 0 ? { migratedIngestTokens } : {}),
+    await executeMultiStatementSql(sqlScript, { preferPooled: false });
   };
+
+  const execSqlLocked = async <T = Record<string, unknown>>(
+    sqlText: string,
+    params: unknown[] = [],
+  ): Promise<{ rows: T[] }> => {
+    if (neonClient) {
+      const res = await neonClient.query(sqlText, params);
+      return { rows: (res.rows ?? []) as T[] };
+    }
+    const res = await executeSql<T>(sqlText, params, { preferPooled: false });
+    return { rows: res.rows };
+  };
+
+  if (neonClient) {
+    await neonClient.query('select pg_advisory_lock($1::bigint)', [MIGRATION_ADVISORY_LOCK_KEY]);
+  } else {
+    await executeSql('select pg_advisory_lock($1::bigint)', [MIGRATION_ADVISORY_LOCK_KEY], {
+      preferPooled: false,
+    });
+  }
+
+  try {
+    await execMultiLocked(
+      `
+      create extension if not exists pgcrypto;
+      create table if not exists schema_migrations (
+        filename text primary key,
+        checksum text not null,
+        applied_at timestamptz not null default now()
+      );
+    `,
+    );
+
+    const existingRes = await execSqlLocked<{ filename: string; checksum: string }>(
+      'select filename, checksum from schema_migrations order by filename asc',
+    );
+    const existingMap = new Map(existingRes.rows.map((r) => [r.filename, r.checksum]));
+
+    const entries = await fs.readdir(/*turbopackIgnore: true*/ migrationsDir);
+    const sqlFiles = entries
+      .filter((f) => /^\d{4}_.+\.sql$/i.test(f))
+      .sort((a, b) => a.localeCompare(b));
+
+    const applied: string[] = [];
+    const reapplied: string[] = [];
+
+    for (const filename of sqlFiles) {
+      const fullPath = path.join(/*turbopackIgnore: true*/ migrationsDir, filename);
+      const sqlContent = await fs.readFile(/*turbopackIgnore: true*/ fullPath, 'utf8');
+      const checksum = computeSha256(sqlContent);
+      const alreadyExists = existingMap.has(filename);
+
+      if (alreadyExists && !forceReapply && existingMap.get(filename) === checksum) {
+        continue;
+      }
+
+      await execMultiLocked(sqlContent);
+      await execSqlLocked(
+        `insert into schema_migrations (filename, checksum, applied_at)
+         values ($1, $2, now())
+         on conflict (filename) do update set
+           checksum = excluded.checksum,
+           applied_at = now()`,
+        [filename, checksum],
+      );
+
+      if (alreadyExists) {
+        reapplied.push(filename);
+      } else {
+        applied.push(filename);
+      }
+    }
+
+    let seeded = false;
+    if (applySeed) {
+      try {
+        const seedSql = await fs.readFile(/*turbopackIgnore: true*/ seedFile, 'utf8');
+        if (seedSql.trim()) {
+          await execMultiLocked(seedSql);
+          seeded = true;
+        }
+      } catch {
+        seeded = false;
+      }
+    }
+
+    let migratedIngestTokens: MigratedIngestTokenNotice[] = [];
+    try {
+      migratedIngestTokens = await migrateLegacyIngestTokens();
+    } catch {
+      // Non-fatal if tables are not present yet in isolated test subsets
+    }
+
+    return {
+      applied,
+      reapplied,
+      totalFiles: sqlFiles.length,
+      seeded,
+      ...(migratedIngestTokens.length > 0 ? { migratedIngestTokens } : {}),
+    };
+  } finally {
+    if (neonClient) {
+      await neonClient
+        .query('select pg_advisory_unlock($1::bigint)', [MIGRATION_ADVISORY_LOCK_KEY])
+        .catch(() => {});
+      neonClient.release();
+    } else {
+      await executeSql('select pg_advisory_unlock($1::bigint)', [MIGRATION_ADVISORY_LOCK_KEY], {
+        preferPooled: false,
+      }).catch(() => {});
+    }
+  }
 }
 
 /**
- * Ensures the database schema is migrated once per server process lifecycle.
+ * Ensures the database schema is migrated once per local/test server process lifecycle.
+ * On Vercel serverless deployments (`VERCEL === '1'` or `VERCEL_ENV` set), migrations run
+ * exclusively during the CI deploy `migrate-production` job (`npm run db:migrate`), so this
+ * is an immediate zero-query no-op on production cold starts.
  */
 export async function ensureDatabaseMigrated(): Promise<MigrationRunReport> {
+  if (isVercelMigrationSkipRuntime()) {
+    return {
+      applied: [],
+      reapplied: [],
+      totalFiles: 0,
+      seeded: false,
+      skippedInRuntime: true,
+    };
+  }
   if (!globalForMigration.__PR_MIGRATIONS_BOOTSTRAPPED__) {
     globalForMigration.__PR_MIGRATIONS_BOOTSTRAPPED__ = runDatabaseMigrations({
       applySeed: true,

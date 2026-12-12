@@ -20,7 +20,7 @@ import {
 } from '../src/core/registry';
 import { executeSql } from '../src/db/index';
 import { ensureDatabaseMigrated } from '../src/db/migrate';
-import { hashPassword } from '../src/lib/auth-server';
+import { clearAllCachedSessions, hashPassword } from '../src/lib/auth-server';
 import { SESSION_COOKIE_NAME } from '../src/lib/auth-token';
 import { isSensitiveModuleSlug } from '../src/lib/sensitive-modules';
 
@@ -286,6 +286,7 @@ describe('STEP 3 Restructure — Merge Migrations, Freeze Triggers, Access Level
       await executeSql('delete from auth_attempts');
       await executeSql('delete from audit_log');
       await executeSql('delete from sessions');
+      clearAllCachedSessions();
       const l2Hash = await hashPassword(level2Code);
       await executeSql(
         `insert into app_settings (key, value, is_secret, updated_by, updated_at)

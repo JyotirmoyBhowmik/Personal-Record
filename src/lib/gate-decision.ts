@@ -643,7 +643,9 @@ export async function evaluateGateDecision(
     let validActiveSession: SessionPayload | null = null;
 
     if (session) {
-      if (session.sid && deps.isSessionActiveInDb) {
+      if (pathname.startsWith('/_next/static/')) {
+        validActiveSession = session;
+      } else if (session.sid && deps.isSessionActiveInDb) {
         const activeInDb = await deps.isSessionActiveInDb(session.sid);
         if (activeInDb) {
           validActiveSession = session;

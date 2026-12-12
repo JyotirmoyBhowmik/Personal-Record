@@ -255,6 +255,7 @@ export const CalendarRemindersWorkspace: React.FC = () => {
         {activeView === 'manage' ? (
           <StructuredRecordModule
             moduleId="calendar-reminders"
+            embedded
             tabs={[
               {
                 id: 'events',

@@ -484,9 +484,10 @@ export interface StructuredRecordModuleProps {
   isSensitive?: boolean;
   tabs: StructuredModuleTab[];
   topBanner?: React.ReactNode;
+  embedded?: boolean;
 }
 
-export const StructuredRecordModule: React.FC<StructuredRecordModuleProps> = ({
+const StandaloneStructuredRecordShell: React.FC<StructuredRecordModuleProps> = ({
   moduleId,
   isSensitive = false,
   tabs,
@@ -560,5 +561,42 @@ export const StructuredRecordModule: React.FC<StructuredRecordModuleProps> = ({
         {current && <StructuredCollectionPanel key={current.id} {...current.panel} />}
       </div>
     </ModuleShell>
+  );
+};
+
+export const StructuredRecordModule: React.FC<StructuredRecordModuleProps> = ({
+  embedded = false,
+  ...props
+}) => {
+  const [activeTab, setActiveTab] = useState(props.tabs[0]?.id ?? '');
+  const current = props.tabs.find((t) => t.id === activeTab) ?? props.tabs[0];
+
+  if (!embedded) {
+    return <StandaloneStructuredRecordShell {...props} />;
+  }
+
+  return (
+    <div className="space-y-5">
+      {props.topBanner}
+      {props.tabs.length > 1 && (
+        <div className="flex flex-wrap gap-1.5 border-b border-border pb-3">
+          {props.tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                current?.id === t.id
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {current && <StructuredCollectionPanel key={current.id} {...current.panel} />}
+    </div>
   );
 };

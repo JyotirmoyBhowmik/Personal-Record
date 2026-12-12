@@ -26,6 +26,7 @@ const CORE_HTML_ROUTES = [
   '/admin/data',
   '/admin/audit',
   '/admin/reference-data',
+  '/admin/golive',
   '/book/consultation',
 ];
 
@@ -42,6 +43,7 @@ const CORE_PROTECTED_API_AND_ASSETS = [
   '/api/admin/overview',
   '/api/admin/security',
   '/api/admin/backup',
+  '/api/admin/golive',
   '/api/admin/ai',
   '/api/ai',
   '/api/cron/cleanup',

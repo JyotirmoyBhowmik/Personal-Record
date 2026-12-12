@@ -30,6 +30,7 @@ import {
   Plane,
   Receipt,
   ReceiptText,
+  Rocket,
   ScrollText,
   Server,
   Settings,
@@ -1459,6 +1460,14 @@ export const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     description: 'Indian tax slabs, Cess & 87A rebate, GST rates, IaC cloud pricing, and scanner pattern libraries.',
     icon: FileSpreadsheet,
     order: 9,
+  },
+  {
+    id: 'admin-golive',
+    title: 'Go-Live',
+    route: '/admin/golive',
+    description: 'Production readiness checks: env vars, region alignment, Blob privacy probe, backups, email, cron, and DB size.',
+    icon: Rocket,
+    order: 10,
   },
 ];
 

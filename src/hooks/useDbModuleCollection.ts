@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Table } from 'dexie';
 import { toast } from 'sonner';
 import { db, saveModuleData } from '../lib/db';
@@ -72,6 +72,11 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
   const [syncing, setSyncing] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
 
+  const fromApiRowRef = useRef(fromApiRow);
+  fromApiRowRef.current = fromApiRow;
+  const toApiPayloadRef = useRef(toApiPayload);
+  toApiPayloadRef.current = toApiPayload;
+
   const persistLocal = useCallback(
     (next: T[]) => {
       if (allowCache) {
@@ -100,8 +105,9 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
           const json = (await res.json()) as { items?: Record<string, unknown>[] };
           setDbError(null);
           if (Array.isArray(json.items)) {
-            const mapped = fromApiRow
-              ? json.items.map((r) => fromApiRow(r))
+            const mapper = fromApiRowRef.current;
+            const mapped = mapper
+              ? json.items.map((r) => mapper(r))
               : (json.items as unknown as T[]);
             setItems(mapped);
             persistLocal(mapped);
@@ -151,7 +157,7 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
       setLoaded(true);
       setSyncing(false);
     },
-    [allowCache, dexieCacheTable, fromApiRow, includeArchived, moduleId, persistLocal, slug],
+    [allowCache, dexieCacheTable, includeArchived, isSensitive, moduleId, persistLocal, slug],
   );
 
   useEffect(() => {
@@ -194,7 +200,7 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
         createdAt: draft.createdAt || now,
         updatedAt: now,
       };
-      const payload = toApiPayload ? toApiPayload(candidate) : candidate;
+      const payload = toApiPayloadRef.current ? toApiPayloadRef.current(candidate) : candidate;
 
       const endpoint = `/api/${encodeURIComponent(slug)}`;
       try {
@@ -216,9 +222,10 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
         }
 
         const json = (await res.json()) as { data?: Record<string, unknown> };
+        const mapper = fromApiRowRef.current;
         const saved =
-          json.data && fromApiRow
-            ? fromApiRow(json.data)
+          json.data && mapper
+            ? mapper(json.data)
             : (json.data as unknown as T) || candidate;
         setDbError(null);
         setItems((prev) => {
@@ -254,7 +261,7 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
         throw err;
       }
     },
-    [fromApiRow, isSensitive, persistLocal, slug, toApiPayload],
+    [isSensitive, persistLocal, slug],
   );
 
   const updateItem = useCallback(
@@ -263,7 +270,7 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
       const merged: T = existing
         ? { ...existing, ...patch, id, updatedAt: new Date().toISOString() }
         : ({ ...patch, id, updatedAt: new Date().toISOString() } as T);
-      const payload = toApiPayload ? toApiPayload(merged) : { ...patch, id };
+      const payload = toApiPayloadRef.current ? toApiPayloadRef.current(merged) : { ...patch, id };
       const endpoint = `/api/${encodeURIComponent(slug)}/${encodeURIComponent(id)}`;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (existing?.updatedAt) {
@@ -289,8 +296,9 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
         }
 
         const json = (await res.json()) as { data?: Record<string, unknown> };
+        const mapper = fromApiRowRef.current;
         const saved =
-          json.data && fromApiRow ? fromApiRow(json.data) : (json.data as unknown as T) || merged;
+          json.data && mapper ? mapper(json.data) : (json.data as unknown as T) || merged;
         setDbError(null);
         setItems((prev) => {
           const next = prev.map((item) => (item.id === id ? saved : item));
@@ -326,7 +334,7 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
         throw err;
       }
     },
-    [fromApiRow, isSensitive, items, persistLocal, slug, toApiPayload],
+    [isSensitive, items, persistLocal, slug],
   );
 
   const archiveItem = useCallback(
@@ -345,7 +353,8 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
         throw new Error(msg);
       }
       const json = (await res.json()) as { data?: Record<string, unknown> };
-      const saved = json.data && fromApiRow ? fromApiRow(json.data) : (json.data as unknown as T);
+      const mapper = fromApiRowRef.current;
+      const saved = json.data && mapper ? mapper(json.data) : (json.data as unknown as T);
       setItems((prev) => {
         const next = wantFilterArchived(prev, id, saved, archived, includeArchived);
         persistLocal(next);
@@ -353,7 +362,7 @@ export function useDbModuleCollection<T extends DbCollectionItem>({
       });
       return saved ?? null;
     },
-    [fromApiRow, includeArchived, persistLocal, slug],
+    [includeArchived, persistLocal, slug],
   );
 
   const deleteItem = useCallback(

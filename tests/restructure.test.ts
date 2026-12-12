@@ -43,6 +43,7 @@ import {
 import { db } from '../src/lib/db';
 import { executeSql } from '../src/db/index';
 import { ensureDatabaseMigrated } from '../src/db/migrate';
+import { invalidateCachedSession } from '../src/lib/auth-server';
 import { SESSION_COOKIE_NAME, signSessionToken } from '../src/lib/auth-token';
 import { isPasswordGateEnforced, proxy } from '../proxy';
 
@@ -125,6 +126,7 @@ describe('Target IA Central Registry (src/core/registry.ts)', () => {
       'Data',
       'Audit Log',
       'Reference Data',
+      'Go-Live',
     ]);
   });
 
@@ -249,6 +251,7 @@ describe('One-Hop 301 Permanent Redirects for Legacy & Superseded Routes', () =>
       );
 
       await executeSql(`delete from sessions where id = $1`, [sid]);
+      invalidateCachedSession(sid);
     } finally {
       if (origSiteHash === undefined) delete process.env.SITE_PASSWORD_HASH;
       else process.env.SITE_PASSWORD_HASH = origSiteHash;

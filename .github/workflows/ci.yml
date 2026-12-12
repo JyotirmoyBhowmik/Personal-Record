@@ -26,6 +26,9 @@ jobs:
       - name: Repository secret & .env leak scan
         run: node scripts/scan-secrets.mjs
 
+      - name: Verify lockfile matches package.json
+        run: npm run verify:lockfile
+
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
@@ -93,6 +96,10 @@ jobs:
           branch_name: ci-e2e-${{ github.run_id }}
           api_key: ${{ secrets.NEON_API_KEY }}
 
+      - name: Verify lockfile matches package.json
+        if: steps.check-neon.outputs.enabled == 'true'
+        run: npm run verify:lockfile
+
       - name: Install dependencies & Chromium
         if: steps.check-neon.outputs.enabled == 'true'
         run: |
@@ -107,6 +114,8 @@ jobs:
           DATABASE_URL: ${{ steps.create-branch.outputs.db_url }}
           SESSION_SECRET: ${{ secrets.CI_TEST_SESSION_SECRET || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' }}
           CONFIG_ENCRYPTION_KEY: ${{ secrets.CI_TEST_CONFIG_KEY || 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210' }}
+          E2E_SITE_PASSWORD: ${{ secrets.CI_TEST_SITE_PASSWORD || 'E2eSitePass!2026' }}
+          E2E_ADMIN_PASSWORD: ${{ secrets.CI_TEST_ADMIN_PASSWORD || 'E2eAdminPass!2026' }}
         run: |
           npm run db:migrate
           npm run build
@@ -135,6 +144,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: Verify lockfile matches package.json
+        run: npm run verify:lockfile
 
       - name: Install migration dependencies
         run: npm ci --no-audit --no-fund
@@ -176,6 +188,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: Verify lockfile matches package.json
+        if: steps.check-vercel.outputs.enabled == 'true'
+        run: npm run verify:lockfile
 
       - name: Install dependencies & Vercel CLI
         if: steps.check-vercel.outputs.enabled == 'true'

@@ -408,6 +408,13 @@ export const SETTING_DEFINITIONS: Record<string, SettingDefinition> = {
     isSecret: false,
     description: 'Enable monthly automatic restore test against temporary Neon branch',
   },
+  'backup.neon_project_id': {
+    key: 'backup.neon_project_id',
+    envVar: 'NEON_PROJECT_ID',
+    defaultValue: '',
+    isSecret: false,
+    description: 'Optional Neon Project ID used with NEON_API_KEY to run monthly restore tests on temporary branches',
+  },
 };
 
 export interface ResolvedSettingValue {

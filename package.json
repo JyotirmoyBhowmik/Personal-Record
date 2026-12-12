@@ -19,6 +19,7 @@
     "scan:build": "node scripts/scan-build-secrets.mjs",
     "verify:env": "node scripts/verify-env-and-hashes.mjs",
     "verify:gate": "node scripts/verify-gate.mjs",
+    "verify:lockfile": "node scripts/check-lockfile.mjs",
     "verify:routes": "node scripts/check-route-registry.mjs"
   },
   "overrides": {

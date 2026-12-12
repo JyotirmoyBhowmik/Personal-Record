@@ -393,41 +393,48 @@ export const DashboardPage: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    setSummariesLoading(true);
-    setRecentLoading(true);
+    const run = () => {
+      if (!active) return;
+      setSummariesLoading(true);
+      setRecentLoading(true);
 
-    void getDisabledModuleIds().then((set) => {
-      if (active) setDisabledIds(set);
-    });
+      void getDisabledModuleIds().then((set) => {
+        if (active) setDisabledIds(set);
+      });
 
-    void getAllModuleSummaries()
-      .then(async (legacyMap) => {
-        const mergedBills = await REGISTRY_BY_ID['bills']?.getSummary();
-        if (!active) return;
-        setSummaries({
-          ...legacyMap,
-          bills: mergedBills ?? `${legacyMap['subscriptions'] ?? '0 subs'} · ${legacyMap['utility-meters'] ?? '0 readings'}`,
+      void getAllModuleSummaries()
+        .then(async (legacyMap) => {
+          const mergedBills = await REGISTRY_BY_ID['bills']?.getSummary();
+          if (!active) return;
+          setSummaries({
+            ...legacyMap,
+            bills: mergedBills ?? `${legacyMap['subscriptions'] ?? '0 subs'} · ${legacyMap['utility-meters'] ?? '0 readings'}`,
+          });
+          setSummariesLoading(false);
+        })
+        .catch(() => {
+          if (active) setSummariesLoading(false);
         });
-        setSummariesLoading(false);
-      })
-      .catch(() => {
-        if (active) setSummariesLoading(false);
-      });
 
-    void loadNeedsAttentionV2();
+      void loadNeedsAttentionV2();
 
-    void getRecentRecords(6)
-      .then((recs) => {
-        if (!active) return;
-        setRecentRecords(recs);
-        setRecentLoading(false);
-      })
-      .catch(() => {
-        if (active) setRecentLoading(false);
-      });
+      void getRecentRecords(6)
+        .then((recs) => {
+          if (!active) return;
+          setRecentRecords(recs);
+          setRecentLoading(false);
+        })
+        .catch(() => {
+          if (active) setRecentLoading(false);
+        });
+    };
+
+    const delayMs = dbVersionTick === 'init' ? 150 : 40;
+    const timer = window.setTimeout(run, delayMs);
 
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, [dbVersionTick, loadNeedsAttentionV2]);
 

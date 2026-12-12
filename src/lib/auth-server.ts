@@ -15,8 +15,14 @@ import {
   isSensitiveModuleSlug,
   type ModuleOverrideEntry,
 } from './sensitive-modules';
+import {
+  clearAllCachedSessions,
+  getCachedValidSession,
+  invalidateCachedSession,
+  setCachedValidSession,
+} from './session-cache';
 
-export { deriveClientSubnet, normalizeInetIp };
+export { clearAllCachedSessions, deriveClientSubnet, invalidateCachedSession, normalizeInetIp };
 
 export const SENSITIVE_UNLOCK_TTL_MS = 5 * 60 * 1000; // 5 minutes idle
 export const SENSITIVE_UNLOCK_SETTING_KEY = 'security.sensitive_unlock_hash';
@@ -667,6 +673,7 @@ export async function elevateSessionToAdmin(params: {
      on conflict (key) do update set value = excluded.value, updated_at = now()`,
     [settingKey, String(elevatedUntil)],
   );
+  invalidateCachedSession(params.sessionId);
 
   await writeDatabaseAuditLog({
     actor: 'admin',
@@ -695,6 +702,7 @@ export async function revokeAdminElevation(
   await executeSql('delete from app_settings where key = $1', [
     `security.admin_elevation.${sessionId}`,
   ]);
+  invalidateCachedSession(sessionId);
   await writeDatabaseAuditLog({
     actor: 'admin',
     action: 'auth.admin_elevation_dropped',
@@ -1171,6 +1179,7 @@ export async function revokeDatabaseSession(
   rawIp?: string | null,
 ): Promise<void> {
   if (!sid) return;
+  invalidateCachedSession(sid);
   try {
     await ensureDatabaseMigrated();
     const ip = normalizeInetIp(rawIp);
@@ -1199,6 +1208,7 @@ export async function revokeAllSessionsServer(
   rawIp?: string | null,
   actor = 'user',
 ): Promise<number> {
+  clearAllCachedSessions();
   await ensureDatabaseMigrated();
   const ip = rawIp ? normalizeInetIp(rawIp) : null;
   const res = await executeSql(
@@ -1384,16 +1394,36 @@ export function isGateEnforcedInEnv(): boolean {
 
 export async function isDatabaseSessionActive(sessionId: string): Promise<boolean> {
   if (!sessionId || typeof sessionId !== 'string') return false;
+  if (getCachedValidSession(sessionId)) {
+    return true;
+  }
   await ensureDatabaseMigrated();
-  const res = await executeSql<{ id: string }>(
-    `select id from sessions
+  const res = await executeSql<{
+    id: string;
+    is_admin: boolean;
+    csrf_token: string | null;
+    expires_at: string;
+  }>(
+    `select id, is_admin, csrf_token, expires_at from sessions
      where id = $1::uuid
        and revoked_at is null
        and expires_at > now()
      limit 1`,
     [sessionId],
   );
-  return res.rows.length > 0;
+  const row = res.rows[0];
+  if (!row) return false;
+  if (row.csrf_token?.trim()) {
+    const expMs = Date.parse(row.expires_at);
+    setCachedValidSession({
+      id: row.id,
+      role: row.is_admin ? 'admin' : 'user',
+      isAdmin: Boolean(row.is_admin),
+      csrfToken: row.csrf_token.trim(),
+      expiresAtMs: Number.isFinite(expMs) ? expMs : Date.now() + 60_000,
+    });
+  }
+  return true;
 }
 
 export async function isPublicBookingExceptionEnabled(): Promise<boolean> {
@@ -1423,10 +1453,20 @@ export async function verifyDatabaseSession(
   headers: Headers,
   rawIp?: string | null,
 ): Promise<VerifiedDbSession | null> {
-  await ensureDatabaseMigrated();
   const payload = await verifyRequestSession(headers);
 
   if (payload?.sid) {
+    const cached = getCachedValidSession(payload.sid);
+    if (cached && cached.csrfToken) {
+      return {
+        id: cached.id,
+        role: cached.isAdmin ? 'admin' : payload.role,
+        isAdmin: cached.isAdmin,
+        csrfToken: cached.csrfToken,
+      };
+    }
+
+    await ensureDatabaseMigrated();
     const res = await executeSql<{
       id: string;
       is_admin: boolean;
@@ -1446,6 +1486,7 @@ export async function verifyDatabaseSession(
     );
     const row = res.rows[0];
     if (!row) {
+      invalidateCachedSession(payload.sid);
       return null;
     }
     let csrfToken = row.csrf_token?.trim() || '';
@@ -1468,6 +1509,14 @@ export async function verifyDatabaseSession(
         [row.id, label],
       ).catch(() => {});
     }
+    const expMs = Date.parse(row.expires_at);
+    setCachedValidSession({
+      id: row.id,
+      role: row.is_admin ? 'admin' : payload.role,
+      isAdmin: Boolean(row.is_admin),
+      csrfToken,
+      expiresAtMs: Number.isFinite(expMs) ? expMs : Date.now() + 60_000,
+    });
     return {
       id: row.id,
       role: row.is_admin ? 'admin' : payload.role,

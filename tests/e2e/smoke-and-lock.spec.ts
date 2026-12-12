@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 const SITE_PASS = process.env.E2E_SITE_PASSWORD || 'E2eSitePass!2026';
+const ADMIN_PASS = process.env.E2E_ADMIN_PASSWORD || 'E2eAdminPass!2026';
 
 async function loginOnLockPage(page: import('@playwright/test').Page, nextRoute = '/'): Promise<void> {
   const target = nextRoute.startsWith('/') ? `/lock?next=${encodeURIComponent(nextRoute)}` : '/lock';
@@ -10,7 +11,7 @@ async function loginOnLockPage(page: import('@playwright/test').Page, nextRoute 
   await page.waitForURL((url) => !url.pathname.startsWith('/lock'), { timeout: 20_000 });
 }
 
-test.describe('Enhancement 13 — Lock Page Visual Checks & Extended Module Group Smoke Suite', () => {
+test.describe('Lock Page Layout, Latency HUD, 9 Canonical Groups & Admin Go-Live Diagnostics', () => {
   test('Visual & layout check of /lock page on desktop and mobile', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
@@ -49,41 +50,101 @@ test.describe('Enhancement 13 — Lock Page Visual Checks & Extended Module Grou
     expect(errors).toEqual([]);
   });
 
-  test('Smoke: Plan & Learn Calendar + Professional Operations + Knowledge Base (login, create, reload, search, export)', async ({
+  test('Latency HUD, Plan & Learn (create/reload/search/export), Knowledge Base (create/reload/FTS search), Canonical 9 Groups & /admin/golive', async ({
     page,
   }) => {
-    await loginOnLockPage(page, '/professional/productivity-knowledge/knowledge-base');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loginOnLockPage(page, '/');
 
-    // 1. Knowledge Base: create, reload, search, export
-    const kbTitle = 'E2E-KB-Architecture-Note';
-    await page.getByRole('button', { name: /New Note|Add Note|Create Note/i }).first().click();
-    await page.getByPlaceholder(/Note title|Title/i).first().fill(kbTitle);
-    await page.getByRole('button', { name: /Save Note|Create/i }).first().click();
+    // 1. Verify Top-Right Latency HUD displays A→DB, A→C, and C→DB cleanly
+    const hud = page.getByTestId('latency-hud');
+    await expect(hud).toBeVisible();
+    await expect(hud).toContainText('A→DB');
+    await expect(hud).toContainText('A→C');
+    await expect(hud).toContainText('C→DB');
+
+    // 2. Plan & Learn -> Calendar & Reminders: create event, reload, search, export .ics
+    const runTag = Date.now().toString(36);
+    await page.goto('/personal/plan-learn/calendar-reminders');
+    await page.getByRole('button', { name: /Manage Events & Recurring/i }).click();
+    await page.getByRole('button', { name: 'Add Event', exact: true }).first().click();
+    const calTitle = `E2E-PlanLearn-Review-${runTag}`;
+    await page.locator('#field-title').fill(calTitle);
+    await page.locator('#field-startsAt').fill('2026-12-20T10:30');
+    await page.getByRole('button', { name: 'Save Record', exact: true }).click();
+    await expect(page.getByRole('main').getByText(calTitle).first()).toBeVisible();
+
+    await page.reload();
+    await page.getByRole('button', { name: /Manage Events & Recurring/i }).click();
+    await expect(page.getByRole('main').getByText(calTitle).first()).toBeVisible();
+
+    await page.getByPlaceholder('Search events...').fill(`Review-${runTag}`);
+    await expect(page.getByRole('main').getByText(calTitle).first()).toBeVisible();
+
+    const [icsDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('link', { name: /Export \.ics/i }).click(),
+    ]);
+    expect(icsDownload.suggestedFilename()).toContain('.ics');
+
+    // 3. Productivity & Knowledge -> Knowledge Base: create article, reload, FTS search
+    await page.goto('/professional/productivity-knowledge/knowledge-base');
+    await page.getByRole('button', { name: /BLANK/i }).first().click();
+    const kbTitle = `E2E-KB-Architecture-${runTag}`;
+    await page.getByPlaceholder('Article Title').fill(kbTitle);
+    await page.getByRole('button', { name: 'Create Article', exact: true }).click();
     await expect(page.getByRole('main').getByText(kbTitle).first()).toBeVisible();
 
     await page.reload();
     await expect(page.getByRole('main').getByText(kbTitle).first()).toBeVisible();
 
-    const kbSearch = page.getByPlaceholder(/Search knowledge|Search notes/i).first();
-    await kbSearch.fill('Architecture');
+    await page
+      .getByPlaceholder('Postgres full-text search (tsvector) across titles, tags & markdown...')
+      .fill(runTag);
+    await page.getByRole('button', { name: 'Search FTS', exact: true }).click();
     await expect(page.getByRole('main').getByText(kbTitle).first()).toBeVisible();
 
-    const [kbDownload] = await Promise.all([
-      page.waitForEvent('download'),
-      page.getByRole('button', { name: 'JSON', exact: true }).click(),
-    ]);
-    expect(kbDownload.suggestedFilename()).toContain('knowledge-base');
+    // 4. Canonical group routes across remaining Personal & Professional groups
+    const canonicalGroupRoutes = [
+      '/personal/money',
+      '/personal/home-things',
+      '/personal/kitchen-food',
+      '/personal/vault-health',
+      '/personal/plan-learn',
+      '/professional/network-security',
+      '/professional/cloud-platform',
+      '/professional/productivity-knowledge',
+      '/professional/business',
+    ];
+    for (const route of canonicalGroupRoutes) {
+      await page.goto(route);
+      await expect(page.getByRole('main')).toBeVisible();
+    }
 
-    // 2. Plan & Learn -> Calendar & Reminders
-    await page.goto('/personal/plan-learn/calendar-reminders');
-    await expect(page.getByRole('heading', { name: /Calendar/i }).first()).toBeVisible();
+    // 5. Elevate to Level 3 Admin and verify /admin/golive 9 diagnostic checks
+    await page.goto('/admin/golive');
+    const adminPassInput = page.getByPlaceholder('Enter admin password...');
+    const goLivePanel = page.getByTestId('admin-golive-panel');
+    await adminPassInput.or(goLivePanel).waitFor({ state: 'visible' });
+    if (await adminPassInput.isVisible()) {
+      await adminPassInput.fill(ADMIN_PASS);
+      await page.getByRole('button', { name: /Elevate Admin/i }).click();
+    }
+    await expect(goLivePanel).toBeVisible();
 
-    // 3. Professional -> Network & Security -> Config Analyzer
-    await page.goto('/professional/network-security/config-analyzer');
-    await expect(page.getByRole('heading', { name: /Config Analyzer/i }).first()).toBeVisible();
-
-    // 4. Professional -> Business -> Clients & Projects
-    await page.goto('/professional/business/clients-projects');
-    await expect(page.getByRole('heading', { name: /Clients/i }).first()).toBeVisible();
+    const expectedCheckIds = [
+      'env_vars',
+      'region_alignment',
+      'blob_privacy',
+      'backup_freshness',
+      'vapid_keys',
+      'test_email',
+      'cron_last_run',
+      'db_size',
+      'table_counts',
+    ];
+    for (const id of expectedCheckIds) {
+      await expect(page.getByTestId(`golive-check-${id}`)).toBeVisible();
+    }
   });
 });

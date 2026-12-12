@@ -32,7 +32,6 @@
 Confirm the following variable names are configured in Vercel for **Production** and **Preview**:
 
 - `DATABASE_URL`
-- `ENFORCE_PASSWORD_GATE`
 - `SITE_PASSWORD_HASH`
 - `ADMIN_PASSWORD_HASH`
 - `SESSION_VERSION`

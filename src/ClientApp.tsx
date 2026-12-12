@@ -287,6 +287,7 @@ export function ClientApp() {
                 <Route path="/admin/audit" element={<AdminModulesPage />} />
                 <Route path="/admin/audit-log" element={<Navigate to="/admin/audit" replace />} />
                 <Route path="/admin/reference-data" element={<AdminModulesPage />} />
+                <Route path="/admin/golive" element={<AdminModulesPage />} />
 
                 {/* Planned Module Slots */}
                 {PLANNED_MODULES.map((mod) => (

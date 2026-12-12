@@ -15,6 +15,7 @@ import {
   syncInAppNotificationsFromRemindersServer,
 } from '../../../../src/lib/notifications-centre';
 import {
+  checkBackupFreshnessAndAlertServer,
   runMonthlyBackupRestoreTestServer,
   runScheduledBackupServer,
 } from '../../../../src/lib/scheduled-backups';
@@ -111,11 +112,12 @@ async function handleCronRequest(
   }
 
   if (taskName === 'daily') {
-    const [digestResult, netWorthSnapshot, syncRes, v2Digest] = await Promise.all([
+    const [digestResult, netWorthSnapshot, syncRes, v2Digest, backupFreshness] = await Promise.all([
       runDailyAlertScanAndDigest({ ip }),
       captureNetWorthSnapshot({ source: 'cron' }).catch(() => null),
       syncInAppNotificationsFromRemindersServer().catch(() => ({ syncedCount: 0 })),
       enqueueDigestEmailServer({ frequency: 'daily' }).catch(() => null),
+      checkBackupFreshnessAndAlertServer({ ip }).catch(() => null),
     ]);
     return NextResponse.json(
       {
@@ -124,6 +126,7 @@ async function handleCronRequest(
         expiredSessionsRevoked: expiredSessions.rowCount,
         syncedInAppNotifications: syncRes.syncedCount,
         digestV2: v2Digest,
+        backupFreshness,
         netWorthSnapshot: netWorthSnapshot
           ? {
               id: netWorthSnapshot.id,

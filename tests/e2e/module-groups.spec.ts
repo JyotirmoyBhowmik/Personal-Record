@@ -14,6 +14,14 @@ async function loginOnLockPage(page: Page, nextRoute = '/'): Promise<void> {
   await page.waitForURL((url) => !url.pathname.startsWith('/lock'), { timeout: 20_000 });
 }
 
+async function unlockLevel2IfPrompted(page: Page): Promise<void> {
+  const input = page.getByLabel('Sensitive module unlock code');
+  await expect(input).toBeVisible({ timeout: 15_000 });
+  await input.fill(LEVEL2_CODE);
+  await page.getByRole('button', { name: /Unlock Sensitive Modules/i }).click();
+  await expect(input).toHaveCount(0, { timeout: 15_000 });
+}
+
 async function openSecondSessionAndVerify(
   browser: Browser,
   route: string,
@@ -53,7 +61,7 @@ function unwrapExport<T>(raw: string): T {
   return parsed as T;
 }
 
-test.describe.serial('End-to-End Persistence Verification across All 10 Module Groups', () => {
+test.describe.serial('End-to-End Persistence Verification across All 9 Canonical Module Groups', () => {
   test('0. Health endpoint auth parity, Admin dashboard health metrics, Level 2 setup, and 503 DB-unavailable guard', async ({
     page,
     request,
@@ -136,27 +144,21 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
 
     await loginOnLockPage(page, '/personal/money/bills');
     await expect(page.locator('#sub-name')).toBeVisible();
-
-    // Empty state initially ("No data yet" / no demo rows)
     await expect(page.getByText('Netflix India')).toHaveCount(0);
 
-    // Create
     await page.locator('#sub-name').fill(initialName);
     await page.locator('#sub-cat').fill('Cloud');
     await page.locator('#sub-amt').fill('799');
     await page.getByRole('button', { name: 'Add Subscription' }).click();
     await expect(page.getByText(initialName)).toBeVisible();
 
-    // Reload same session
     await page.reload();
     await expect(page.getByText(initialName)).toBeVisible();
 
-    // 2nd browser session after independent login
     await openSecondSessionAndVerify(browser, '/personal/money/bills', async (page2) => {
       await expect(page2.getByText(initialName)).toBeVisible();
     });
 
-    // Search
     const searchInput = page.getByLabel('Search subscriptions');
     await searchInput.fill('NoMatchXYZ');
     await expect(page.getByText(initialName)).toHaveCount(0);
@@ -164,13 +166,11 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await expect(page.getByText(initialName)).toBeVisible();
     await searchInput.fill('');
 
-    // Edit
     await page.getByRole('button', { name: `Edit ${initialName}` }).click();
     await page.getByLabel(`Edit name for ${initialName}`).fill(editedName);
     await page.getByRole('button', { name: `Save ${initialName}` }).click();
     await expect(page.getByText(editedName)).toBeVisible();
 
-    // Archive -> appears under Archived -> Restore -> back in Active
     await page.getByRole('button', { name: `Archive ${editedName}` }).click();
     await expect(page.getByText(editedName)).toHaveCount(0);
     await page.getByRole('button', { name: /^Archived \(1\)/i }).click();
@@ -179,7 +179,6 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await page.getByRole('button', { name: /^Active \(1\)/i }).click();
     await expect(page.getByText(editedName)).toBeVisible();
 
-    // Export JSON + modify & Import JSON
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: 'JSON', exact: true }).click(),
@@ -211,127 +210,75 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await expect(page.getByText(importedName).first()).toBeVisible();
   });
 
-  test('2. Group [home] (/personal/home/rooms-items): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
+  test('2. Group [home-things] (/personal/home-things/assets-items, Level 2): unlock, create, reload, 2nd session, search, export', async ({
     page,
     browser,
   }) => {
-    const roomName = 'E2E Study Room';
-    const itemName = 'E2E-Home-UPS-Initial';
-    const editedItemName = 'E2E-Home-UPS-Edited';
+    const roomName = 'E2E-Home-Study';
+    const assetName = 'E2E-Asset-Synology-NAS';
 
-    await loginOnLockPage(page, '/personal/home/rooms-items');
-    await expect(page.getByRole('button', { name: /Add Room/i }).first()).toBeVisible();
+    await loginOnLockPage(page, '/personal/home-things/assets-items');
+    await unlockLevel2IfPrompted(page);
 
-    // Create Room first
-    await page.getByRole('button', { name: /Add Room/i }).first().click();
-    await page.locator('#hi-room-name').fill(roomName);
-    await page.locator('#hi-room-type').selectOption('study');
-    await page.getByRole('dialog').locator('button[type="submit"]').click();
-    await expect(page.getByRole('main').getByText(roomName).first()).toBeVisible();
+    await page.locator('#room-name').fill(roomName);
+    await page.getByRole('button', { name: 'Add Room', exact: true }).click();
+    await expect(page.locator('#room-filter')).toContainText(roomName);
 
-    // Create Home Item
-    await page.getByRole('button', { name: 'Add Item', exact: true }).click();
-    await page.locator('#qa-home-name').fill(itemName);
-    await page.getByRole('dialog').locator('button[type="submit"]').click();
-
-    // Navigate to All Items tab, verify search & persistence
-    await page.getByRole('button', { name: /All Items/i }).click();
-    await expect(page.getByRole('main').getByText(itemName).first()).toBeVisible();
+    await page.locator('#as-name').fill(assetName);
+    await page.locator('#as-price').fill('54000');
+    await page.getByRole('button', { name: 'Save Asset', exact: true }).click();
+    await expect(page.getByRole('main').getByText(assetName).first()).toBeVisible();
 
     await page.reload();
-    await page.getByRole('button', { name: /All Items/i }).click();
-    await expect(page.getByRole('main').getByText(itemName).first()).toBeVisible();
+    await expect(page.getByRole('main').getByText(assetName).first()).toBeVisible();
 
-    await openSecondSessionAndVerify(browser, '/personal/home/rooms-items?tab=items', async (page2) => {
-      await expect(page2.getByRole('main').getByText(itemName).first()).toBeVisible();
+    await openSecondSessionAndVerify(browser, '/personal/home-things/assets-items', async (page2) => {
+      await unlockLevel2IfPrompted(page2);
+      await expect(page2.getByRole('main').getByText(assetName).first()).toBeVisible();
     });
 
-    // Search
-    const search = page.getByLabel('Search all home items');
-    await search.fill('NoSuchHomeItem');
-    await expect(page.getByRole('main').getByText(itemName)).toHaveCount(0);
-    await search.fill('Home-UPS');
-    await expect(page.getByRole('main').getByText(itemName).first()).toBeVisible();
+    const search = page.locator('#asset-search');
+    await search.fill('NoMatchingAsset999');
+    await expect(page.getByRole('main').getByText(assetName)).toHaveCount(0);
+    await search.fill('Synology-NAS');
+    await expect(page.getByRole('main').getByText(assetName).first()).toBeVisible();
     await search.fill('');
 
-    // Open item detail -> Edit -> Save Changes
-    await page.getByRole('main').getByText(itemName).first().click();
-    await page.getByRole('button', { name: 'Edit', exact: true }).click();
-    await page.getByPlaceholder('e.g. Daikin 1.5T Inverter AC, MikroTik RB5009 Router').fill(editedItemName);
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    await expect(page.getByRole('heading', { name: editedItemName })).toBeVisible();
-
-    // Archive -> Show archived -> Restore
-    await page.getByRole('button', { name: 'Archive', exact: true }).click();
-    await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await expect(page.getByRole('main').getByText(editedItemName)).toHaveCount(0);
-    await page.getByLabel('Show archived').check();
-    await expect(page.getByRole('main').getByText(editedItemName).first()).toBeVisible();
-    await page.getByRole('main').getByText(editedItemName).first().click();
-    await page.getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await page.getByLabel('Show archived').uncheck();
-    await expect(page.getByRole('main').getByText(editedItemName).first()).toBeVisible();
-
-    // Export JSON + Import JSON via HomeImportExportModal
-    await page.getByRole('button', { name: /Export \/ Import/i }).click();
-    const [download] = await Promise.all([
+    const [csvDownload] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: /JSON Data Only/i }).click(),
+      page.getByRole('button', { name: 'CSV', exact: true }).click(),
     ]);
-    const { filePath, content } = await readDownloadText(download);
-    const json = JSON.parse(content) as { items?: Array<{ name: string }> };
-    expect(json.items?.some((it) => it.name === editedItemName)).toBe(true);
-
-    // Modify copy and import back
-    const importedHomeName = 'E2E-Home-Imported-Router';
-    const importedBundle = JSON.parse(content) as {
-      rooms: Array<{ id: string }>;
-      items: Array<Record<string, unknown>>;
-    };
-    const cloneItem = {
-      ...importedBundle.items[0],
-      id: 'e2e-home-imported-item-1',
-      name: importedHomeName,
-    };
-    const importPath = path.join(path.dirname(filePath), 'home-import-extra.json');
-    await fs.writeFile(
-      importPath,
-      JSON.stringify({ ...importedBundle, items: [...importedBundle.items, cloneItem] }),
-      'utf8',
-    );
-    await page.locator('[aria-labelledby="home-io-modal-title"] input[type="file"]').setInputFiles(importPath);
-    await expect(page.getByText(importedHomeName).first()).toBeVisible();
+    const { content: csvText } = await readDownloadText(csvDownload);
+    expect(csvText).toContain(assetName);
   });
 
-  test('3. Group [kitchen-food] (/personal/kitchen-food/pantry): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
+  test('3. Group [kitchen-food] (/personal/kitchen-food/kitchen?tab=pantry): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
     page,
     browser,
   }) => {
     const itemName = 'E2E-Kitchen-Rice-Initial';
     const editedName = 'E2E-Kitchen-Rice-Edited';
 
-    await loginOnLockPage(page, '/personal/kitchen-food/pantry?tab=inventory');
+    await loginOnLockPage(page, '/personal/kitchen-food/kitchen?tab=pantry');
+    await page.getByRole('tab', { name: /Inventory/i }).click();
     await expect(page.getByLabel('Search kitchen inventory')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add Item', exact: true })).toBeVisible();
 
-    // Create item via Add Item (re-click if SSR hydration was completing on initial mount)
     await page.getByRole('button', { name: 'Add First Item' }).click();
     await page.locator('#k-add-name').fill(itemName);
     await page.getByRole('dialog', { name: 'Add Kitchen Item' }).locator('button[type="submit"]').click();
 
-    await page.getByRole('tab', { name: /Inventory/i }).click();
     await expect(page.getByRole('main').getByText(itemName).first()).toBeVisible();
 
     await page.reload();
     await page.getByRole('tab', { name: /Inventory/i }).click();
     await expect(page.getByRole('main').getByText(itemName).first()).toBeVisible();
 
-    await openSecondSessionAndVerify(browser, '/personal/kitchen-food/pantry?tab=inventory', async (page2) => {
+    await openSecondSessionAndVerify(browser, '/personal/kitchen-food/kitchen?tab=pantry', async (page2) => {
+      await page2.getByRole('tab', { name: /Inventory/i }).click();
       await expect(page2.getByRole('main').getByText(itemName).first()).toBeVisible();
     });
 
-    // Search
     const search = page.getByLabel('Search kitchen inventory');
     await search.fill('MissingSpice999');
     await expect(page.getByRole('main').getByText(itemName)).toHaveCount(0);
@@ -339,13 +286,11 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await expect(page.getByRole('main').getByText(itemName).first()).toBeVisible();
     await search.fill('');
 
-    // Edit
     await page.getByRole('button', { name: `Edit ${itemName}` }).click();
     await page.locator('#k-edit-name').fill(editedName);
     await page.getByRole('button', { name: 'Save Changes' }).click();
     await expect(page.getByRole('main').getByText(editedName).first()).toBeVisible();
 
-    // Archive -> Show archived -> Restore
     await page.getByRole('button', { name: `Edit ${editedName}` }).click();
     await page.getByRole('button', { name: 'Archive', exact: true }).click();
     await expect(page.getByRole('main').getByText(editedName)).toHaveCount(0);
@@ -354,7 +299,6 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await page.getByRole('button', { name: 'Restore', exact: true }).click();
     await expect(page.getByRole('main').getByText(editedName).first()).toBeVisible();
 
-    // Export JSON & Import JSON
     await page.getByRole('button', { name: /Export \/ Import/i }).click();
     const [download] = await Promise.all([
       page.waitForEvent('download'),
@@ -380,97 +324,17 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await expect(page.getByRole('main').getByText(importedKitchenName).first()).toBeVisible();
   });
 
-  test('4. Group [wardrobe-things] (/personal/wardrobe-things/wardrobe): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
-    page,
-    browser,
-  }) => {
-    const garmentName = 'E2E-Wardrobe-Shirt-Initial';
-    const editedGarment = 'E2E-Wardrobe-Shirt-Edited';
-
-    await loginOnLockPage(page, '/personal/wardrobe-things/wardrobe');
-    await expect(page.getByRole('button', { name: 'Add Item', exact: true })).toBeVisible();
-
-    await page.getByRole('button', { name: 'Add Item', exact: true }).click();
-    await page.locator('#qa-w-name').fill(garmentName);
-    await page.getByRole('dialog', { name: 'Quick add wardrobe item' }).locator('button[type="submit"]').click();
-    await expect(page.getByRole('main').getByText(garmentName).first()).toBeVisible();
-
-    await page.reload();
-    await expect(page.getByRole('main').getByText(garmentName).first()).toBeVisible();
-
-    await openSecondSessionAndVerify(browser, '/personal/wardrobe-things/wardrobe', async (page2) => {
-      await expect(page2.getByRole('main').getByText(garmentName).first()).toBeVisible();
-    });
-
-    // Search
-    const search = page.getByLabel('Search wardrobe');
-    await search.fill('NonexistentJacket');
-    await expect(page.getByRole('main').getByText(garmentName)).toHaveCount(0);
-    await search.fill('Wardrobe-Shirt');
-    await expect(page.getByRole('main').getByText(garmentName).first()).toBeVisible();
-    await search.fill('');
-
-    // Open item details -> Edit -> Save Changes
-    await page.getByLabel(`View details for ${garmentName}`).click();
-    await page.getByRole('button', { name: 'Edit', exact: true }).click();
-    await page.locator('#edit-w-name').fill(editedGarment);
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    await expect(page.getByRole('main').getByText(editedGarment).first()).toBeVisible();
-
-    // Archive -> Expand Filters -> Show archived items -> Restore
-    await page.getByRole('button', { name: 'Archive', exact: true }).click();
-    await expect(page.getByRole('main').getByText(editedGarment)).toHaveCount(0);
-    await page.getByRole('button', { name: /^Filters/i }).click();
-    await page.getByLabel('Show archived items').check();
-    await expect(page.getByRole('main').getByText(editedGarment).first()).toBeVisible();
-    await page.getByLabel(`View details for ${editedGarment}`).click();
-    await page.getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.getByRole('button', { name: 'Back to Gallery' }).click();
-    await expect(page.getByRole('main').getByText(editedGarment).first()).toBeVisible();
-
-    // Export JSON + Import JSON
-    await page.getByRole('button', { name: /Backup \/ ZIP/i }).click();
-    const [download] = await Promise.all([
-      page.waitForEvent('download'),
-      page.getByRole('dialog', { name: /Import and export Wardrobe data/i }).getByRole('button', { name: 'JSON', exact: true }).click(),
-    ]);
-    const { filePath, content } = await readDownloadText(download);
-    const parsed = unwrapExport<{ items: Array<Record<string, unknown>> }>(content);
-    expect(parsed.items.some((i) => i.name === editedGarment)).toBe(true);
-
-    const importedWardrobe = 'E2E-Wardrobe-Kurta-Imported';
-    const extraItem = { ...parsed.items[0], id: 'e2e-wardrobe-imp-1', name: importedWardrobe };
-    const importPath = path.join(path.dirname(filePath), 'wardrobe-import.json');
-    await fs.writeFile(
-      importPath,
-      JSON.stringify({
-        moduleId: 'wardrobe',
-        schemaVersion: 1,
-        data: { ...parsed, items: [...parsed.items, extraItem] },
-      }),
-      'utf8',
-    );
-    await page
-      .getByRole('dialog', { name: /Import and export Wardrobe data/i })
-      .locator('input[type="file"]')
-      .setInputFiles(importPath);
-    await expect(page.getByRole('main').getByText(importedWardrobe).first()).toBeVisible();
-  });
-
-  test('5. Group [vault] (/personal/vault/notes, Level 2 server-gated): unlock, create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
+  test('4. Group [vault-health] (/personal/vault-health/vault?tab=notes, Level 2): unlock, create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
     page,
     browser,
   }) => {
     const noteTitle = 'E2E-Vault-Note-Initial';
     const editedTitle = 'E2E-Vault-Note-Edited';
 
-    await loginOnLockPage(page, '/personal/vault/notes');
-    await expect(page.getByLabel('Sensitive module unlock code')).toBeVisible();
-    await page.getByLabel('Sensitive module unlock code').fill(LEVEL2_CODE);
-    await page.getByRole('button', { name: /Unlock Sensitive Modules/i }).click();
+    await loginOnLockPage(page, '/personal/vault-health/vault?tab=notes');
+    await unlockLevel2IfPrompted(page);
     await expect(page.getByRole('button', { name: 'New Entry' })).toBeVisible();
 
-    // Create note
     await page.getByRole('button', { name: 'New Entry' }).click();
     await page.getByPlaceholder('Short descriptive title').fill(noteTitle);
     await page.getByRole('button', { name: 'Create Entry' }).click();
@@ -479,14 +343,11 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await page.reload();
     await expect(page.getByRole('main').getByText(noteTitle).first()).toBeVisible();
 
-    // 2nd independent browser session: Level 1 login + Level 2 unlock -> verify persisted note
-    await openSecondSessionAndVerify(browser, '/personal/vault/notes', async (page2) => {
-      await page2.getByLabel('Sensitive module unlock code').fill(LEVEL2_CODE);
-      await page2.getByRole('button', { name: /Unlock Sensitive Modules/i }).click();
+    await openSecondSessionAndVerify(browser, '/personal/vault-health/vault?tab=notes', async (page2) => {
+      await unlockLevel2IfPrompted(page2);
       await expect(page2.getByRole('main').getByText(noteTitle).first()).toBeVisible();
     });
 
-    // Search
     const search = page.locator('#notes-search-input');
     await search.fill('NoMatchingNote777');
     await expect(page.getByRole('main').getByText(noteTitle)).toHaveCount(0);
@@ -494,13 +355,11 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await expect(page.getByRole('main').getByText(noteTitle).first()).toBeVisible();
     await search.fill('');
 
-    // Edit
     await page.getByRole('button', { name: `Edit ${noteTitle}` }).click();
     await page.getByPlaceholder('Short descriptive title').fill(editedTitle);
     await page.getByRole('button', { name: 'Save Changes' }).click();
     await expect(page.getByRole('main').getByText(editedTitle).first()).toBeVisible();
 
-    // Archive -> Archived tab -> Restore
     await page.getByRole('button', { name: `Archive ${editedTitle}` }).click();
     await expect(page.getByRole('main').getByText(editedTitle)).toHaveCount(0);
     await page.getByRole('tab', { name: /^Archived \(1\)/i }).click();
@@ -509,7 +368,6 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await page.getByRole('tab', { name: /^Active/i }).click();
     await expect(page.getByRole('main').getByText(editedTitle).first()).toBeVisible();
 
-    // Export JSON + Import JSON via Import / Export dialog
     await page.getByRole('button', { name: 'Import / Export' }).click();
     await page.getByRole('dialog').getByRole('tab', { name: /Export/i }).click();
     const [download] = await Promise.all([
@@ -537,154 +395,106 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await expect(page.getByRole('main').getByText(importedNoteTitle).first()).toBeVisible();
   });
 
-  test('6. Group [learn-ai] (/personal/learn-ai/language-companion): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
+  test('5. Group [plan-learn] (/personal/plan-learn/calendar-reminders): create, reload, 2nd session, search, edit, archive, restore, .ics export', async ({
     page,
     browser,
   }) => {
-    const front = 'E2E-Card-Front';
-    const editedFront = 'E2E-Card-Front-Updated';
+    const eventTitle = 'E2E-PlanLearn-Event-Initial';
+    const editedTitle = 'E2E-PlanLearn-Event-Updated';
 
-    await loginOnLockPage(page, '/personal/learn-ai/language-companion');
-    await page.getByRole('tab', { name: /Leitner Deck/i }).click();
-    await page.getByRole('button', { name: 'Create Custom Card' }).click();
-    await page.getByPlaceholder('e.g., धन्यवाद').fill(front);
-    await page.getByPlaceholder('e.g., Thank you').fill('Testing Meaning');
-    await page.getByRole('button', { name: 'Save Flashcard' }).click();
-    await expect(page.getByRole('main').getByText(front).first()).toBeVisible();
+    await loginOnLockPage(page, '/personal/plan-learn/calendar-reminders');
+    await page.getByRole('button', { name: /Manage Events & Recurring/i }).click();
+    await page.getByRole('button', { name: 'Add Event', exact: true }).first().click();
+    await page.locator('#field-title').fill(eventTitle);
+    await page.locator('#field-startsAt').fill('2026-12-22T11:00');
+    await page.getByRole('button', { name: 'Save Record', exact: true }).click();
+    await expect(page.getByRole('main').getByText(eventTitle).first()).toBeVisible();
 
     await page.reload();
-    await page.getByRole('tab', { name: /Leitner Deck/i }).click();
-    await expect(page.getByRole('main').getByText(front).first()).toBeVisible();
+    await page.getByRole('button', { name: /Manage Events & Recurring/i }).click();
+    await expect(page.getByRole('main').getByText(eventTitle).first()).toBeVisible();
 
-    await openSecondSessionAndVerify(browser, '/personal/learn-ai/language-companion', async (page2) => {
-      await page2.getByRole('tab', { name: /Leitner Deck/i }).click();
-      await expect(page2.getByRole('main').getByText(front).first()).toBeVisible();
+    await openSecondSessionAndVerify(browser, '/personal/plan-learn/calendar-reminders', async (page2) => {
+      await page2.getByRole('button', { name: /Manage Events & Recurring/i }).click();
+      await expect(page2.getByRole('main').getByText(eventTitle).first()).toBeVisible();
     });
 
-    // Search
-    const search = page.getByLabel('Search flashcards');
-    await search.fill('NoCardXYZ');
-    await expect(page.getByText('No matching flashcards in this view.')).toBeVisible();
-    await expect(page.getByRole('button', { name: `Edit card ${front}` })).toHaveCount(0);
-    await search.fill('Card-Front');
-    await expect(page.getByRole('button', { name: `Edit card ${front}` })).toBeVisible();
+    const search = page.getByPlaceholder('Search events...');
+    await search.fill('NoEventMatch999');
+    await expect(page.getByRole('main').getByText(eventTitle)).toHaveCount(0);
+    await search.fill('PlanLearn-Event');
+    await expect(page.getByRole('main').getByText(eventTitle).first()).toBeVisible();
     await search.fill('');
 
-    // Edit
-    await page.getByRole('button', { name: `Edit card ${front}` }).click();
-    await page.getByLabel(`Edit front for ${front}`).fill(editedFront);
-    await page.getByRole('button', { name: `Save card ${front}` }).click();
-    await expect(page.getByRole('main').getByText(editedFront).first()).toBeVisible();
+    await page.getByRole('button', { name: `Edit ${eventTitle}`, exact: true }).click();
+    await page.locator('#field-title').fill(editedTitle);
+    await page.getByRole('button', { name: 'Update Record', exact: true }).click();
+    await expect(page.getByRole('main').getByText(editedTitle).first()).toBeVisible();
 
-    // Archive -> Show Archived -> Restore
-    await page.getByRole('button', { name: `Archive card ${editedFront}` }).click();
-    await expect(page.getByRole('main').getByText(editedFront)).toHaveCount(0);
-    await page.getByRole('button', { name: 'Show Archived' }).click();
-    await expect(page.getByRole('main').getByText(editedFront).first()).toBeVisible();
-    await page.getByRole('button', { name: `Restore card ${editedFront}` }).click();
-    await page.getByRole('button', { name: 'Viewing Archived' }).click();
-    await expect(page.getByRole('main').getByText(editedFront).first()).toBeVisible();
+    await page.getByRole('button', { name: `Archive ${editedTitle}`, exact: true }).click();
+    await expect(page.getByRole('main').getByText(editedTitle)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Archived', exact: true }).click();
+    await expect(page.getByRole('main').getByText(editedTitle).first()).toBeVisible();
+    await page.getByRole('button', { name: `Restore ${editedTitle}`, exact: true }).click();
+    await page.getByRole('button', { name: 'Viewing Archived', exact: true }).click();
+    await expect(page.getByRole('main').getByText(editedTitle).first()).toBeVisible();
 
-    // Export JSON & Import JSON via ModuleShell
-    const [download] = await Promise.all([
+    const [icsDownload] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: 'JSON', exact: true }).click(),
+      page.getByRole('link', { name: /Export \.ics/i }).click(),
     ]);
-    const { filePath, content } = await readDownloadText(download);
-    const parsed = unwrapExport<{ flashcards: Array<Record<string, unknown>> }>(content);
-    expect(parsed.flashcards.some((c) => c.frontText === editedFront)).toBe(true);
-
-    const importedFront = 'E2E-Card-Imported';
-    const importPath = path.join(path.dirname(filePath), 'learn-import.json');
-    await fs.writeFile(
-      importPath,
-      JSON.stringify({
-        ...parsed,
-        flashcards: [
-          ...parsed.flashcards,
-          { ...parsed.flashcards[0], id: undefined, frontText: importedFront, backText: 'Imported Back' },
-        ],
-      }),
-      'utf8',
-    );
-    await page.locator('input[type="file"][accept*="json"]').first().setInputFiles(importPath);
-    await expect(page.getByRole('main').getByText(importedFront).first()).toBeVisible();
+    const { content: icsContent } = await readDownloadText(icsDownload);
+    expect(icsContent).toContain('BEGIN:VCALENDAR');
   });
 
-  test('7. Group [network-security] (/professional/network-security/firewall-reviewer): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
+  test('6. Group [network-security] (/professional/network-security/cert-domain-tracker): create, reload, 2nd session, export, import', async ({
     page,
     browser,
   }) => {
-    const fwName = 'e2e-fw-prod-01';
-    const editedFwName = 'e2e-fw-prod-01-updated';
+    const host = 'e2e-portal.example.com';
 
-    await loginOnLockPage(page, '/professional/network-security/firewall-reviewer');
-    await page.getByPlaceholder('e.g. dc-blr-fw01-prod').fill(fwName);
-    await page
-      .getByPlaceholder(/Paste Palo Alto/i)
-      .fill('set rulebase security rules allow-web from trust to untrust application web-browsing action allow');
-    await page.getByRole('button', { name: 'Save Review to History' }).click();
-    await expect(page.getByRole('main').getByText(fwName).first()).toBeVisible();
+    await loginOnLockPage(page, '/professional/network-security/cert-domain-tracker');
+    await page.locator('#cd-host').fill(host);
+    await page.locator('#cd-exp').fill('2027-06-15');
+    await page.getByRole('button', { name: 'Add Asset', exact: true }).click();
+    await expect(page.getByRole('main').getByText(host).first()).toBeVisible();
 
     await page.reload();
-    await expect(page.getByRole('main').getByText(fwName).first()).toBeVisible();
+    await expect(page.getByRole('main').getByText(host).first()).toBeVisible();
 
-    await openSecondSessionAndVerify(browser, '/professional/network-security/firewall-reviewer', async (page2) => {
-      await expect(page2.getByRole('main').getByText(fwName).first()).toBeVisible();
+    await openSecondSessionAndVerify(browser, '/professional/network-security/cert-domain-tracker', async (page2) => {
+      await expect(page2.getByRole('main').getByText(host).first()).toBeVisible();
     });
 
-    // Search
-    const search = page.getByLabel('Search firewall reviews');
-    await search.fill('NoFwXYZ');
-    await expect(page.getByRole('main').getByText(fwName)).toHaveCount(0);
-    await search.fill('fw-prod');
-    await expect(page.getByRole('main').getByText(fwName).first()).toBeVisible();
-    await search.fill('');
-
-    // Edit
-    await page.getByRole('button', { name: `Edit review ${fwName}` }).click();
-    await page.getByLabel(`Edit ruleset name for ${fwName}`).fill(editedFwName);
-    await page.getByRole('button', { name: `Save review ${fwName}` }).click();
-    await expect(page.getByRole('main').getByText(editedFwName).first()).toBeVisible();
-
-    // Archive -> Show Archived -> Restore
-    await page.getByRole('button', { name: `Archive review ${editedFwName}` }).click();
-    await expect(page.getByRole('main').getByText(editedFwName)).toHaveCount(0);
-    await page.getByRole('button', { name: 'Show Archived' }).click();
-    await expect(page.getByRole('main').getByText(editedFwName).first()).toBeVisible();
-    await page.getByRole('button', { name: `Restore review ${editedFwName}` }).click();
-    await page.getByRole('button', { name: 'Viewing Archived' }).click();
-    await expect(page.getByRole('main').getByText(editedFwName).first()).toBeVisible();
-
-    // Export & Import JSON
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: 'JSON', exact: true }).click(),
     ]);
     const { filePath, content } = await readDownloadText(download);
-    const parsed = unwrapExport<{ savedReviews: Array<Record<string, unknown>> }>(content);
-    expect(parsed.savedReviews.some((r) => r.rulesetName === editedFwName)).toBe(true);
+    const parsed = unwrapExport<Array<Record<string, unknown>>>(content);
+    expect(parsed.some((r) => r.hostname === host)).toBe(true);
 
-    const importedFw = 'e2e-fw-imported-02';
-    const importPath = path.join(path.dirname(filePath), 'fw-import.json');
+    const importedHost = 'e2e-api.example.com';
+    const importPath = path.join(path.dirname(filePath), 'certs-import.json');
     await fs.writeFile(
       importPath,
       JSON.stringify([
         {
-          ...parsed.savedReviews[0],
-          id: undefined,
-          rulesetName: importedFw,
-          archived: false,
-          archivedAt: null,
+          id: 'e2e-cert-imp-1',
+          hostname: importedHost,
+          port: 443,
+          domainExpiry: '2027-09-01',
+          alertThresholdDays: 30,
+          status: 'healthy',
         },
       ]),
       'utf8',
     );
     await page.locator('input[type="file"][accept*="json"]').first().setInputFiles(importPath);
-    await expect(page.getByRole('main').getByText(importedFw).first()).toBeVisible();
+    await expect(page.getByRole('main').getByText(importedHost).first()).toBeVisible();
   });
 
-  test('8. Group [cloud-platform] (/professional/cloud-platform/homelab-dashboard): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
+  test('7. Group [cloud-platform] (/professional/cloud-platform/homelab-dashboard, Level 2): unlock, create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
     page,
     browser,
   }) => {
@@ -692,133 +502,108 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     const editedNode = 'e2e-pve-node-updated';
 
     await loginOnLockPage(page, '/professional/cloud-platform/homelab-dashboard');
+    await unlockLevel2IfPrompted(page);
+
     await page.getByPlaceholder('e.g. pve-node-01').fill(nodeName);
     await page.getByPlaceholder('10.10.10.11').fill('10.10.20.44');
     await page.getByRole('button', { name: 'Add Node' }).click();
     await expect(page.getByRole('main').getByText(nodeName).first()).toBeVisible();
-    // Must show honest "No data yet" instead of fake 100% uptime
     await expect(page.getByRole('main').getByText('No data yet').first()).toBeVisible();
 
     await page.reload();
     await expect(page.getByRole('main').getByText(nodeName).first()).toBeVisible();
 
     await openSecondSessionAndVerify(browser, '/professional/cloud-platform/homelab-dashboard', async (page2) => {
+      await unlockLevel2IfPrompted(page2);
       await expect(page2.getByRole('main').getByText(nodeName).first()).toBeVisible();
     });
 
-    // Search
     const search = page.getByLabel('Search homelab nodes');
     await search.fill('NoNodeXYZ');
-    await expect(page.getByRole('main').getByText(nodeName)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: `Edit ${nodeName}` })).toHaveCount(0);
     await search.fill('pve-node');
-    await expect(page.getByRole('main').getByText(nodeName).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: `Edit ${nodeName}` })).toBeVisible();
     await search.fill('');
 
-    // Edit
     await page.getByRole('button', { name: `Edit ${nodeName}` }).click();
     await page.getByLabel(`Edit name for ${nodeName}`).fill(editedNode);
     await page.getByRole('button', { name: `Save ${nodeName}` }).click();
-    await expect(page.getByRole('main').getByText(editedNode).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: `Edit ${editedNode}` })).toBeVisible();
 
-    // Archive -> Show Archived Nodes -> Restore
     await page.getByRole('button', { name: `Archive ${editedNode}` }).click();
-    await expect(page.getByRole('main').getByText(editedNode)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: `Edit ${editedNode}` })).toHaveCount(0);
     await page.getByRole('button', { name: 'Show Archived Nodes' }).click();
-    await expect(page.getByRole('main').getByText(editedNode).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: `Restore ${editedNode}` })).toBeVisible();
     await page.getByRole('button', { name: `Restore ${editedNode}` }).click();
     await page.getByRole('button', { name: 'Viewing Archived Nodes' }).click();
-    await expect(page.getByRole('main').getByText(editedNode).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: `Edit ${editedNode}` })).toBeVisible();
 
-    // Export & Import JSON
-    const [download] = await Promise.all([
+    // Level-2 sensitive modules intentionally refuse plain JSON export; verify that guard and test CSV export + JSON import.
+    await page.getByRole('button', { name: 'JSON', exact: true }).click();
+    await expect(page.getByText(/Plain JSON export is disabled for sensitive modules/i)).toBeVisible();
+
+    const [csvDownload] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: 'JSON', exact: true }).click(),
+      page.getByRole('button', { name: 'CSV', exact: true }).click(),
     ]);
-    const { filePath, content } = await readDownloadText(download);
-    const parsed = unwrapExport<Array<Record<string, unknown>>>(content);
-    expect(parsed.some((n) => n.nodeName === editedNode)).toBe(true);
+    const { filePath, content: csvContent } = await readDownloadText(csvDownload);
+    expect(csvContent).toContain(editedNode);
 
     const importedNode = 'e2e-pve-node-imported';
     const importPath = path.join(path.dirname(filePath), 'homelab-import.json');
     await fs.writeFile(
       importPath,
-      JSON.stringify([{ ...parsed[0], id: undefined, nodeName: importedNode, archived: false, archivedAt: null }]),
+      JSON.stringify([
+        {
+          nodeName: importedNode,
+          nodeRole: 'Virtualization Host',
+          ipAddress: '10.10.20.55',
+          status: 'unknown',
+          archived: false,
+        },
+      ]),
       'utf8',
     );
     await page.locator('input[type="file"][accept*="json"]').first().setInputFiles(importPath);
-    await expect(page.getByRole('main').getByText(importedNode).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: `Edit ${importedNode}` })).toBeVisible();
   });
 
-  test('9. Group [productivity-ai] (/professional/productivity-ai/meeting-actions): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
+  test('8. Group [productivity-knowledge] (/professional/productivity-knowledge/work-journal): create, reload, 2nd session, search, review pack export', async ({
     page,
     browser,
   }) => {
-    const actionTitle = 'E2E-Meeting-Action-Initial';
-    const editedTitle = 'E2E-Meeting-Action-Updated';
+    const headline = 'E2E-Journal-Cutover-Latency-Fix';
 
-    await loginOnLockPage(page, '/professional/productivity-ai/meeting-actions');
-    await page.getByRole('button', { name: /Action Tracker/i }).click();
-    await page.getByPlaceholder('Follow-up action description...').fill(actionTitle);
-    await page.getByPlaceholder('Owner', { exact: true }).fill('OpsOwner');
-    await page.locator('form:has(input[placeholder="Follow-up action description..."]) button[type="submit"]').click();
-    await expect(page.getByRole('main').getByText(actionTitle).first()).toBeVisible();
+    await loginOnLockPage(page, '/professional/productivity-knowledge/work-journal');
+    await page.getByPlaceholder('What I did / headline...').fill(headline);
+    await page.getByPlaceholder('Details: what I shipped, unblocked, or decided...').fill('Moved runtime region to sin1 and added advisory lock.');
+    await page.getByRole('button', { name: 'Capture', exact: true }).click();
+    await expect(page.getByRole('main').getByText(headline).first()).toBeVisible();
 
     await page.reload();
-    await page.getByRole('button', { name: /Action Tracker/i }).click();
-    await expect(page.getByRole('main').getByText(actionTitle).first()).toBeVisible();
+    await expect(page.getByRole('main').getByText(headline).first()).toBeVisible();
 
-    await openSecondSessionAndVerify(browser, '/professional/productivity-ai/meeting-actions', async (page2) => {
-      await page2.getByRole('button', { name: /Action Tracker/i }).click();
-      await expect(page2.getByRole('main').getByText(actionTitle).first()).toBeVisible();
+    await openSecondSessionAndVerify(browser, '/professional/productivity-knowledge/work-journal', async (page2) => {
+      await expect(page2.getByRole('main').getByText(headline).first()).toBeVisible();
     });
 
-    // Search
-    const search = page.getByPlaceholder('Search task, owner, or meeting...');
-    await search.fill('NoActionXYZ');
-    await expect(page.getByRole('main').getByText(actionTitle)).toHaveCount(0);
-    await search.fill('Meeting-Action');
-    await expect(page.getByRole('main').getByText(actionTitle).first()).toBeVisible();
-    await search.fill('');
+    const filterInput = page.getByPlaceholder('Filter entries by title, metric, tag, or project...');
+    await filterInput.fill('NoMatchJournal999');
+    await expect(page.getByRole('main').getByText(headline)).toHaveCount(0);
+    await filterInput.fill('Cutover-Latency');
+    await expect(page.getByRole('main').getByText(headline).first()).toBeVisible();
+    await filterInput.fill('');
 
-    // Edit
-    await page.getByRole('button', { name: `Edit action ${actionTitle}` }).click();
-    await page.getByLabel(`Edit action ${actionTitle}`).fill(editedTitle);
-    await page.getByRole('button', { name: `Save action ${actionTitle}` }).click();
-    await expect(page.getByRole('main').getByText(editedTitle).first()).toBeVisible();
-
-    // Archive -> Show Archived -> Restore
-    await page.getByRole('button', { name: `Archive action ${editedTitle}` }).click();
-    await expect(page.getByRole('main').getByText(editedTitle)).toHaveCount(0);
-    await page.getByRole('button', { name: 'Show Archived' }).click();
-    await expect(page.getByRole('main').getByText(editedTitle).first()).toBeVisible();
-    await page.getByRole('button', { name: `Restore action ${editedTitle}` }).click();
-    await page.getByRole('button', { name: 'Viewing Archived' }).click();
-    await expect(page.getByRole('main').getByText(editedTitle).first()).toBeVisible();
-
-    // Export & Import JSON
-    const [download] = await Promise.all([
+    await page.getByRole('button', { name: /Appraisal Review Pack/i }).click();
+    const [mdDownload] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: 'JSON', exact: true }).click(),
+      page.getByRole('button', { name: /Download \.md/i }).click(),
     ]);
-    const { filePath, content } = await readDownloadText(download);
-    const parsed = unwrapExport<{ actions: Array<Record<string, unknown>> }>(content);
-    expect(parsed.actions.some((a) => a.title === editedTitle)).toBe(true);
-
-    const importedAction = 'E2E-Meeting-Action-Imported';
-    const importPath = path.join(path.dirname(filePath), 'meeting-import.json');
-    await fs.writeFile(
-      importPath,
-      JSON.stringify({
-        meetings: [],
-        actions: [{ ...parsed.actions[0], id: undefined, title: importedAction, archived: false, archivedAt: null }],
-      }),
-      'utf8',
-    );
-    await page.locator('input[type="file"][accept*="json"]').first().setInputFiles(importPath);
-    await expect(page.getByRole('main').getByText(importedAction).first()).toBeVisible();
+    const { content: mdText } = await readDownloadText(mdDownload);
+    expect(mdText).toContain(headline);
   });
 
-  test('10. Group [business] (/professional/business/inventory-tracker): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
+  test('9. Group [business] (/professional/business/inventory-tracker): create, reload, 2nd session, edit, archive, restore, export, import, search', async ({
     page,
     browser,
   }) => {
@@ -841,7 +626,6 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
       await expect(page2.getByRole('main').getByText(skuName).first()).toBeVisible();
     });
 
-    // Search
     const search = page.getByLabel('Search SKUs');
     await search.fill('NoSkuXYZ');
     await expect(page.getByRole('main').getByText(skuName)).toHaveCount(0);
@@ -849,13 +633,11 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await expect(page.getByRole('main').getByText(skuName).first()).toBeVisible();
     await search.fill('');
 
-    // Edit
     await page.getByRole('button', { name: `Edit ${skuCode}` }).click();
     await page.getByLabel(`Edit name for ${skuName}`).fill(editedSkuName);
     await page.getByRole('button', { name: `Save ${skuCode}` }).click();
     await expect(page.getByRole('main').getByText(editedSkuName).first()).toBeVisible();
 
-    // Archive -> Archived tab -> Restore
     await page.getByRole('button', { name: `Archive ${skuCode}` }).click();
     await expect(page.getByRole('main').getByText(editedSkuName)).toHaveCount(0);
     await page.getByRole('button', { name: /^Archived \(1\)/i }).click();
@@ -864,7 +646,6 @@ test.describe.serial('End-to-End Persistence Verification across All 10 Module G
     await page.getByRole('button', { name: /^Active \(1\)/i }).click();
     await expect(page.getByRole('main').getByText(editedSkuName).first()).toBeVisible();
 
-    // Export & Import JSON
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: 'JSON', exact: true }).click(),

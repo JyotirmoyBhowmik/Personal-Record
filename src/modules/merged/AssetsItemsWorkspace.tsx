@@ -31,6 +31,7 @@ import {
   Textarea,
 } from '../../components/ui/primitives';
 import { useDbModuleCollection } from '../../hooks/useDbModuleCollection';
+import { encryptBinaryAttachment } from '../../lib/crypto';
 import { apiFetch } from '../../lib/csrf-client';
 import { daysUntil, formatDate, formatINR, generateId } from '../../lib/utils';
 import { decryptNotePayload, encryptNotePayload } from '../notes-vault/crypto';
@@ -124,19 +125,6 @@ interface AssetCarryChecklistRow {
   name: string;
   items: string[];
   notes?: string | null;
-}
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = String(reader.result || '');
-      const idx = res.indexOf(',');
-      resolve(idx >= 0 ? res.slice(idx + 1) : res);
-    };
-    reader.onerror = () => reject(new Error('Failed to read file'));
-    reader.readAsDataURL(file);
-  });
 }
 
 export const AssetsItemsWorkspace: React.FC = () => {
@@ -310,7 +298,12 @@ export const AssetsItemsWorkspace: React.FC = () => {
       toast.error(`${file.name} exceeds 4 MB attachment limit`);
       return null;
     }
-    const payloadBase64 = await fileToBase64(file);
+    if (serialPassphrase.trim().length < 6) {
+      toast.error('Enter a Vault passphrase (min 6 chars) above before uploading an encrypted attachment.');
+      return null;
+    }
+    const rawBytes = new Uint8Array(await file.arrayBuffer());
+    const encrypted = await encryptBinaryAttachment(rawBytes, serialPassphrase.trim());
     const res = await apiFetch('/api/attachments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -319,8 +312,11 @@ export const AssetsItemsWorkspace: React.FC = () => {
         recordId,
         fileName: file.name,
         contentType: file.type || 'application/octet-stream',
-        payloadBase64,
-        isClientEncrypted: false,
+        payloadBase64: encrypted.ciphertextBase64,
+        isClientEncrypted: true,
+        encryptionIv: encrypted.iv,
+        encryptionSalt: encrypted.salt,
+        kdfIterations: encrypted.iter,
       }),
     });
     if (!res.ok) return null;

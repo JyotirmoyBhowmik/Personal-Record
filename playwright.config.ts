@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import { defineConfig } from '@playwright/test';
 
-const chromePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const chromePath =
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const hasSystemChrome = fs.existsSync(chromePath);
 const port = Number(process.env.E2E_PORT || 3105);
 const baseURL = `http://localhost:${port}`;

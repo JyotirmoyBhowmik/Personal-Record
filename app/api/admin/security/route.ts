@@ -4,7 +4,9 @@ import { ensureDatabaseMigrated, unlockBlockedSubnet } from '../../../../src/db/
 import { getEnvOnlyKeysStatus } from '../../../../src/lib/admin-settings';
 import { requireApiAccess } from '../../../../src/lib/api-guard';
 import {
+  clearAllCachedSessions,
   getSecurityGateConfig,
+  invalidateCachedSession,
   isSensitiveUnlockCodeConfigured,
   setSensitiveUnlockCode,
   verifyAdminStepUp,
@@ -280,6 +282,7 @@ export async function POST(request: NextRequest) {
     if (!targetSessionId) {
       return NextResponse.json({ error: 'Session ID is required.' }, { status: 400 });
     }
+    invalidateCachedSession(targetSessionId);
     await executeSql(
       'update sessions set revoked_at = now(), sensitive_unlocked_until = null, admin_elevated_until = null where id = $1::uuid and revoked_at is null',
       [targetSessionId],
@@ -298,6 +301,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (action === 'revoke-all-sessions') {
+    clearAllCachedSessions();
     const res = await executeSql(
       'update sessions set revoked_at = now(), sensitive_unlocked_until = null, admin_elevated_until = null where revoked_at is null',
     );

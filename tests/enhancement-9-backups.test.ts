@@ -1,7 +1,36 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { NextRequest } from 'next/server';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+const blobStore = new Map<string, string>();
+
+vi.mock('@vercel/blob', () => ({
+  put: vi.fn(async (key: string, body: string) => {
+    blobStore.set(key, body);
+    return {
+      url: `https://private.blob.vercel-storage.com/${key}`,
+      pathname: key,
+    };
+  }),
+  get: vi.fn(async (key: string) => {
+    const content = blobStore.get(key);
+    if (!content) {
+      return { statusCode: 404, stream: null };
+    }
+    return {
+      statusCode: 200,
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(content));
+          controller.close();
+        },
+      }),
+    };
+  }),
+  del: vi.fn(async (urlOrKey: string) => {
+    blobStore.delete(urlOrKey);
+  }),
+}));
+
 import { executeSql } from '../src/db/index';
 import { ensureDatabaseMigrated } from '../src/db/migrate';
 import { createOrUpsertModuleRecordServer } from '../src/db/repository-server';
@@ -17,15 +46,19 @@ beforeAll(async () => {
   process.env.CRON_SECRET = 'cron-secret-32-chars-minimum-12345';
   process.env.CONFIG_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
   process.env.BACKUP_ENCRYPTION_PASSPHRASE = 'test-backup-passphrase-strong-99';
-  delete process.env.BLOB_READ_WRITE_TOKEN;
+  process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_test_token_enh9';
   delete process.env.NEON_API_KEY;
   delete process.env.NEON_PROJECT_ID;
   await ensureDatabaseMigrated();
 });
 
+afterEach(() => {
+  blobStore.clear();
+  process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_test_token_enh9';
+});
+
 describe('Enhancement 9 — Scheduled Encrypted Backups & Restore Verification', () => {
-  it('writes encrypted backup to private storage, queues link-less email notification, and passes monthly restore verification', async () => {
-    // Configure recipient email to verify link-less outbox notification
+  it('writes encrypted backup to private Vercel Blob storage, verifies SHA-256 read-back, queues link-less email notification, and passes monthly restore verification', async () => {
     await executeSql(
       `insert into app_settings (key, value, is_secret, updated_by, updated_at)
        values ('alerts.email_to', 'owner@example.com', false, 'test', now()),
@@ -34,7 +67,6 @@ describe('Enhancement 9 — Scheduled Encrypted Backups & Restore Verification',
        on conflict (key) do update set value = excluded.value`,
     );
 
-    // Ensure at least one domain record exists
     const rec = await createOrUpsertModuleRecordServer('kitchen', {
       id: 'enh9-backup-pantry-item',
       name: 'Assam CTC Backup Test',
@@ -44,7 +76,7 @@ describe('Enhancement 9 — Scheduled Encrypted Backups & Restore Verification',
       unit: 'pack',
     });
 
-    // 1. Run scheduled backup via cron route
+    // 1. Run scheduled backup via cron route (backed by private Vercel Blob)
     const cronBackupRes = await cronPost(
       new NextRequest('https://personal.jyotirmoyb.com/api/cron/backup-scheduled', {
         method: 'POST',
@@ -68,17 +100,12 @@ describe('Enhancement 9 — Scheduled Encrypted Backups & Restore Verification',
     expect(cronBackupJson.ok).toBe(true);
     expect(cronBackupJson.run.status).toBe('success');
     expect(cronBackupJson.run.encrypted).toBe(true);
-    expect(cronBackupJson.run.storageBackend).toBe('local-private');
+    expect(cronBackupJson.run.storageBackend).toBe('vercel-blob-private');
     expect(cronBackupJson.run.totalRecords).toBeGreaterThanOrEqual(1);
     expect(cronBackupJson.run.emailNotified).toBe(true);
 
-    // Verify stored object on disk is encrypted envelope (contains no plaintext domain string)
-    const privateFile = path.join(
-      process.cwd(),
-      '.backups-private',
-      cronBackupJson.run.storageKey,
-    );
-    const storedRaw = await fs.readFile(privateFile, 'utf8');
+    // Verify stored object in Blob store is encrypted envelope (contains no plaintext domain string)
+    const storedRaw = blobStore.get(cronBackupJson.run.storageKey) || '';
     expect(storedRaw).toContain('"encrypted":true');
     expect(storedRaw).toContain('"AES-256-GCM"');
     expect(storedRaw).not.toContain('Assam CTC Backup Test');
@@ -104,6 +131,7 @@ describe('Enhancement 9 — Scheduled Encrypted Backups & Restore Verification',
       ok: boolean;
       restoreTest: {
         status: string;
+        targetMode: string;
         expectedTotal: number;
         restoredTotal: number;
         mismatchesCount: number;
@@ -112,6 +140,7 @@ describe('Enhancement 9 — Scheduled Encrypted Backups & Restore Verification',
     };
     expect(restoreJson.ok).toBe(true);
     expect(restoreJson.restoreTest.status).toBe('passed');
+    expect(restoreJson.restoreTest.targetMode).toBe('isolated-pglite');
     expect(restoreJson.restoreTest.mismatchesCount).toBe(0);
     expect(restoreJson.restoreTest.restoredTotal).toBe(restoreJson.restoreTest.expectedTotal);
     expect(restoreJson.restoreTest.branchDeleted).toBe(true);
@@ -161,8 +190,7 @@ describe('Enhancement 9 — Scheduled Encrypted Backups & Restore Verification',
     expect(statusJson.runs.length).toBeGreaterThanOrEqual(1);
     expect(statusJson.restoreTests.some((t) => t.status === 'passed')).toBe(true);
 
-    // Cleanup test files & test domain record
-    await fs.rm(privateFile, { force: true });
+    // Cleanup test domain record
     await executeSql(`delete from kitchen_items where id = $1::uuid`, [rec.id]);
   });
 });

@@ -71,6 +71,7 @@ import { ScheduledBackupPanel } from '../components/admin/ScheduledBackupPanel';
 import { AiGovernancePanel } from '../components/admin/AiGovernancePanel';
 import { FeatureFlagsPanel } from '../components/admin/FeatureFlagsPanel';
 import { ObservabilityPanel, type ClientErrorAuditEntry } from '../components/admin/ObservabilityPanel';
+import { GoLivePanel } from '../components/admin/GoLivePanel';
 import type { DbObservabilitySnapshot } from '../lib/observability';
 
 type AdminTabId =
@@ -82,7 +83,8 @@ type AdminTabId =
   | 'admin-modules'
   | 'admin-data'
   | 'admin-audit'
-  | 'admin-reference-data';
+  | 'admin-reference-data'
+  | 'admin-golive';
 
 function resolveAdminTab(pathname: string): AdminTabId {
   if (pathname === '/admin/settings') return 'admin-settings';
@@ -93,6 +95,7 @@ function resolveAdminTab(pathname: string): AdminTabId {
   if (pathname === '/admin/data') return 'admin-data';
   if (pathname === '/admin/audit' || pathname === '/admin/audit-log') return 'admin-audit';
   if (pathname === '/admin/reference-data') return 'admin-reference-data';
+  if (pathname === '/admin/golive') return 'admin-golive';
   return 'admin-dashboard';
 }
 
@@ -3842,6 +3845,11 @@ export const AdminModulesPage: React.FC = () => {
           </Card>
         </div>
       )}
+
+      {/* ===================================================================
+          PAGE 8: GO-LIVE READINESS (/admin/golive)
+         =================================================================== */}
+      {activeTab === 'admin-golive' && <GoLivePanel />}
         </>
       )}
     </div>

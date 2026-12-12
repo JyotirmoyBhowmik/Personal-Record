@@ -43,6 +43,7 @@ import { getAdaptiveMobileNavModel } from '../../lib/mobile-navigation';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/primitives';
 import { CommandPalette, GlobalSearchInput } from './GlobalSearch';
+import { LatencyIndicator } from './LatencyIndicator';
 import { PwaUpdatePrompt } from './PwaUpdatePrompt';
 import { NotificationCentreButton } from '../notifications/NotificationCentreDrawer';
 import { OfflineSyncIndicator } from '../pwa/OfflineSyncIndicator';
@@ -610,6 +611,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               <PWAInstallButton />
             </div>
 
+            <LatencyIndicator />
             <OfflineSyncIndicator />
             <NotificationCentreButton />
 

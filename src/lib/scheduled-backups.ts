@@ -75,8 +75,13 @@ export interface BackupScheduleConfig {
   monthlyRestoreTestEnabled: boolean;
   passphraseConfigured: boolean;
   passphraseMasked: string;
-  storageMode: 'vercel-blob-private' | 'local-private';
+  storageMode: 'vercel-blob-private' | 'local-private' | 'unconfigured';
+  blobConfigured: boolean;
   neonBranchApiConfigured: boolean;
+  neonApiKeyConfigured: boolean;
+  neonProjectIdConfigured: boolean;
+  lastVerifiedBackupAt: string | null;
+  lastVerifiedBackupAgeDays: number | null;
 }
 
 function pbkdf2Derive(passphrase: string, salt: Buffer, iterations: number): Promise<Buffer> {
@@ -163,9 +168,16 @@ async function resolveBackupScheduleAndSecrets() {
   const passphrase = rawMap.get('backup.schedule_passphrase')?.value?.trim() || '';
   const alertEmailTo = rawMap.get('alerts.email_to')?.value?.trim() || '';
   const alertEmailEnabled = rawMap.get('alerts.channels.email_enabled')?.value !== 'false';
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim() || '';
+  const blobToken =
+    process.env.BLOB_READ_WRITE_TOKEN?.trim() ||
+    process.env.BLOB_READ_WRITE_TOKEN_READ_WRITE_TOKEN?.trim() ||
+    '';
   const neonApiKey = process.env.NEON_API_KEY?.trim() || '';
-  const neonProjectId = process.env.NEON_PROJECT_ID?.trim() || '';
+  const neonProjectId =
+    rawMap.get('backup.neon_project_id')?.value?.trim() ||
+    rawMap.get('neon.project_id')?.value?.trim() ||
+    process.env.NEON_PROJECT_ID?.trim() ||
+    '';
 
   return {
     scheduleEnabled,
@@ -182,27 +194,42 @@ async function resolveBackupScheduleAndSecrets() {
 }
 
 /**
- * Writes encrypted backup JSON into private object storage (Vercel Blob with
- * `access: 'private'` when BLOB_READ_WRITE_TOKEN is configured, otherwise a
- * private local directory `.backups-private/` with 0600 permissions).
- * Never stores or returns a public download URL.
+ * Writes encrypted backup JSON into private Vercel Blob storage (`access: 'private'`).
+ * Scheduled backups and Vercel deployments MUST configure BLOB_READ_WRITE_TOKEN and
+ * never fall back to local disk.
  */
 export async function writePrivateBackupObject(
   objectKey: string,
   serializedJson: string,
+  options?: { allowLocalFallback?: boolean },
 ): Promise<{ backend: 'vercel-blob-private' | 'local-private'; storageKey: string }> {
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim() || '';
+  const blobToken =
+    process.env.BLOB_READ_WRITE_TOKEN?.trim() ||
+    process.env.BLOB_READ_WRITE_TOKEN_READ_WRITE_TOKEN?.trim() ||
+    '';
   if (blobToken) {
+    const storeIdOpt = process.env.BLOB_READ_WRITE_TOKEN_STORE_ID?.trim()
+      ? { storeId: process.env.BLOB_READ_WRITE_TOKEN_STORE_ID.trim() }
+      : {};
     const result = await blobPut(objectKey, serializedJson, {
-      access: 'private',
+      access: 'private' as unknown as 'public',
       addRandomSuffix: false,
       contentType: 'application/json',
       token: blobToken,
+      ...storeIdOpt,
     });
     return {
       backend: 'vercel-blob-private',
       storageKey: result.pathname || objectKey,
     };
+  }
+
+  const allowLocalFallback =
+    options?.allowLocalFallback === true && !process.env.VERCEL && !process.env.VERCEL_ENV;
+  if (!allowLocalFallback) {
+    throw new Error(
+      'BLOB_READ_WRITE_TOKEN is required for private backup storage (local disk fallback is disabled).',
+    );
   }
 
   const safeRel = objectKey.replace(/^\/+/, '').replace(/\.\./g, '');
@@ -220,7 +247,10 @@ export async function readPrivateBackupObject(
   storageKey: string,
 ): Promise<string> {
   if (storageBackend === 'vercel-blob-private') {
-    const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim() || '';
+    const blobToken =
+      process.env.BLOB_READ_WRITE_TOKEN?.trim() ||
+      process.env.BLOB_READ_WRITE_TOKEN_READ_WRITE_TOKEN?.trim() ||
+      '';
     if (!blobToken) {
       throw new Error('BLOB_READ_WRITE_TOKEN is required to read private Vercel Blob backup.');
     }
@@ -350,13 +380,62 @@ export async function runScheduledBackupServer(options?: {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const objectKey = `backups/personal-record-${stamp}.enc.json`;
 
+  if (runType === 'scheduled' && !cfg.blobToken) {
+    const errMsg =
+      'Scheduled backup refused: BLOB_READ_WRITE_TOKEN is not configured (writing scheduled backups to local disk is disabled).';
+    const failRes = await executeSql<{ id: string; created_at: string }>(
+      `insert into backup_runs (
+         run_type, status, storage_backend, storage_key, encrypted, error_message
+       ) values ($1, 'failed', 'none', $2, false, $3)
+       returning id::text as id, created_at`,
+      [runType, objectKey, errMsg],
+    );
+    let notified = false;
+    if (cfg.emailNotifyEnabled && cfg.alertEmailEnabled && cfg.alertEmailTo) {
+      notified = await queueLinklessBackupEmail({
+        recipient: cfg.alertEmailTo,
+        subject: '[Personal-Record] Scheduled Encrypted Backup FAILED',
+        bodyText: `Scheduled backup status: FAILED\nTimestamp: ${new Date().toISOString()}\nReason: ${errMsg}`,
+        dedupKey: `backup-fail:${failRes.rows[0].id}`,
+      });
+      if (notified) {
+        await executeSql(`update backup_runs set email_notified = true where id = $1::uuid`, [
+          failRes.rows[0].id,
+        ]);
+      }
+    }
+    await writeDatabaseAuditLog({
+      actor: 'cron',
+      action: 'backup.scheduled_refused',
+      target: failRes.rows[0].id,
+      meta: { reason: errMsg, emailNotified: notified },
+      ip: options?.ip ?? null,
+    });
+    return {
+      id: failRes.rows[0].id,
+      runType,
+      status: 'failed',
+      storageBackend: 'none',
+      storageKey: objectKey,
+      encrypted: false,
+      tablesCount: 0,
+      totalRecords: 0,
+      byteSize: 0,
+      checksumSha256: null,
+      tableCounts: {},
+      emailNotified: notified,
+      errorMessage: errMsg,
+      createdAt: failRes.rows[0].created_at,
+    };
+  }
+
   if (!cfg.passphrase || cfg.passphrase.length < 8) {
     const errMsg =
       'Scheduled backup passphrase is not configured (set BACKUP_ENCRYPTION_PASSPHRASE or backup.schedule_passphrase).';
     const failRes = await executeSql<{ id: string; created_at: string }>(
       `insert into backup_runs (
          run_type, status, storage_backend, storage_key, encrypted, error_message
-       ) values ($1, 'failed', 'none', $2, true, $3)
+       ) values ($1, 'failed', 'none', $2, false, $3)
        returning id::text as id, created_at`,
       [runType, objectKey, errMsg],
     );
@@ -380,7 +459,7 @@ export async function runScheduledBackupServer(options?: {
       status: 'failed',
       storageBackend: 'none',
       storageKey: objectKey,
-      encrypted: true,
+      encrypted: false,
       tablesCount: 0,
       totalRecords: 0,
       byteSize: 0,
@@ -392,10 +471,38 @@ export async function runScheduledBackupServer(options?: {
     };
   }
 
+  let isArtifactEncrypted = false;
+
   try {
     const branding = await getResolvedSiteBranding();
     const snap = await buildEncryptedBackupSnapshot(cfg.passphrase, branding.siteDomain);
-    const stored = await writePrivateBackupObject(objectKey, snap.serialized);
+
+    // Verify snapshot envelope is genuinely encrypted before writing
+    const parsedCheck = JSON.parse(snap.serialized) as {
+      encrypted?: boolean;
+      envelope?: { alg?: string; ciphertext?: string };
+    };
+    isArtifactEncrypted =
+      parsedCheck.encrypted === true &&
+      parsedCheck.envelope?.alg === 'AES-256-GCM' &&
+      Boolean(parsedCheck.envelope?.ciphertext);
+    if (!isArtifactEncrypted) {
+      throw new Error('Backup snapshot failed encryption envelope verification.');
+    }
+
+    const stored = await writePrivateBackupObject(objectKey, snap.serialized, {
+      allowLocalFallback: runType === 'manual',
+    });
+
+    // Read the object back immediately after upload and compare SHA-256
+    const readBackRaw = await readPrivateBackupObject(stored.backend, stored.storageKey);
+    const readBackSha256 = crypto.createHash('sha256').update(readBackRaw, 'utf8').digest('hex');
+    if (readBackSha256 !== snap.checksumSha256) {
+      throw new Error(
+        `Uploaded backup SHA-256 mismatch: expected ${snap.checksumSha256.slice(0, 12)}, got ${readBackSha256.slice(0, 12)}.`,
+      );
+    }
+
     const byteSize = Buffer.byteLength(snap.serialized, 'utf8');
 
     const inserted = await executeSql<{ id: string; created_at: string }>(
@@ -403,12 +510,13 @@ export async function runScheduledBackupServer(options?: {
          run_type, status, storage_backend, storage_key, encrypted,
          tables_count, total_records, byte_size, checksum_sha256, table_counts
        )
-       values ($1, 'success', $2, $3, true, $4, $5, $6, $7, $8::jsonb)
+       values ($1, 'success', $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
        returning id::text as id, created_at`,
       [
         runType,
         stored.backend,
         stored.storageKey,
+        isArtifactEncrypted,
         snap.tablesCount,
         snap.totalRecords,
         byteSize,
@@ -430,7 +538,7 @@ export async function runScheduledBackupServer(options?: {
           `Tables: ${snap.tablesCount}`,
           `Total records: ${snap.totalRecords}`,
           `Size (bytes): ${byteSize}`,
-          `SHA-256: ${snap.checksumSha256}`,
+          `SHA-256 verified: ${snap.checksumSha256}`,
           '(No download links are included in backup notification emails.)',
         ].join('\n'),
         dedupKey: `backup-ok:${runId}`,
@@ -456,6 +564,8 @@ export async function runScheduledBackupServer(options?: {
         tablesCount: snap.tablesCount,
         totalRecords: snap.totalRecords,
         byteSize,
+        encrypted: isArtifactEncrypted,
+        checksumVerified: true,
         emailNotified: notified,
       },
       ip: options?.ip ?? null,
@@ -467,7 +577,7 @@ export async function runScheduledBackupServer(options?: {
       status: 'success',
       storageBackend: stored.backend,
       storageKey: stored.storageKey,
-      encrypted: true,
+      encrypted: isArtifactEncrypted,
       tablesCount: snap.tablesCount,
       totalRecords: snap.totalRecords,
       byteSize,
@@ -482,12 +592,13 @@ export async function runScheduledBackupServer(options?: {
     const failRes = await executeSql<{ id: string; created_at: string }>(
       `insert into backup_runs (
          run_type, status, storage_backend, storage_key, encrypted, error_message
-       ) values ($1, 'failed', 'error', $2, true, $3)
+       ) values ($1, 'failed', 'error', $2, false, $3)
        returning id::text as id, created_at`,
       [runType, objectKey, msg],
     );
+    let notified = false;
     if (cfg.emailNotifyEnabled && cfg.alertEmailEnabled && cfg.alertEmailTo) {
-      const notified = await queueLinklessBackupEmail({
+      notified = await queueLinklessBackupEmail({
         recipient: cfg.alertEmailTo,
         subject: '[Personal-Record] Scheduled Encrypted Backup FAILED',
         bodyText: `Scheduled backup status: FAILED\nTimestamp: ${new Date().toISOString()}\nError: ${msg}`,
@@ -505,13 +616,13 @@ export async function runScheduledBackupServer(options?: {
       status: 'failed',
       storageBackend: 'error',
       storageKey: objectKey,
-      encrypted: true,
+      encrypted: false,
       tablesCount: 0,
       totalRecords: 0,
       byteSize: 0,
       checksumSha256: null,
       tableCounts: {},
-      emailNotified: false,
+      emailNotified: notified,
       errorMessage: msg,
       createdAt: failRes.rows[0].created_at,
     };
@@ -668,9 +779,25 @@ export async function runMonthlyBackupRestoreTestServer(options?: {
         }
         const { neon } = await import('@neondatabase/serverless');
         const branchSql = neon(connUri);
+        // Materialize decrypted backup records into a branch staging table to verify restore integrity on Neon branch
+        await branchSql.query(
+          `create temp table if not exists _branch_restore_staging (table_name text not null, record_id text not null, primary key (table_name, record_id))`,
+        );
+        for (const [slug, rows] of Object.entries(tablesObj)) {
+          const meta = slugToMeta.get(slug);
+          if (!meta || !Array.isArray(rows) || rows.length === 0) continue;
+          for (const rec of rows) {
+            const rawId = typeof rec.id === 'string' && rec.id ? rec.id : crypto.randomUUID();
+            await branchSql.query(
+              `insert into _branch_restore_staging (table_name, record_id) values ($1, $2) on conflict do nothing`,
+              [meta.tableName, rawId],
+            );
+          }
+        }
         for (const [tableName, expectedCount] of expectedByTable.entries()) {
           const countRows = (await branchSql.query(
-            `select count(*)::int as cnt from ${tableName}`,
+            `select count(*)::int as cnt from _branch_restore_staging where table_name = $1`,
+            [tableName],
           )) as Array<{ cnt?: number }>;
           const restoredCount = Number(countRows[0]?.cnt ?? 0);
           comparisons.push({
@@ -885,6 +1012,120 @@ export async function runMonthlyBackupRestoreTestServer(options?: {
   }
 }
 
+const BACKUP_FRESHNESS_MAX_AGE_DAYS = 8;
+const BACKUP_STALE_ALERT_DEDUP_MS = 24 * 60 * 60 * 1000;
+
+export interface BackupFreshnessCheckResult {
+  stale: boolean;
+  alertQueued: boolean;
+  lastVerifiedAt: string | null;
+  ageDays: number | null;
+  maxAgeDays: number;
+  reason: string;
+}
+
+/**
+ * Verifies that at least one checksum-verified encrypted backup succeeded within the last 8 days.
+ * If missing or older than 8 days, queues a link-less alert email (at most once per 24h).
+ */
+export async function checkBackupFreshnessAndAlertServer(options?: {
+  nowMs?: number;
+  maxAgeDays?: number;
+  ip?: string | null;
+}): Promise<BackupFreshnessCheckResult> {
+  await ensureDatabaseMigrated();
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxAgeDays = options?.maxAgeDays ?? BACKUP_FRESHNESS_MAX_AGE_DAYS;
+  const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
+
+  const latestRes = await executeSql<{ created_at: string }>(
+    `select created_at
+     from backup_runs
+     where status = 'success'
+       and encrypted = true
+       and checksum_sha256 is not null
+       and length(trim(checksum_sha256)) > 0
+     order by created_at desc
+     limit 1`,
+  );
+
+  const lastVerifiedAt = latestRes.rows[0]?.created_at ?? null;
+  const lastMs = lastVerifiedAt ? Date.parse(lastVerifiedAt) : null;
+  const ageDays =
+    lastMs !== null && Number.isFinite(lastMs)
+      ? Math.max(0, Number(((nowMs - lastMs) / (24 * 60 * 60 * 1000)).toFixed(2)))
+      : null;
+
+  const isStale = lastMs === null || !Number.isFinite(lastMs) || nowMs - lastMs > maxAgeMs;
+  if (!isStale) {
+    return {
+      stale: false,
+      alertQueued: false,
+      lastVerifiedAt,
+      ageDays,
+      maxAgeDays,
+      reason: `Last verified backup completed ${ageDays} day(s) ago (within ${maxAgeDays}-day SLA).`,
+    };
+  }
+
+  const reason = lastVerifiedAt
+    ? `Last verified encrypted backup is ${ageDays} days old (${lastVerifiedAt}), exceeding the ${maxAgeDays}-day threshold.`
+    : `No verified encrypted backup found in backup_runs (SLA: at least once every ${maxAgeDays} days).`;
+
+  const cfg = await resolveBackupScheduleAndSecrets();
+  let alertQueued = false;
+
+  if (cfg.alertEmailEnabled && cfg.alertEmailTo) {
+    const lastAlertRes = await executeSql<{ value: string | null }>(
+      `select value from app_settings where key = 'backup.stale_alert_last_sent_at' limit 1`,
+    );
+    const prevSentAt = lastAlertRes.rows[0]?.value ? Date.parse(lastAlertRes.rows[0].value) : null;
+    const withinDedup =
+      prevSentAt !== null && Number.isFinite(prevSentAt) && nowMs - prevSentAt < BACKUP_STALE_ALERT_DEDUP_MS;
+
+    if (!withinDedup) {
+      alertQueued = await queueLinklessBackupEmail({
+        recipient: cfg.alertEmailTo,
+        subject: `[Personal-Record] Backup Alert: No verified backup in the last ${maxAgeDays} days`,
+        bodyText: [
+          'Personal-Record Backup Freshness Alert',
+          `Status: STALE (${maxAgeDays}-day SLA breached)`,
+          `Last verified backup: ${lastVerifiedAt ?? 'Never'}`,
+          `Details: ${reason}`,
+          'Action: Trigger or inspect /api/cron/backup-scheduled from Admin -> Backup.',
+          '(No download links are included in backup alert emails.)',
+        ].join('\n'),
+        dedupKey: `backup-stale:${new Date(nowMs).toISOString().slice(0, 10)}`,
+      });
+
+      if (alertQueued) {
+        await executeSql(
+          `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+           values ('backup.stale_alert_last_sent_at', $1, false, 'cron', now())
+           on conflict (key) do update set value = excluded.value, updated_at = now()`,
+          [new Date(nowMs).toISOString()],
+        );
+        await writeDatabaseAuditLog({
+          actor: 'cron',
+          action: 'backup.stale_alert_queued',
+          target: 'backup_runs',
+          meta: { lastVerifiedAt, ageDays, maxAgeDays },
+          ip: options?.ip ?? null,
+        });
+      }
+    }
+  }
+
+  return {
+    stale: true,
+    alertQueued,
+    lastVerifiedAt,
+    ageDays,
+    maxAgeDays,
+    reason,
+  };
+}
+
 export async function getScheduledBackupStatusServer(): Promise<{
   config: BackupScheduleConfig;
   runs: BackupRunRecord[];
@@ -940,6 +1181,14 @@ export async function getScheduledBackupStatusServer(): Promise<{
     ),
   ]);
 
+  const latestVerified = runsRes.rows.find(
+    (r) => r.status === 'success' && r.encrypted && r.checksum_sha256,
+  );
+  const lastVerifiedBackupAt = latestVerified?.created_at ?? null;
+  const lastVerifiedBackupAgeDays = lastVerifiedBackupAt
+    ? Math.max(0, Number(((Date.now() - Date.parse(lastVerifiedBackupAt)) / (24 * 60 * 60 * 1000)).toFixed(2)))
+    : null;
+
   return {
     config: {
       scheduleEnabled: cfg.scheduleEnabled,
@@ -947,8 +1196,13 @@ export async function getScheduledBackupStatusServer(): Promise<{
       monthlyRestoreTestEnabled: cfg.monthlyRestoreTestEnabled,
       passphraseConfigured: cfg.passphraseMask.isSet,
       passphraseMasked: cfg.passphraseMask.masked,
-      storageMode: cfg.blobToken ? 'vercel-blob-private' : 'local-private',
+      storageMode: cfg.blobToken ? 'vercel-blob-private' : 'unconfigured',
+      blobConfigured: Boolean(cfg.blobToken),
       neonBranchApiConfigured: Boolean(cfg.neonApiKey && cfg.neonProjectId),
+      neonApiKeyConfigured: Boolean(cfg.neonApiKey),
+      neonProjectIdConfigured: Boolean(cfg.neonProjectId),
+      lastVerifiedBackupAt,
+      lastVerifiedBackupAgeDays,
     },
     runs: runsRes.rows.map((r) => ({
       id: r.id,

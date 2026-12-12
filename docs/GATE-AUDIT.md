@@ -1,5 +1,7 @@
 # Password Gate Security Audit (`docs/GATE-AUDIT.md`)
 
+> **Status: Historical / Superseded.** This audit captures the root-cause investigation that permanently removed the legacy opt-in gate toggle (`ENFORCE_PASSWORD_GATE`) in favor of the fail-closed three-level server gate now in production.
+
 **Target:** `personal.jyotirmoyb.com` (`jyotirmoy-b/personal-record`)  
 **Framework:** Next.js 16.5.1 App Router (Server-Rendered Node.js Runtime)
 

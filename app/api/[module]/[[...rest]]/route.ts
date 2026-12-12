@@ -51,7 +51,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     level: isExport ? 3 : 1,
     sensitiveSlug: moduleSlug,
     requireCsrf: false,
-    routeKey: isExport ? 'module-export' : 'module-read',
+    routeKey: isExport ? 'module-export' : `module-read:${moduleSlug}`,
     maxPerMinute: isExport ? 30 : 120,
   });
   if (!guard.ok) return guard.response;

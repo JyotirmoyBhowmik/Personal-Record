@@ -193,6 +193,21 @@ export async function POST(request: NextRequest) {
         );
       }
     }
+    if (body.neonProjectId !== undefined) {
+      const nextProjectId = String(body.neonProjectId || '').trim();
+      if (nextProjectId && !/^[a-z0-9_-]{4,64}$/i.test(nextProjectId)) {
+        return NextResponse.json(
+          { error: 'Neon project ID contains invalid characters.' },
+          { status: 400 },
+        );
+      }
+      await executeSql(
+        `insert into app_settings (key, value, is_secret, updated_by, updated_at)
+         values ('backup.neon_project_id', $1, false, 'admin', now())
+         on conflict (key) do update set value = excluded.value, updated_at = now()`,
+        [nextProjectId],
+      );
+    }
     const boolPairs: Array<[string, unknown]> = [
       ['backup.schedule_enabled', body.scheduleEnabled],
       ['backup.email_notify_enabled', body.emailNotifyEnabled],
