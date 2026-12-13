@@ -567,13 +567,13 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       {/* Main content area */}
       <div
         className={cn(
-          'flex-1 flex flex-col min-w-0 transition-[padding] duration-150',
+          'flex-1 flex flex-col min-w-0 lg:transition-[padding] lg:duration-150',
           !sidebarCollapsed && 'lg:pl-64',
         )}
       >
         {/* Top bar */}
-        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border bg-card/95 backdrop-blur-xs px-3 sm:px-4 lg:px-6">
-          <div className="flex items-center gap-2 min-w-0 shrink overflow-hidden">
+        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-2 sm:gap-3 border-b border-border bg-card/95 backdrop-blur-xs px-2.5 sm:px-4 lg:px-6 max-w-full overflow-x-clip">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink overflow-hidden">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -593,7 +593,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             </button>
             <Link
               to="/"
-              className="lg:hidden font-display text-sm font-bold tracking-tight text-foreground whitespace-nowrap truncate max-w-[130px] sm:max-w-none"
+              className="hidden sm:inline-block lg:hidden font-display text-sm font-bold tracking-tight text-foreground whitespace-nowrap truncate max-w-[130px]"
             >
               {siteName}
             </Link>
@@ -664,12 +664,15 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             </div>
 
             <LatencyIndicator />
-            <OfflineSyncIndicator />
+            <div className="hidden sm:inline-flex">
+              <OfflineSyncIndicator />
+            </div>
             <NotificationCentreButton />
 
             <TopBarIconButton
               onClick={toggleBlurSensitiveValues}
               ariaPressed={blurSensitiveValues}
+              wrapperClassName="hidden sm:inline-flex"
               tooltip={
                 blurSensitiveValues
                   ? 'Sensitive values blurred — click to reveal'

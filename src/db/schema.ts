@@ -2576,6 +2576,8 @@ export const relocationPlans = pgTable('relocation_plans', {
   moveInDate: date('move_in_date'),
   joiningDate: date('joining_date'),
   budgetTotal: numeric('budget_total', { precision: 14, scale: 2 }).notNull().default('0'),
+  contingencyPct: numeric('contingency_pct', { precision: 5, scale: 2 }).notNull().default('10'),
+  automationToggles: jsonb('automation_toggles').notNull().default({}),
   notes: text('notes').notNull().default(''),
   tags: text('tags').array().notNull().default([]),
   meta: jsonb('meta').notNull().default({}),

@@ -1244,6 +1244,162 @@ function createPersonalExtensionSources(): ReminderSource[] {
       },
     },
 
+    // 19a. Relocation Core (Tasks, Anchor Dates: Notice/LWD/Move/Joining, Claim Deadlines) — Level 2
+    {
+      id: 'relocation',
+      label: 'Relocation',
+      sourceModule: 'relocation',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const items: ReminderItem[] = [];
+
+        const [plansRes, tasksRes, claimsRes] = await Promise.all([
+          executeSql<{
+            id: string;
+            title: string;
+            notice_given_on: string | null;
+            last_working_day: string | null;
+            move_out_date: string | null;
+            move_in_date: string | null;
+            joining_date: string | null;
+            status: string;
+          }>(
+            `select id::text, title,
+                    notice_given_on::text, last_working_day::text,
+                    move_out_date::text, move_in_date::text, joining_date::text, status
+             from relocation_plans
+             where archived_at is null and status in ('planning', 'in_progress')`,
+          ).catch(() => ({ rows: [] })),
+          executeSql<{
+            id: string;
+            plan_id: string;
+            plan_title: string;
+            title: string;
+            phase: number;
+            due_date: string;
+            status: string;
+            risk_level: string;
+          }>(
+            `select t.id::text, t.plan_id::text, p.title as plan_title, t.title, t.phase,
+                    t.due_date::text, t.status, t.risk_level
+             from relocation_tasks t
+             inner join relocation_plans p on p.id = t.plan_id
+             where t.archived_at is null and p.archived_at is null
+               and p.status in ('planning', 'in_progress')
+               and t.status in ('todo', 'doing', 'blocked')
+               and t.due_date is not null`,
+          ).catch(() => ({ rows: [] })),
+          executeSql<{
+            id: string;
+            plan_id: string;
+            plan_title: string;
+            item: string;
+            actual: string;
+            estimate: string;
+            claim_status: string;
+            claim_deadline: string;
+          }>(
+            `select c.id::text, c.plan_id::text, p.title as plan_title, c.item,
+                    c.actual::text, c.estimate::text, c.claim_status, c.claim_deadline::text
+             from relocation_costs c
+             inner join relocation_plans p on p.id = c.plan_id
+             where c.archived_at is null and p.archived_at is null
+               and p.status in ('planning', 'in_progress')
+               and c.reimbursable = true
+               and c.claim_status not in ('reimbursed', 'rejected', 'not_applicable')
+               and c.claim_deadline is not null`,
+          ).catch(() => ({ rows: [] })),
+        ]);
+
+        const pushAnchor = (
+          planId: string,
+          suffix: string,
+          title: string,
+          isoDate: string | null,
+          tab: string,
+          kind: ReminderKind = 'due',
+          lead = 14,
+        ) => {
+          if (!isoDate) return;
+          const dateOnly = isoDate.slice(0, 10);
+          const check = isWithinRange(dateOnly, range, now);
+          if (!check.include) return;
+          items.push({
+            sourceId: 'relocation',
+            sourceLabel: 'Relocation',
+            sourceModule: 'relocation',
+            recordId: `${planId}:${suffix}`,
+            title,
+            date: dateOnly,
+            daysUntil: check.daysUntil,
+            overdue: check.overdue,
+            kind,
+            severity: computeSeverity(check.daysUntil, lead),
+            deepLink: `/personal/life-events/relocation?tab=${tab}`,
+            sensitive: true,
+          });
+        };
+
+        for (const plan of plansRes.rows) {
+          pushAnchor(plan.id, 'notice', `Notice Date (${plan.title})`, plan.notice_given_on, 'exit', 'due', 7);
+          pushAnchor(plan.id, 'lwd', `Last Working Day (${plan.title})`, plan.last_working_day, 'exit', 'due', 14);
+          pushAnchor(plan.id, 'move-out', `Move-Out Day (${plan.title})`, plan.move_out_date, 'move', 'due', 14);
+          pushAnchor(plan.id, 'move-in', `Move-In Day (${plan.title})`, plan.move_in_date, 'housing', 'due', 14);
+          pushAnchor(plan.id, 'joining', `Joining Day (${plan.title})`, plan.joining_date, 'joining', 'due', 14);
+        }
+
+        for (const task of tasksRes.rows) {
+          const dateOnly = task.due_date ? task.due_date.slice(0, 10) : '';
+          if (!dateOnly) continue;
+          const check = isWithinRange(dateOnly, range, now);
+          if (!check.include) continue;
+          items.push({
+            sourceId: 'relocation',
+            sourceLabel: 'Relocation',
+            sourceModule: 'relocation',
+            recordId: task.id,
+            title: `Relocation Task (P${task.phase}): ${task.title}`,
+            date: dateOnly,
+            daysUntil: check.daysUntil,
+            overdue: check.overdue,
+            kind: 'follow-up',
+            severity: task.status === 'blocked' || task.risk_level === 'high' ? computeSeverity(check.daysUntil, 10) : computeSeverity(check.daysUntil, 7),
+            deepLink: `/personal/life-events/relocation?tab=playbook&record=${task.id}`,
+            status: task.status,
+            sensitive: true,
+            actionTarget: 'relocation_tasks',
+          });
+        }
+
+        for (const claim of claimsRes.rows) {
+          const dateOnly = claim.claim_deadline ? claim.claim_deadline.slice(0, 10) : '';
+          if (!dateOnly) continue;
+          const check = isWithinRange(dateOnly, range, now);
+          if (!check.include) continue;
+          const amt = Number(claim.actual || 0) || Number(claim.estimate || 0) || undefined;
+          items.push({
+            sourceId: 'relocation',
+            sourceLabel: 'Relocation',
+            sourceModule: 'relocation',
+            recordId: claim.id,
+            title: `Reimbursement Claim Deadline: ${claim.item} (${claim.plan_title})`,
+            date: dateOnly,
+            daysUntil: check.daysUntil,
+            overdue: check.overdue,
+            kind: 'due',
+            severity: computeSeverity(check.daysUntil, 10),
+            amountOptional: amt,
+            deepLink: `/personal/life-events/relocation?tab=costs&record=${claim.id}`,
+            status: claim.claim_status,
+            sensitive: true,
+          });
+        }
+
+        return items;
+      },
+    },
+
     // 19b. Relocation — Exit & Settlement (Notice, LWD, Two Clocks, Handover, Documents, Insurance Gap) — Level 2
     {
       id: 'relocation-exit-settlement',
@@ -2282,6 +2438,7 @@ export function ensureBuiltinReminderSourcesRegistered(): void {
       BUILTIN_REMINDER_SOURCE_IDS.every((id) => existing.has(id)) &&
       existing.has('health-reminders') &&
       existing.has('travel-trips') &&
+      existing.has('relocation') &&
       existing.has('relocation-exit-settlement') &&
       existing.has('relocation-housing') &&
       existing.has('relocation-move') &&
@@ -2385,17 +2542,19 @@ export async function aggregateReminders(
             sourceId: item.sourceId || source.id,
             sourceLabel: item.sourceLabel || source.label,
             title:
-              locked && source.id === 'relocation-exit-settlement'
-                ? 'Exit & Settlement reminder (Level 2 locked)'
-                : locked && source.id === 'relocation-housing'
-                  ? 'Relocation Housing reminder (Level 2 locked)'
-                  : locked && source.id === 'relocation-move'
-                    ? 'Relocation Move & Transport reminder (Level 2 locked)'
-                    : locked && source.id === 'relocation-settle-in'
-                      ? 'Relocation Settle-in reminder (Level 2 locked)'
-                      : locked && source.id === 'relocation-joining'
-                        ? 'Relocation Joining & Access reminder (Level 2 locked)'
-                        : item.title,
+              locked && source.id === 'relocation'
+                ? 'Relocation reminder (Level 2 locked)'
+                : locked && source.id === 'relocation-exit-settlement'
+                  ? 'Exit & Settlement reminder (Level 2 locked)'
+                  : locked && source.id === 'relocation-housing'
+                    ? 'Relocation Housing reminder (Level 2 locked)'
+                    : locked && source.id === 'relocation-move'
+                      ? 'Relocation Move & Transport reminder (Level 2 locked)'
+                      : locked && source.id === 'relocation-settle-in'
+                        ? 'Relocation Settle-in reminder (Level 2 locked)'
+                        : locked && source.id === 'relocation-joining'
+                          ? 'Relocation Joining & Access reminder (Level 2 locked)'
+                          : item.title,
             daysUntil: dUntil,
             overdue: dUntil < 0,
             advanceNoticeDays: leadDays,
@@ -3121,6 +3280,21 @@ export async function applyReminderAction(input: ReminderActionInput): Promise<{
         [recordId, snoozeDate],
       );
       return { ok: res.rowCount > 0, updatedTable: 'relocation_access_requests', newDate: snoozeDate };
+    }
+
+    case 'relocation_tasks': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update relocation_tasks set status = 'done', completed_at = now(), updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'relocation_tasks' };
+      }
+      const res = await executeSql(
+        `update relocation_tasks set due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'relocation_tasks', newDate: snoozeDate };
     }
 
     default:

@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Check, Sparkles, Zap } from 'lucide-react';
 import { toast } from 'sonner';
+import { apiFetch } from '../lib/csrf-client';
 import {
   QUICK_CAPTURE_TARGET_META,
   parseQuickCaptureInput,
@@ -18,6 +19,14 @@ interface QuickCaptureBarProps {
   onCaptured?: (result: { target: QuickCaptureTarget; title: string; route: string }) => void;
 }
 
+interface RelocationServerPreview {
+  summary: string;
+  planTitle?: string;
+  willOverwriteExisting?: boolean;
+  existingValue?: string | null;
+  lockedOrError?: string;
+}
+
 export const QuickCaptureBar: React.FC<QuickCaptureBarProps> = ({
   compact = false,
   onCaptured,
@@ -28,6 +37,7 @@ export const QuickCaptureBar: React.FC<QuickCaptureBarProps> = ({
   const [aiParsed, setAiParsed] = useState<QuickCaptureParsed | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [relocPreview, setRelocPreview] = useState<RelocationServerPreview | null>(null);
 
   const rulePreview = useMemo(() => parseQuickCaptureInput(input), [input]);
   const effective: QuickCaptureParsed = useMemo(() => {
@@ -42,6 +52,71 @@ export const QuickCaptureBar: React.FC<QuickCaptureBarProps> = ({
   }, [aiParsed, input, overrideTarget, rulePreview]);
 
   const targetMeta = QUICK_CAPTURE_TARGET_META[effective.target];
+
+  useEffect(() => {
+    if (effective.target !== 'relocation' || !input.trim() || !effective.relocationAction) {
+      setRelocPreview(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiFetch('/api/relocation/quick-capture', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'preview',
+            rawInput: effective.rawInput,
+            relocationAction: effective.relocationAction,
+            title: effective.title,
+            date: effective.date ?? null,
+            amount: effective.amount ?? null,
+            vendor: effective.relocationVendor ?? null,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          preview?: {
+            summary?: string;
+            planTitle?: string;
+            willOverwriteExisting?: boolean;
+            existingValue?: string | null;
+          };
+          error?: { message?: string };
+        };
+        if (cancelled) return;
+        if (!res.ok || !data.ok) {
+          setRelocPreview({
+            summary: '',
+            lockedOrError: data.error?.message || 'Unlock Level 2 to preview relocation changes.',
+          });
+          return;
+        }
+        setRelocPreview({
+          summary: data.preview?.summary || effective.title,
+          planTitle: data.preview?.planTitle,
+          willOverwriteExisting: Boolean(data.preview?.willOverwriteExisting),
+          existingValue: data.preview?.existingValue ?? null,
+        });
+      } catch {
+        if (!cancelled) setRelocPreview(null);
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    effective.amount,
+    effective.date,
+    effective.rawInput,
+    effective.relocationAction,
+    effective.relocationVendor,
+    effective.target,
+    effective.title,
+    input,
+  ]);
 
   const handleAiParse = async () => {
     if (!input.trim()) return;
@@ -75,6 +150,7 @@ export const QuickCaptureBar: React.FC<QuickCaptureBarProps> = ({
       setInput('');
       setOverrideTarget(null);
       setAiParsed(null);
+      setRelocPreview(null);
       toast.success(`Saved to ${QUICK_CAPTURE_TARGET_META[savedTarget].label}: ${savedTitle}`, {
         action: {
           label: 'Open',
@@ -104,7 +180,7 @@ export const QuickCaptureBar: React.FC<QuickCaptureBarProps> = ({
                 setAiParsed(null);
               }
             }}
-            placeholder='Quick capture: "buy milk", "passport expires 12 Mar 2031", "pay rent on 5th", "call Ravi tomorrow"'
+            placeholder='Quick capture: "last day 31 Jan", "deposit 60000", "mover quote 28000 Acme", "joining 2 Mar", "buy milk"'
             aria-label="Quick capture input"
             className={cn(
               'w-full rounded-md border border-border bg-background pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -127,45 +203,62 @@ export const QuickCaptureBar: React.FC<QuickCaptureBarProps> = ({
           </Button>
           <Button type="submit" size="sm" disabled={!input.trim() || saving}>
             <Check className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{saving ? 'Saving...' : 'Capture'}</span>
+            <span>{saving ? 'Saving...' : effective.target === 'relocation' ? 'Confirm & Apply' : 'Capture'}</span>
           </Button>
         </div>
       </div>
 
       {input.trim().length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/40 px-3 py-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className="text-muted-foreground">Target:</span>
-            <select
-              aria-label="Quick capture target module"
-              value={effective.target}
-              onChange={(e) => setOverrideTarget(e.target.value as QuickCaptureTarget)}
-              className="rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {(Object.keys(QUICK_CAPTURE_TARGET_META) as QuickCaptureTarget[]).map((k) => (
-                <option key={k} value={k}>
-                  {QUICK_CAPTURE_TARGET_META[k].label}
-                </option>
-              ))}
-            </select>
-            <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" aria-hidden="true" />
-            <span className="font-medium text-foreground truncate max-w-[240px]">
-              {effective.title || input.trim()}
-            </span>
-            {effective.date && (
-              <Badge tone="neutral">{effective.date}</Badge>
-            )}
-            {typeof effective.amount === 'number' && effective.amount > 0 && (
-              <Badge tone="ok">₹{effective.amount.toLocaleString('en-IN')}</Badge>
-            )}
-            {effective.draft && (
-              <Badge tone="warn">Draft · needs review</Badge>
-            )}
-            {effective.confidence === 'ai' && (
-              <Badge tone="ok">AI (redacted)</Badge>
-            )}
+        <div className="space-y-1.5 rounded-md border border-border/80 bg-muted/40 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="text-muted-foreground">Target:</span>
+              <select
+                aria-label="Quick capture target module"
+                value={effective.target}
+                onChange={(e) => setOverrideTarget(e.target.value as QuickCaptureTarget)}
+                className="rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {(Object.keys(QUICK_CAPTURE_TARGET_META) as QuickCaptureTarget[]).map((k) => (
+                  <option key={k} value={k}>
+                    {QUICK_CAPTURE_TARGET_META[k].label}
+                  </option>
+                ))}
+              </select>
+              <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" aria-hidden="true" />
+              <span className="font-medium text-foreground truncate max-w-[240px]">
+                {effective.title || input.trim()}
+              </span>
+              {effective.date && (
+                <Badge tone="neutral">{effective.date}</Badge>
+              )}
+              {typeof effective.amount === 'number' && effective.amount > 0 && (
+                <Badge tone="ok">₹{effective.amount.toLocaleString('en-IN')}</Badge>
+              )}
+              {effective.draft && (
+                <Badge tone="warn">Draft · needs review</Badge>
+              )}
+              {effective.confidence === 'ai' && (
+                <Badge tone="ok">AI (redacted)</Badge>
+              )}
+            </div>
+            <span className="text-[11px] text-muted-foreground">{targetMeta.description}</span>
           </div>
-          <span className="text-[11px] text-muted-foreground">{targetMeta.description}</span>
+
+          {effective.target === 'relocation' && relocPreview && (
+            <div className="border-t border-border/70 pt-1.5 text-[11px]">
+              {relocPreview.lockedOrError ? (
+                <span className="text-amber-700 dark:text-amber-400">{relocPreview.lockedOrError}</span>
+              ) : (
+                <span className="text-muted-foreground">
+                  <strong className="text-foreground">Preview:</strong> {relocPreview.summary}
+                  {relocPreview.willOverwriteExisting && relocPreview.existingValue
+                    ? ` (replaces current value ${relocPreview.existingValue} upon confirmation)`
+                    : ' (creates new record without overwriting existing entries)'}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
     </form>

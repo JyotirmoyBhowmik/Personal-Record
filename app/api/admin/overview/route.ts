@@ -11,6 +11,10 @@ import {
   saveAdminSettingsBatch,
   type ReferenceDataConfig,
 } from '../../../../src/lib/admin-settings';
+import {
+  auditRelocationReferenceTables,
+  DEFAULT_RELOCATION_REFERENCE_TABLES,
+} from '../../../../src/lib/relocation-reference-data';
 import { requireApiAccess } from '../../../../src/lib/api-guard';
 import {
   isSensitiveUnlockCodeConfigured,
@@ -543,8 +547,56 @@ export async function POST(request: NextRequest) {
       ...(current.changeHistory || DEFAULT_REFERENCE_DATA.changeHistory),
     ].slice(0, 50);
 
+    const nextRelocTables = incoming.relocationReferenceTables
+      ? {
+          ...(current.relocationReferenceTables || DEFAULT_RELOCATION_REFERENCE_TABLES),
+          ...incoming.relocationReferenceTables,
+        }
+      : current.relocationReferenceTables || DEFAULT_RELOCATION_REFERENCE_TABLES;
+
+    const urlAudit = auditRelocationReferenceTables(nextRelocTables);
+    if (urlAudit.invalidUrls.length > 0) {
+      const first = urlAudit.invalidUrls[0];
+      return NextResponse.json(
+        {
+          error: `Invalid official source_url in ${first.table} (${first.id}): ${first.reason}`,
+          invalidUrls: urlAudit.invalidUrls,
+        },
+        { status: 400, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
     const merged: ReferenceDataConfig = {
+      verificationNotice:
+        typeof incoming.verificationNotice === 'string' && incoming.verificationNotice.trim()
+          ? incoming.verificationNotice.trim()
+          : current.verificationNotice ?? DEFAULT_REFERENCE_DATA.verificationNotice,
+      taxFramework: incoming.taxFramework
+        ? { ...(current.taxFramework || DEFAULT_REFERENCE_DATA.taxFramework!), ...incoming.taxFramework }
+        : current.taxFramework ?? DEFAULT_REFERENCE_DATA.taxFramework,
+      hraCityClassification: incoming.hraCityClassification
+        ? {
+            ...(current.hraCityClassification || DEFAULT_REFERENCE_DATA.hraCityClassification!),
+            ...incoming.hraCityClassification,
+          }
+        : current.hraCityClassification ?? DEFAULT_REFERENCE_DATA.hraCityClassification,
+      statePayrollDeductions: Array.isArray(incoming.statePayrollDeductions)
+        ? incoming.statePayrollDeductions
+        : current.statePayrollDeductions ?? DEFAULT_REFERENCE_DATA.statePayrollDeductions,
+      stateStampDutyRegistration: Array.isArray(incoming.stateStampDutyRegistration)
+        ? incoming.stateStampDutyRegistration
+        : current.stateStampDutyRegistration ?? DEFAULT_REFERENCE_DATA.stateStampDutyRegistration,
+      stateLocalRules: Array.isArray(incoming.stateLocalRules)
+        ? incoming.stateLocalRules
+        : current.stateLocalRules ?? DEFAULT_REFERENCE_DATA.stateLocalRules,
+      exitSettlement: incoming.exitSettlement
+        ? { ...(current.exitSettlement || DEFAULT_REFERENCE_DATA.exitSettlement!), ...incoming.exitSettlement }
+        : current.exitSettlement ?? DEFAULT_REFERENCE_DATA.exitSettlement,
+      relocationReferenceTables: nextRelocTables,
       taxSlabs: Array.isArray(incoming.taxSlabs) ? incoming.taxSlabs : current.taxSlabs,
+      surchargeSlabs: Array.isArray(incoming.surchargeSlabs)
+        ? incoming.surchargeSlabs
+        : current.surchargeSlabs ?? DEFAULT_REFERENCE_DATA.surchargeSlabs,
       cessAndRebate: incoming.cessAndRebate
         ? { ...current.cessAndRebate, ...incoming.cessAndRebate }
         : current.cessAndRebate,
@@ -571,7 +623,20 @@ export async function POST(request: NextRequest) {
       ip,
     });
 
-    return NextResponse.json({ ok: true, referenceData: merged });
+    await writeDatabaseAuditLog({
+      actor: 'admin',
+      action: 'admin.reference_data_updated',
+      target: section,
+      meta: {
+        summary,
+        verifiedRows: urlAudit.verifiedRows,
+        unverifiedRows: urlAudit.unverifiedRows,
+        staleRows: urlAudit.staleRows,
+      },
+      ip,
+    });
+
+    return NextResponse.json({ ok: true, referenceData: merged, relocationAudit: urlAudit });
   }
 
   if (action === 'purge-trash') {

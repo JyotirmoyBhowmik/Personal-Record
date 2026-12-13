@@ -113,8 +113,14 @@ Configure the following environment variable **names** in Vercel (**Production**
 - **Security Architecture & Threat Model:** [`docs/SECURITY.md`](./docs/SECURITY.md)
 - **Merge & Architecture Rules:** [`docs/MERGE-RULES.md`](./docs/MERGE-RULES.md)
 - **Life Events — Relocation Rules (India-only, Level 2):** [`docs/RELOCATION-RULES.md`](./docs/RELOCATION-RULES.md)
+- **Admin Guide — Maintaining Relocation Reference Data:** [`docs/ADMIN-REFERENCE-DATA-GUIDE.md`](./docs/ADMIN-REFERENCE-DATA-GUIDE.md)
 - **Module Inventory & Data Matrix:** [`docs/MODULES.md`](./docs/MODULES.md)
 - **Final Go-Live Handover Report:** [`docs/FINAL_REPORT.md`](./docs/FINAL_REPORT.md)
+
+### Relocation Content Library & Beginner Mode (India-Only)
+- **156-Task Canonical Playbook** spanning all 9 phases (`0..8`) with declarative `applies_if` scenario tailoring, 6 presets, anchor-date recompute preview diffs, and automated template linting (`npm test`).
+- **7 Admin-Editable Reference Tables** at `/admin/reference-data` (statutory clocks, gratuity cap, 8×50% HRA cities, state PT/stamp duty/tenancy/police/RTO notes, tax forms by year, PF/UAN steps, Aadhaar/KYC steps) with change history, audit logging, strict official Indian government/regulator HTTPS URL enforcement, and automatic **90-day stale warnings**.
+- **Beginner Mode:** Plain-language guidance (~Grade 8), interactive tooltips for 13 relocation terms (`F&F`, `UAN`, `Form 13`, `LWD`, `notice buyout`, `lock-in`, `security deposit`, `stamp duty`, `NOC`, `consignment note`, `transit insurance`, `probation`, `CTC`), progressive disclosure, prominent "What happens if I skip this" cues, 9-phase Confidence Meter, printable playbook, offline reader for non-sensitive generic checklists & glossary only, and a first-use **"How this is not legal or tax advice"** notice.
 - **Personal Module Documentation:**
   - [`docs/personal/MONEY.md`](./docs/personal/MONEY.md)
   - [`docs/personal/HOME.md`](./docs/personal/HOME.md)

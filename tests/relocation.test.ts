@@ -69,7 +69,7 @@ describe('Life Events -> Relocation Pure Engine & Registry', () => {
     expect(RELOCATION_PHASES[0].title).toBe('Decide and negotiate');
     expect(RELOCATION_PHASES[8].title).toBe('Settle in (30, 60, 90 days)');
     expect(RELOCATION_SCENARIO_PRESETS).toHaveLength(6);
-    expect(RELOCATION_SEED_TEMPLATES).toHaveLength(25);
+    expect(RELOCATION_SEED_TEMPLATES.length).toBeGreaterThanOrEqual(150);
   });
 
   it('computes due dates from anchor dates with positive/negative offsets and null unknowns', () => {

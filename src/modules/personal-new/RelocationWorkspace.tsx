@@ -1,17 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  BookOpen,
   Calendar,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
+  FileArchive,
   GripVertical,
   Info,
   MapPin,
   Plus,
+  Printer,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Upload,
+  WifiOff,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ModuleShell } from '../../components/layout/ModuleShell';
@@ -33,14 +42,26 @@ import {
   type RelocationTaskOwner,
   type RelocationTaskStatus,
 } from '../../lib/relocation-engine';
+import { REFERENCE_STALE_DAYS } from '../../lib/relocation-reference-data';
 import { downloadTextFile, formatINR } from '../../lib/utils';
 import { AnchorRecomputeModal } from './relocation/AnchorRecomputeModal';
 import { ExitSettlementTab } from './relocation/ExitSettlementTab';
+import { GlossaryText, RelocationGlossaryModal } from './relocation/GlossaryText';
 import { HousingTab } from './relocation/HousingTab';
 import { JoiningAccessTab } from './relocation/JoiningAccessTab';
 import { MoveTransportTab } from './relocation/MoveTransportTab';
+import {
+  OfflinePlaybookReaderModal,
+  saveGenericPlaybookOfflineCache,
+} from './relocation/OfflinePlaybookReaderModal';
+import { PrintablePlaybookModal } from './relocation/PrintablePlaybookModal';
+import { RelocationBinderModal } from './relocation/RelocationBinderModal';
 import { RelocationCostsView } from './relocation/RelocationCostsView';
 import { RelocationDependenciesView } from './relocation/RelocationDependenciesView';
+import {
+  RelocationIntegrationsTab,
+  type RelocationIntegrationsSnapshot,
+} from './relocation/RelocationIntegrationsTab';
 import { RelocationTaskDetailDrawer } from './relocation/RelocationTaskDetailDrawer';
 import { RelocationWizardModal } from './relocation/RelocationWizardModal';
 import { RolePayTab } from './relocation/RolePayTab';
@@ -54,6 +75,9 @@ import {
   type RelocationTaskDto,
 } from './relocation/types';
 
+const DISCLAIMER_ACK_KEY = 'pr_relocation_disclaimer_ack_v1';
+const BEGINNER_MODE_PREF_KEY = 'pr_relocation_beginner_mode_v1';
+
 type WorkspaceTab =
   | 'overview'
   | 'playbook'
@@ -64,7 +88,8 @@ type WorkspaceTab =
   | 'housing'
   | 'move'
   | 'settle_in'
-  | 'joining';
+  | 'joining'
+  | 'automations';
 type DueFilter = 'all' | 'overdue' | 'next7' | 'undated';
 
 function readInitialWorkspaceTab(): WorkspaceTab {
@@ -74,6 +99,7 @@ function readInitialWorkspaceTab(): WorkspaceTab {
   if (param === 'move' || param === 'move-transport' || param === 'move_transport') return 'move';
   if (param === 'settle-in' || param === 'settle_in') return 'settle_in';
   if (param === 'joining' || param === 'joining-access' || param === 'joining_access') return 'joining';
+  if (param === 'automations' || param === 'integrations' || param === 'sync') return 'automations';
   if (
     param === 'overview' ||
     param === 'playbook' ||
@@ -96,8 +122,29 @@ const RelocationWorkspaceInner: React.FC = () => {
   // Modals & drawers
   const [showWizard, setShowWizard] = useState(false);
   const [showAnchorsModal, setShowAnchorsModal] = useState(false);
+  const [showBinderModal, setShowBinderModal] = useState(false);
+  const [showGlossaryModal, setShowGlossaryModal] = useState(false);
+  const [showPrintModal, setShowPrintModal] = useState(false);
+  const [showOfflineModal, setShowOfflineModal] = useState(false);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [showAddTask, setShowAddTask] = useState(false);
+  const [integrationsSnapshot, setIntegrationsSnapshot] =
+    useState<RelocationIntegrationsSnapshot | null>(null);
+  const [integrationsLoading, setIntegrationsLoading] = useState(false);
+
+  // Beginner mode, progressive disclosure, offline status & first-use disclaimer
+  const [beginnerMode, setBeginnerMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem(BEGINNER_MODE_PREF_KEY) !== '0';
+  });
+  const [showDisclaimerDetails, setShowDisclaimerDetails] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem(DISCLAIMER_ACK_KEY) !== '1';
+  });
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false,
+  );
+  const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
 
   // Add custom task form
   const [newTaskTitle, setNewTaskTitle] = useState('');
@@ -154,15 +201,81 @@ const RelocationWorkspaceInner: React.FC = () => {
     }
   }, [selectedPlanId]);
 
+  const loadIntegrations = useCallback(async (planId: string) => {
+    if (!planId) return;
+    setIntegrationsLoading(true);
+    try {
+      const res = await apiFetch(`/api/relocation/integrations?planId=${encodeURIComponent(planId)}`);
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setIntegrationsSnapshot(data as RelocationIntegrationsSnapshot);
+      }
+    } catch {
+      // Non-blocking
+    } finally {
+      setIntegrationsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadBundle();
   }, [loadBundle]);
 
   const activePlan = bundle?.activePlan ?? null;
+
+  useEffect(() => {
+    if (activePlan?.id) {
+      void loadIntegrations(activePlan.id);
+    } else {
+      setIntegrationsSnapshot(null);
+    }
+  }, [activePlan?.id, loadIntegrations]);
   const tasks = useMemo(() => bundle?.tasks ?? [], [bundle?.tasks]);
   const costs = useMemo(() => bundle?.costs ?? [], [bundle?.costs]);
   const templates = useMemo(() => bundle?.templates ?? [], [bundle?.templates]);
   const readiness = useMemo(() => bundle?.readiness ?? [], [bundle?.readiness]);
+  const referenceAudit = bundle?.referenceAudit ?? null;
+
+  // Track online/offline state for non-sensitive generic playbook reading
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const goOnline = () => setIsOffline(false);
+    const goOffline = () => setIsOffline(true);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  // Cache ONLY generic non-sensitive playbook templates & glossary for offline reading
+  useEffect(() => {
+    if (templates.length > 0) {
+      saveGenericPlaybookOfflineCache(templates);
+    }
+  }, [templates]);
+
+  const toggleBeginnerMode = () => {
+    setBeginnerMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(BEGINNER_MODE_PREF_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const acknowledgeDisclaimer = () => {
+    setShowDisclaimerDetails(false);
+    try {
+      window.localStorage.setItem(DISCLAIMER_ACK_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
   const costSummary = bundle?.costSummary ?? {
     budgetTotal: 0,
     totalEstimate: 0,
@@ -469,18 +582,92 @@ const RelocationWorkspaceInner: React.FC = () => {
     tasks.length === 0 ? 0 : Math.round((totalCompletedTasks / tasks.length) * 100);
 
   return (
-    <div className="space-y-5">
-      {/* Scope & Safety Guidance Disclaimer */}
-      <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
-        <Info className="h-4 w-4 text-primary shrink-0 mt-0.5" />
-        <p className="leading-relaxed">
-          <strong className="text-foreground">India domestic guidance only — not legal or tax advice.</strong>{' '}
-          Rules, timelines, and limits come from versioned reference data with verification dates shown per task. Keep sensitive documents encrypted in Vault (linked here, never duplicated) and enter only the last 4 digits of any ID number.
-        </p>
-      </div>
+    <div className="space-y-5 min-w-0 max-w-full overflow-x-hidden">
+      {/* First-use & reopenable "How this is not legal or tax advice" inline notice */}
+      {showDisclaimerDetails ? (
+        <div
+          role="region"
+          aria-label="How this is not legal or tax advice"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3.5 space-y-2 text-xs"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Info className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1.5 min-w-0">
+                <h2 className="text-sm font-semibold text-foreground">
+                  How this is not legal or tax advice (India domestic guidance)
+                </h2>
+                <p className="text-muted-foreground leading-relaxed">
+                  Relocation checklists, statutory timelines, gratuity caps, HRA rules, and state notes are plain-language planning guides — <strong className="text-foreground">not legal, tax, employment, or immigration advice</strong>. Always verify final numbers against your signed offer letter, written HR policy, lease agreement, and official Indian government portals, or consult a qualified Chartered Accountant / lawyer.
+                </p>
+                <p className="text-muted-foreground leading-relaxed">
+                  Privacy safeguard: store original IDs and agreements in your encrypted Vault (linked here, never duplicated) and enter only the last 4 digits of any ID number.
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="min-h-[44px] sm:min-h-0 shrink-0"
+              onClick={acknowledgeDisclaimer}
+            >
+              I understand
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-4 py-2.5 text-xs text-muted-foreground">
+          <div className="flex items-center gap-2 min-w-0">
+            <Info className="h-3.5 w-3.5 text-primary shrink-0" />
+            <span>
+              <strong className="text-foreground">India domestic guidance only</strong> — not legal or tax advice. Verified dates shown per task.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowDisclaimerDetails(true)}
+            className="text-primary hover:underline font-medium shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+          >
+            Read full notice
+          </button>
+        </div>
+      )}
+
+      {/* Offline Banner */}
+      {isOffline && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
+            <WifiOff className="h-4 w-4 shrink-0" />
+            <span>
+              You appear to be offline. Personal plans require a server connection, but the generic 156-task playbook &amp; glossary are ready for offline reading.
+            </span>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => setShowOfflineModal(true)}>
+            Open Offline Playbook
+          </Button>
+        </div>
+      )}
+
+      {/* Stale Reference Data (>90 days) Warning */}
+      {referenceAudit && referenceAudit.staleRows > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>{referenceAudit.staleRows} reference rule(s)</strong> were last verified more than {REFERENCE_STALE_DAYS} days ago. Double-check official portals before relying on limits.
+            </span>
+          </div>
+          <Link
+            to="/admin/reference-data"
+            className="font-medium text-amber-900 dark:text-amber-200 underline shrink-0"
+          >
+            Review in Admin Reference Data →
+          </Link>
+        </div>
+      )}
 
       {/* Plan selector & top controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {bundle && bundle.plans.length > 0 && (
             <Select
@@ -490,7 +677,7 @@ const RelocationWorkspaceInner: React.FC = () => {
                 void loadBundle(e.target.value);
               }}
               aria-label="Select relocation plan"
-              className="min-w-[220px]"
+              className="min-w-[200px] sm:min-w-[220px] min-h-[44px] sm:min-h-0"
             >
               {bundle.plans.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -501,7 +688,7 @@ const RelocationWorkspaceInner: React.FC = () => {
           )}
           {activePlan && (activePlan.origin_city || activePlan.dest_city) && (
             <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-              <MapPin className="h-3.5 w-3.5" />
+              <MapPin className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {activePlan.origin_city || 'Origin'}
                 {activePlan.origin_state ? `, ${activePlan.origin_state}` : ''} →{' '}
@@ -513,19 +700,75 @@ const RelocationWorkspaceInner: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => setShowWizard(true)}>
+          <Button
+            variant={beginnerMode ? 'default' : 'outline'}
+            size="sm"
+            className="min-h-[44px] sm:min-h-0"
+            onClick={toggleBeginnerMode}
+            aria-pressed={beginnerMode}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>Beginner Mode: {beginnerMode ? 'On' : 'Off'}</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-[44px] sm:min-h-0"
+            onClick={() => setShowGlossaryModal(true)}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>Glossary</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-[44px] sm:min-h-0"
+            onClick={() => setShowOfflineModal(true)}
+          >
+            <WifiOff className="h-3.5 w-3.5" />
+            <span>Offline Guide</span>
+          </Button>
+          <Button size="sm" className="min-h-[44px] sm:min-h-0" onClick={() => setShowWizard(true)}>
             <Sparkles className="h-3.5 w-3.5" />
             <span>New Move Wizard</span>
           </Button>
           {activePlan && (
             <>
-              <Button variant="outline" size="sm" onClick={() => setShowAnchorsModal(true)}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-h-[44px] sm:min-h-0"
+                onClick={() => setShowAnchorsModal(true)}
+              >
                 <CalendarClock className="h-3.5 w-3.5" />
                 <span>Edit Anchors</span>
               </Button>
-              <Button variant="outline" size="sm" onClick={() => void handleExportPlanBundle()}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-h-[44px] sm:min-h-0"
+                onClick={() => setShowPrintModal(true)}
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>Print Playbook</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-h-[44px] sm:min-h-0"
+                onClick={() => setShowBinderModal(true)}
+              >
+                <FileArchive className="h-3.5 w-3.5" />
+                <span>Relocation Binder</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-h-[44px] sm:min-h-0"
+                onClick={() => void handleExportPlanBundle()}
+              >
                 <Download className="h-3.5 w-3.5" />
-                <span>Export Bundle</span>
+                <span>Export JSON</span>
               </Button>
             </>
           )}
@@ -536,7 +779,12 @@ const RelocationWorkspaceInner: React.FC = () => {
             onChange={(e) => void handleImportPlanFile(e)}
             className="hidden"
           />
-          <Button variant="outline" size="sm" onClick={() => importInputRef.current?.click()}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-[44px] sm:min-h-0"
+            onClick={() => importInputRef.current?.click()}
+          >
             <Upload className="h-3.5 w-3.5" />
             <span>Import Bundle</span>
           </Button>
@@ -578,6 +826,7 @@ const RelocationWorkspaceInner: React.FC = () => {
               { value: 'move', label: 'Move & Transport' },
               { value: 'settle_in', label: 'Settle-in' },
               { value: 'joining', label: 'Joining & Access' },
+              { value: 'automations', label: 'Automations & Sync' },
             ]}
           />
 
@@ -690,15 +939,15 @@ const RelocationWorkspaceInner: React.FC = () => {
                 </Card>
               </div>
 
-              {/* 9-Phase Roadmap with Explicit Readiness Explanation */}
+              {/* 9-Phase Roadmap & Confidence Meter */}
               <Card className="overflow-hidden">
                 <div className="border-b border-border px-4 py-3 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-foreground">
-                      9-Phase Roadmap &amp; Readiness Score
+                      9-Phase Confidence Meter &amp; Readiness
                     </h3>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Readiness counts <strong>Done + Skipped</strong> divided by total tasks in each phase. Click any phase to filter your Playbook.
+                      Each phase shows completion (<strong>Done + Skipped</strong>) and flags blocked or high-risk overdue tasks. Click any phase to open its Playbook checklist.
                     </p>
                   </div>
                   <span className="text-xs font-mono tabular-nums text-foreground font-semibold">
@@ -706,38 +955,62 @@ const RelocationWorkspaceInner: React.FC = () => {
                   </span>
                 </div>
                 <div className="divide-y divide-border">
-                  {readiness.map((r) => (
-                    <button
-                      key={r.phase}
-                      type="button"
-                      onClick={() => {
-                        setPhaseFilter(String(r.phase));
-                        setTab('playbook');
-                      }}
-                      className="w-full text-left px-4 py-3.5 hover:bg-muted/30 transition-colors space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-mono text-xs text-muted-foreground w-5 shrink-0">
-                            {r.phase}
-                          </span>
-                          <span className="text-sm font-medium text-foreground truncate">
-                            {r.title}
-                          </span>
+                  {readiness.map((r) => {
+                    const barColor =
+                      r.confidenceLevel === 'needs_attention'
+                        ? 'bg-amber-500'
+                        : r.confidenceLevel === 'high'
+                          ? 'bg-emerald-600 dark:bg-emerald-500'
+                          : 'bg-primary';
+                    const confidenceTone =
+                      r.confidenceLevel === 'needs_attention'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : r.confidenceLevel === 'high'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-muted-foreground';
+                    return (
+                      <button
+                        key={r.phase}
+                        type="button"
+                        onClick={() => {
+                          setPhaseFilter(String(r.phase));
+                          setTab('playbook');
+                        }}
+                        className="w-full text-left px-4 py-3.5 hover:bg-muted/30 transition-colors space-y-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-xs text-muted-foreground w-5 shrink-0">
+                              {r.phase}
+                            </span>
+                            <span className="text-sm font-medium text-foreground truncate">
+                              {r.title}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <span className={`inline-flex items-center gap-1 text-xs font-medium ${confidenceTone}`}>
+                              {r.confidenceLevel === 'needs_attention' ? (
+                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                              ) : r.confidenceLevel === 'high' ? (
+                                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                              ) : null}
+                              <span>{r.confidenceLabel}</span>
+                            </span>
+                            <span className="text-xs font-mono tabular-nums font-semibold text-foreground w-10 text-right">
+                              {r.scorePct}%
+                            </span>
+                          </div>
                         </div>
-                        <span className="text-xs font-mono tabular-nums font-semibold text-foreground shrink-0">
-                          {r.scorePct}%
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
-                        <div
-                          className="h-full bg-primary transition-all"
-                          style={{ width: `${r.scorePct}%` }}
-                        />
-                      </div>
-                      <p className="text-xs text-muted-foreground">{r.explanation}</p>
-                    </button>
-                  ))}
+                        <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${barColor}`}
+                            style={{ width: `${r.scorePct}%` }}
+                          />
+                        </div>
+                        <p className="text-xs text-muted-foreground">{r.explanation}</p>
+                      </button>
+                    );
+                  })}
                 </div>
               </Card>
             </div>
@@ -1010,6 +1283,7 @@ const RelocationWorkspaceInner: React.FC = () => {
                         Boolean(task.due_date && task.due_date < todayIso) &&
                         task.status !== 'done' &&
                         task.status !== 'skipped';
+                      const isExpanded = Boolean(expandedTaskIds[task.id]);
 
                       return (
                         <div
@@ -1018,108 +1292,182 @@ const RelocationWorkspaceInner: React.FC = () => {
                           onDragStart={() => setDragTaskId(task.id)}
                           onDragOver={(e) => e.preventDefault()}
                           onDrop={() => void handleDropTask(task.id)}
-                          className={`flex flex-col sm:flex-row sm:items-center gap-3 px-4 py-3 hover:bg-muted/20 transition-colors ${
+                          className={`px-4 py-3 hover:bg-muted/20 transition-colors space-y-2.5 ${
                             dragTaskId === task.id ? 'opacity-50' : ''
                           }`}
                         >
-                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                            <span
-                              className="mt-1 text-muted-foreground cursor-grab active:cursor-grabbing shrink-0"
-                              title="Drag to reorder"
-                            >
-                              <GripVertical className="h-4 w-4" />
-                            </span>
-                            <input
-                              type="checkbox"
-                              className="mt-1 shrink-0"
-                              checked={checked}
-                              onChange={(e) =>
-                                setSelectedTaskIds((prev) =>
-                                  e.target.checked
-                                    ? [...prev, task.id]
-                                    : prev.filter((id) => id !== task.id),
-                                )
-                              }
-                              aria-label={`Select ${task.title}`}
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setActiveTaskId(task.id)}
-                              className="text-left min-w-0 flex-1"
-                            >
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className={`h-2 w-2 rounded-full shrink-0 ${riskDotClass(task.risk_level)}`}
-                                  title={`${task.risk_level} risk`}
-                                />
-                                <span
-                                  className={`text-sm font-medium truncate ${statusTextClass(task.status)}`}
+                          <div className="flex flex-col sm:flex-row sm:items-start gap-3">
+                            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                              <span
+                                className="mt-1 text-muted-foreground cursor-grab active:cursor-grabbing shrink-0 hidden sm:inline-flex"
+                                title="Drag to reorder"
+                              >
+                                <GripVertical className="h-4 w-4" />
+                              </span>
+                              <input
+                                type="checkbox"
+                                className="mt-1.5 h-4 w-4 shrink-0"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedTaskIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, task.id]
+                                      : prev.filter((id) => id !== task.id),
+                                  )
+                                }
+                                aria-label={`Select ${task.title}`}
+                              />
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTaskId(task.id)}
+                                  className="text-left min-w-0 w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
                                 >
-                                  {task.title}
-                                </span>
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`h-2 w-2 rounded-full shrink-0 ${riskDotClass(task.risk_level)}`}
+                                      title={`${task.risk_level} risk`}
+                                    />
+                                    <span
+                                      className={`text-sm font-medium leading-snug ${statusTextClass(task.status)}`}
+                                    >
+                                      {task.title}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground mt-0.5">
+                                    <span>
+                                      P{task.phase} {RELOCATION_PHASE_MAP[task.phase]?.shortTitle}
+                                    </span>
+                                    <span>·</span>
+                                    <span>{OWNER_LABELS[task.owner]}</span>
+                                    {task.est_time && (
+                                      <>
+                                        <span>·</span>
+                                        <span>{task.est_time}</span>
+                                      </>
+                                    )}
+                                    {task.depends_on.length > 0 && (
+                                      <>
+                                        <span>·</span>
+                                        <span>{task.depends_on.length} prereq(s)</span>
+                                      </>
+                                    )}
+                                    {task.linked_module && (
+                                      <>
+                                        <span>·</span>
+                                        <span className="font-mono">{task.linked_module}</span>
+                                      </>
+                                    )}
+                                  </div>
+                                </button>
+
+                                {/* Beginner Mode prominent inline "What happens if I skip this" */}
+                                {beginnerMode && task.skip_consequence && (
+                                  <div className="flex items-start gap-1.5 text-xs text-muted-foreground pt-0.5">
+                                    <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                                    <span>
+                                      <strong className="text-foreground">If skipped:</strong>{' '}
+                                      <GlossaryText text={task.skip_consequence} enabled={beginnerMode} />
+                                    </span>
+                                  </div>
+                                )}
                               </div>
-                              <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground mt-0.5">
-                                <span>
-                                  P{task.phase} {RELOCATION_PHASE_MAP[task.phase]?.shortTitle}
-                                </span>
-                                <span>·</span>
-                                <span>{OWNER_LABELS[task.owner]}</span>
-                                {task.est_time && (
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 pl-6 sm:pl-0">
+                              <span
+                                className={`text-xs font-mono tabular-nums ${
+                                  isOverdue
+                                    ? 'text-red-600 dark:text-red-400 font-semibold'
+                                    : 'text-muted-foreground'
+                                }`}
+                              >
+                                {task.due_date ?? 'Undated'}
+                              </span>
+                              <Select
+                                value={task.status}
+                                onChange={(e) =>
+                                  void handlePatchTask(task.id, {
+                                    status: e.target.value as RelocationTaskStatus,
+                                  })
+                                }
+                                className="min-h-[44px] sm:min-h-0 sm:h-8 text-xs w-32"
+                                aria-label={`Status for ${task.title}`}
+                              >
+                                {(Object.keys(STATUS_LABELS) as RelocationTaskStatus[]).map((st) => (
+                                  <option key={st} value={st}>
+                                    {STATUS_LABELS[st]}
+                                  </option>
+                                ))}
+                              </Select>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-[44px] sm:min-h-0"
+                                onClick={() =>
+                                  setExpandedTaskIds((prev) => ({
+                                    ...prev,
+                                    [task.id]: !prev[task.id],
+                                  }))
+                                }
+                                aria-expanded={isExpanded}
+                              >
+                                {isExpanded ? (
                                   <>
-                                    <span>·</span>
-                                    <span>{task.est_time}</span>
+                                    <span>Less</span>
+                                    <ChevronUp className="h-3.5 w-3.5" />
+                                  </>
+                                ) : (
+                                  <>
+                                    <span>Steps</span>
+                                    <ChevronDown className="h-3.5 w-3.5" />
                                   </>
                                 )}
-                                {task.depends_on.length > 0 && (
-                                  <>
-                                    <span>·</span>
-                                    <span>{task.depends_on.length} prereq(s)</span>
-                                  </>
-                                )}
-                                {task.linked_module && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="font-mono">{task.linked_module}</span>
-                                  </>
-                                )}
-                              </div>
-                            </button>
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="min-h-[44px] sm:min-h-0"
+                                onClick={() => setActiveTaskId(task.id)}
+                              >
+                                Guide
+                              </Button>
+                            </div>
                           </div>
 
-                          <div className="flex items-center justify-end gap-2.5 shrink-0 pl-9 sm:pl-0">
-                            <span
-                              className={`text-xs font-mono tabular-nums ${
-                                isOverdue
-                                  ? 'text-red-600 dark:text-red-400 font-semibold'
-                                  : 'text-muted-foreground'
-                              }`}
-                            >
-                              {task.due_date ?? 'Undated'}
-                            </span>
-                            <Select
-                              value={task.status}
-                              onChange={(e) =>
-                                void handlePatchTask(task.id, {
-                                  status: e.target.value as RelocationTaskStatus,
-                                })
-                              }
-                              className="h-8 text-xs w-32"
-                              aria-label={`Status for ${task.title}`}
-                            >
-                              {(Object.keys(STATUS_LABELS) as RelocationTaskStatus[]).map((st) => (
-                                <option key={st} value={st}>
-                                  {STATUS_LABELS[st]}
-                                </option>
-                              ))}
-                            </Select>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setActiveTaskId(task.id)}
-                            >
-                              Guide
-                            </Button>
-                          </div>
+                          {/* Progressive Disclosure Inline Quick Steps */}
+                          {isExpanded && (
+                            <div className="ml-6 sm:ml-10 rounded-lg border border-border bg-muted/25 p-3 space-y-2 text-xs">
+                              {task.why && (
+                                <p className="text-foreground leading-relaxed">
+                                  <strong>Why:</strong>{' '}
+                                  <GlossaryText text={task.why} enabled={beginnerMode} />
+                                </p>
+                              )}
+                              {task.how_steps.length > 0 && (
+                                <ol className="list-decimal pl-5 space-y-1 text-muted-foreground">
+                                  {task.how_steps.map((step, idx) => (
+                                    <li key={idx}>
+                                      <GlossaryText text={step} enabled={beginnerMode} />
+                                    </li>
+                                  ))}
+                                </ol>
+                              )}
+                              <div className="flex items-center justify-between pt-1">
+                                <span className="text-muted-foreground tabular-nums">
+                                  Est. cost: {task.est_cost_range || '₹0'} · Verified{' '}
+                                  {task.last_verified ?? 'Unverified'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTaskId(task.id)}
+                                  className="text-primary hover:underline font-medium"
+                                >
+                                  Show full details, Ask-HR script &amp; links →
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -1142,9 +1490,13 @@ const RelocationWorkspaceInner: React.FC = () => {
           {tab === 'costs' && (
             <RelocationCostsView
               planId={activePlan.id}
+              plan={activePlan}
               costs={costs}
               summary={costSummary}
-              onRefresh={() => loadBundle(activePlan.id)}
+              budgetCashFlow={integrationsSnapshot?.budgetCashFlow ?? null}
+              onRefresh={async () => {
+                await Promise.all([loadBundle(activePlan.id), loadIntegrations(activePlan.id)]);
+              }}
             />
           )}
 
@@ -1185,6 +1537,17 @@ const RelocationWorkspaceInner: React.FC = () => {
 
           {/* TAB 10: JOINING & ACCESS */}
           {tab === 'joining' && <JoiningAccessTab planId={activePlan.id} />}
+
+          {/* TAB 11: AUTOMATIONS & CROSS-MODULE SYNC */}
+          {tab === 'automations' && (
+            <RelocationIntegrationsTab
+              planId={activePlan.id}
+              snapshot={integrationsSnapshot}
+              loading={integrationsLoading}
+              onRefresh={() => loadIntegrations(activePlan.id)}
+              onParentRefresh={() => loadBundle(activePlan.id)}
+            />
+          )}
         </>
       )}
 
@@ -1212,9 +1575,40 @@ const RelocationWorkspaceInner: React.FC = () => {
         />
       )}
 
+      {activePlan && (
+        <RelocationBinderModal
+          open={showBinderModal}
+          planId={activePlan.id}
+          planTitle={activePlan.title}
+          onClose={() => setShowBinderModal(false)}
+        />
+      )}
+
+      {activePlan && (
+        <PrintablePlaybookModal
+          open={showPrintModal}
+          plan={activePlan}
+          tasks={tasks}
+          onClose={() => setShowPrintModal(false)}
+        />
+      )}
+
+      <RelocationGlossaryModal
+        open={showGlossaryModal}
+        onClose={() => setShowGlossaryModal(false)}
+      />
+
+      <OfflinePlaybookReaderModal
+        open={showOfflineModal}
+        isOffline={isOffline}
+        onClose={() => setShowOfflineModal(false)}
+      />
+
       <RelocationTaskDetailDrawer
         task={activeTask}
         allTasks={tasks}
+        beginnerMode={beginnerMode}
+        linkableRecords={integrationsSnapshot?.linkableRecords ?? null}
         onClose={() => setActiveTaskId(null)}
         onSaveTask={handlePatchTask}
         onDeleteTask={handleDeleteTask}

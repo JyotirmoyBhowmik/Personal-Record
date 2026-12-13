@@ -31,6 +31,12 @@ import {
   type RelocationTaskLike,
   type RelocationTaskStatus,
 } from '../../../src/lib/relocation-engine';
+import { loadAllResolvedSettings } from '../../../src/lib/admin-settings';
+import {
+  auditRelocationReferenceTables,
+  DEFAULT_RELOCATION_REFERENCE_TABLES,
+} from '../../../src/lib/relocation-reference-data';
+import { ensureFullRelocationTemplatesSeeded } from '../../../src/lib/relocation-template-sync';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -48,6 +54,7 @@ const PatchEntitySchema = z.discriminatedUnion('entity', [
     dest_city: z.string().trim().max(120).optional(),
     dest_state: z.string().trim().max(120).optional(),
     budget_total: z.coerce.number().min(0).max(1_000_000_000).optional(),
+    contingency_pct: z.coerce.number().min(0).max(50).optional(),
     notes: z.string().max(4000).optional(),
   }),
   z.object({
@@ -128,11 +135,12 @@ function normalizeDateCol(v: unknown): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 }
 
-function serializePlan(row: Record<string, unknown>): Record<string, unknown> & RelocationAnchors & { id: string; budget_total: number } {
+function serializePlan(row: Record<string, unknown>): Record<string, unknown> & RelocationAnchors & { id: string; budget_total: number; contingency_pct: number } {
   return {
     ...row,
     id: String(row.id ?? ''),
     budget_total: Number(row.budget_total ?? 0),
+    contingency_pct: Number(row.contingency_pct ?? 10),
     ...extractAnchorsFromPlan(row),
   };
 }
@@ -224,6 +232,7 @@ export async function GET(request: NextRequest) {
 
   try {
     await ensureDatabaseMigrated();
+    await ensureFullRelocationTemplatesSeeded();
 
     if (action === 'templates') {
       const res = await executeSql<Record<string, unknown>>(
@@ -296,8 +305,9 @@ export async function GET(request: NextRequest) {
     const plansRes = await executeSql<Record<string, unknown>>(
       `select id, title, status, origin_city, origin_state, dest_city, dest_state, scenario,
               decision_on, notice_given_on, last_working_day, relieving_date,
-              move_out_date, move_in_date, joining_date, budget_total, notes,
-              tags, meta, created_at, updated_at, archived_at
+              move_out_date, move_in_date, joining_date, budget_total,
+              coalesce(contingency_pct, 10) as contingency_pct, automation_toggles,
+              notes, tags, meta, created_at, updated_at, archived_at
        from relocation_plans
        where archived_at is null
        order by updated_at desc`,
@@ -361,6 +371,18 @@ export async function GET(request: NextRequest) {
        order by phase asc, key asc`,
     );
 
+    let referenceAudit = auditRelocationReferenceTables(DEFAULT_RELOCATION_REFERENCE_TABLES);
+    try {
+      const resolvedSettings = await loadAllResolvedSettings();
+      if (resolvedSettings.referenceData?.relocationReferenceTables) {
+        referenceAudit = auditRelocationReferenceTables(
+          resolvedSettings.referenceData.relocationReferenceTables,
+        );
+      }
+    } catch {
+      // Fall back to default reference table audit
+    }
+
     if (!activePlan) {
       return NextResponse.json(
         {
@@ -374,6 +396,7 @@ export async function GET(request: NextRequest) {
             last_verified: normalizeDateCol(r.last_verified),
           })),
           readiness: computePhaseReadiness([]),
+          referenceAudit,
           costSummary: {
             budgetTotal: 0,
             totalEstimate: 0,
@@ -442,6 +465,7 @@ export async function GET(request: NextRequest) {
           last_verified: normalizeDateCol(r.last_verified),
         })),
         readiness: computePhaseReadiness(tasks as unknown as RelocationTaskLike[]),
+        referenceAudit,
         costSummary: {
           budgetTotal: Number(activePlan.budget_total ?? 0),
           totalEstimate,
@@ -541,6 +565,7 @@ export async function POST(request: NextRequest) {
       );
       const plan = serializePlan(planRes.rows[0]);
 
+      await ensureFullRelocationTemplatesSeeded();
       const tmplRes = await executeSql<Record<string, unknown>>(
         `select * from relocation_templates where archived_at is null order by phase asc, key asc`,
       );
@@ -1232,7 +1257,8 @@ export async function PATCH(request: NextRequest) {
              dest_city = coalesce($6, dest_city),
              dest_state = coalesce($7, dest_state),
              budget_total = coalesce($8, budget_total),
-             notes = coalesce($9, notes),
+             contingency_pct = coalesce($9, contingency_pct),
+             notes = coalesce($10, notes),
              updated_at = now()
          where id = $1::uuid and archived_at is null
          returning *`,
@@ -1245,6 +1271,7 @@ export async function PATCH(request: NextRequest) {
           d.dest_city ?? null,
           d.dest_state ?? null,
           d.budget_total ?? null,
+          d.contingency_pct ?? null,
           d.notes ?? null,
         ],
       );

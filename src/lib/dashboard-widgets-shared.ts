@@ -3,6 +3,7 @@ export type DashboardDeviceClass = 'desktop' | 'mobile';
 export type DashboardWidgetId =
   | 'needs_attention'
   | 'next_7_days'
+  | 'relocation_countdown'
   | 'pinned'
   | 'recent'
   | 'net_worth_trend'
@@ -36,6 +37,13 @@ export const DASHBOARD_WIDGET_DEFINITIONS: DashboardWidgetDefinition[] = [
     title: 'Next 7 Days',
     description: 'Upcoming bills, appointments, renewals, and scheduled drills.',
     defaultSpan: 'half',
+  },
+  {
+    id: 'relocation_countdown',
+    title: 'Relocation Countdown',
+    description: 'Days to last working day, move day, joining day, next 5 tasks, and cost vs budget (Level 2).',
+    defaultSpan: 'half',
+    sensitive: true,
   },
   {
     id: 'pinned',
@@ -83,8 +91,9 @@ export const VALID_WIDGET_IDS = new Set<DashboardWidgetId>(
 export const DEFAULT_DESKTOP_WIDGETS: DashboardWidgetConfig[] = [
   { id: 'needs_attention', visible: true, span: 'half' },
   { id: 'next_7_days', visible: true, span: 'half' },
-  { id: 'pinned', visible: true, span: 'full' },
+  { id: 'relocation_countdown', visible: true, span: 'half' },
   { id: 'net_worth_trend', visible: true, span: 'half' },
+  { id: 'pinned', visible: true, span: 'full' },
   { id: 'month_spend', visible: true, span: 'half' },
   { id: 'cloud_cost_budget', visible: true, span: 'half' },
   { id: 'system_health', visible: true, span: 'half' },
@@ -94,6 +103,7 @@ export const DEFAULT_DESKTOP_WIDGETS: DashboardWidgetConfig[] = [
 export const DEFAULT_MOBILE_WIDGETS: DashboardWidgetConfig[] = [
   { id: 'needs_attention', visible: true, span: 'full' },
   { id: 'next_7_days', visible: true, span: 'full' },
+  { id: 'relocation_countdown', visible: true, span: 'full' },
   { id: 'pinned', visible: true, span: 'full' },
   { id: 'month_spend', visible: true, span: 'full' },
   { id: 'net_worth_trend', visible: true, span: 'full' },
@@ -228,5 +238,30 @@ export interface DashboardWidgetsSummary {
     drOverdue: number;
     outboxFailed: number;
     lastBackupAt: string | null;
+  };
+  relocationCountdown: {
+    locked: boolean;
+    hasActivePlan: boolean;
+    planId: string | null;
+    planTitle: string | null;
+    routeLabel: string | null;
+    daysToLastWorkingDay: number | null;
+    lastWorkingDay: string | null;
+    daysToMoveDay: number | null;
+    moveDay: string | null;
+    daysToJoiningDay: number | null;
+    joiningDay: string | null;
+    nextTasks: Array<{
+      id: string;
+      title: string;
+      phase: number;
+      dueDate: string | null;
+      status: string;
+      riskLevel: string;
+    }>;
+    budgetTotal: number;
+    totalEstimate: number;
+    totalActual: number;
+    overBudget: boolean;
   };
 }

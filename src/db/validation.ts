@@ -12,6 +12,15 @@ export interface StandardApiErrorShape {
   };
 }
 
+export function formatZodIssues(
+  issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey>; message: string }>,
+): Array<{ path: string; message: string }> {
+  return issues.map((issue) => ({
+    path: issue.path.map(String).join('.'),
+    message: issue.message,
+  }));
+}
+
 export function buildApiError(
   code: string,
   message: string,

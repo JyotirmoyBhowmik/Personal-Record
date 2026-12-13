@@ -2,6 +2,9 @@ import { executeSql } from '../db';
 import { ensureDatabaseMigrated } from '../db/migrate';
 import { aggregateReminders } from './reminder-sources';
 import { isSensitiveModuleSlug } from './sensitive-modules';
+import { DEFAULT_EXIT_SETTLEMENT_REFERENCE } from './admin-types';
+import { computeExitClocks, type ClockAStartMode } from './relocation-exit-engine';
+import { analyzeStayTimeline, normalizeTempStayPlan } from './relocation-move-engine';
 
 /**
  * Needs Attention v2 Aggregator
@@ -12,6 +15,7 @@ import { isSensitiveModuleSlug } from './sensitive-modules';
  *  3. Unpaid / overdue GST invoices (`gst_invoices`)
  *  4. Failed / stale backups (`dr_services` + `backup.last_exported_at`)
  *  5. DB health (latency, schema version, connectivity)
+ *  6. Relocation blockers (blocked tasks, overdue claims, missed F&F clock, housing timeline gaps)
  *
  * Respects Admin quiet hours (`alerts.quiet_hours_start`, `alerts.quiet_hours_end`,
  * `alerts.timezone`) and Level 2 sensitive-module locks.
@@ -21,7 +25,7 @@ export type AttentionUrgency = 'critical' | 'soon' | 'attention';
 
 export interface NeedsAttentionV2Item {
   id: string;
-  category: 'reminder' | 'low_stock' | 'unpaid_invoice' | 'backup' | 'db_health';
+  category: 'reminder' | 'low_stock' | 'unpaid_invoice' | 'backup' | 'db_health' | 'relocation';
   urgency: AttentionUrgency;
   sourceModule: string;
   sourceLabel: string;
@@ -150,6 +154,10 @@ export async function buildNeedsAttentionV2(options: {
     unpaidInvoicesRes,
     failedDrRes,
     schemaRes,
+    relocBlockedRes,
+    relocOverdueClaimsRes,
+    relocExitRes,
+    relocHousingGapRes,
   ] = await Promise.all([
     aggregateReminders({
       from,
@@ -229,6 +237,99 @@ export async function buildNeedsAttentionV2(options: {
     executeSql<{ filename: string }>(
       `select filename from schema_migrations order by filename desc limit 1`,
     ),
+    executeSql<{
+      id: string;
+      plan_title: string;
+      title: string;
+      blocked_reason: string;
+      due_date: string | null;
+      risk_level: string;
+    }>(
+      `select t.id::text, p.title as plan_title, t.title, t.blocked_reason, t.due_date::text, t.risk_level
+       from relocation_tasks t
+       inner join relocation_plans p on p.id = t.plan_id
+       where t.archived_at is null and p.archived_at is null
+         and p.status in ('planning', 'in_progress')
+         and t.status = 'blocked'
+       order by t.due_date asc nulls last
+       limit 20`,
+    ).catch(() => ({ rows: [] })),
+    executeSql<{
+      id: string;
+      plan_title: string;
+      item: string;
+      actual: string;
+      estimate: string;
+      claim_deadline: string;
+      claim_status: string;
+    }>(
+      `select c.id::text, p.title as plan_title, c.item, c.actual::text, c.estimate::text,
+              c.claim_deadline::text, c.claim_status
+       from relocation_costs c
+       inner join relocation_plans p on p.id = c.plan_id
+       where c.archived_at is null and p.archived_at is null
+         and p.status in ('planning', 'in_progress')
+         and c.reimbursable = true
+         and c.claim_status not in ('reimbursed', 'rejected', 'not_applicable')
+         and c.claim_deadline is not null
+         and c.claim_deadline < $1::date
+       order by c.claim_deadline asc
+       limit 15`,
+      [from],
+    ).catch(() => ({ rows: [] })),
+    executeSql<{
+      id: string;
+      plan_id: string;
+      plan_title: string;
+      last_working_day: string | null;
+      relieving_date: string | null;
+      clock_a_start_mode: string;
+      clock_a_custom_start: string | null;
+      gratuity_payable_date: string | null;
+      company_fnf_policy_days: number;
+      wages_received: boolean;
+      gratuity_received: boolean;
+    }>(
+      `select e.id::text, e.plan_id::text, p.title as plan_title,
+              coalesce(e.last_working_day, p.last_working_day)::text as last_working_day,
+              coalesce(e.relieving_date, p.relieving_date)::text as relieving_date,
+              e.clock_a_start_mode,
+              e.clock_a_custom_start::text,
+              e.gratuity_payable_date::text,
+              e.company_fnf_policy_days,
+              exists(
+                select 1 from relocation_fnf_items f
+                where f.plan_id = e.plan_id and f.archived_at is null
+                  and f.component_type = 'final_salary' and f.status = 'received'
+              ) as wages_received,
+              exists(
+                select 1 from relocation_fnf_items f
+                where f.plan_id = e.plan_id and f.archived_at is null
+                  and f.component_type = 'gratuity' and f.status in ('received', 'waived')
+              ) as gratuity_received
+       from relocation_exit_plans e
+       inner join relocation_plans p on p.id = e.plan_id
+       where e.archived_at is null and p.archived_at is null
+         and p.status in ('planning', 'in_progress')
+         and coalesce(e.last_working_day, p.last_working_day) is not null`,
+    ).catch(() => ({ rows: [] })),
+    executeSql<{
+      plan_id: string;
+      plan_title: string;
+      move_out_date: string | null;
+      move_in_date: string | null;
+      temp_stay_plan: unknown;
+    }>(
+      `select p.id::text as plan_id, p.title as plan_title,
+              p.move_out_date::text, p.move_in_date::text,
+              m.temp_stay_plan
+       from relocation_plans p
+       left join relocation_move_plans m on m.plan_id = p.id and m.archived_at is null
+       where p.archived_at is null
+         and p.status in ('planning', 'in_progress')
+         and p.move_out_date is not null
+         and p.move_in_date is not null`,
+    ).catch(() => ({ rows: [] })),
   ]);
 
   const latencyMs = Math.max(1, Date.now() - startedAt);
@@ -421,6 +522,151 @@ export async function buildNeedsAttentionV2(options: {
       sensitive: false,
       locked: false,
     });
+  }
+
+  // 6. Relocation Attention (Blocked tasks, Overdue claims, Missed F&F clock, Housing timeline gaps)
+  const relocSensitive = isSensitiveModuleSlug('relocation');
+  const relocLocked = relocSensitive && !options.level2Unlocked;
+  const seenRelocClaimIds = new Set(
+    items.filter((i) => i.sourceModule === 'relocation' && i.id.startsWith('rem:relocation:')).map((i) => i.recordId),
+  );
+
+  for (const t of relocBlockedRes.rows) {
+    items.push({
+      id: `reloc:blocked:${t.id}`,
+      category: 'relocation',
+      urgency: t.risk_level === 'low' ? 'soon' : 'critical',
+      sourceModule: 'relocation',
+      sourceLabel: 'Relocation Blocker',
+      recordId: t.id,
+      title: relocLocked ? 'Blocked relocation task (Level 2 locked)' : `Blocked task: ${t.title}`,
+      subtitle: relocLocked
+        ? 'Unlock Level 2 to inspect blocker reason'
+        : `${t.blocked_reason || 'Needs unblocking'} · ${t.plan_title}`,
+      date: t.due_date ?? undefined,
+      deepLink: `/personal/life-events/relocation?tab=playbook&record=${t.id}`,
+      actionTarget: 'relocation_tasks',
+      canMarkDone: !relocLocked,
+      canSnooze: !relocLocked,
+      sensitive: relocSensitive,
+      locked: relocLocked,
+    });
+  }
+
+  for (const c of relocOverdueClaimsRes.rows) {
+    if (seenRelocClaimIds.has(c.id)) continue;
+    const amt = Number(c.actual || 0) || Number(c.estimate || 0) || undefined;
+    items.push({
+      id: `reloc:claim-overdue:${c.id}`,
+      category: 'relocation',
+      urgency: 'critical',
+      sourceModule: 'relocation',
+      sourceLabel: 'Relocation Claim',
+      recordId: c.id,
+      title: relocLocked ? 'Overdue relocation claim (Level 2 locked)' : `Overdue claim: ${c.item}`,
+      subtitle: relocLocked
+        ? 'Unlock Level 2 to view claim deadline and amount'
+        : `Deadline ${c.claim_deadline} · Status: ${c.claim_status} · ${c.plan_title}`,
+      date: c.claim_deadline,
+      amountOptional: relocLocked ? undefined : amt,
+      deepLink: `/personal/life-events/relocation?tab=costs&record=${c.id}`,
+      canMarkDone: false,
+      canSnooze: false,
+      sensitive: relocSensitive,
+      locked: relocLocked,
+    });
+  }
+
+  for (const e of relocExitRes.rows) {
+    if (!e.last_working_day) continue;
+    const clocks = computeExitClocks(
+      {
+        lastWorkingDay: e.last_working_day ? e.last_working_day.slice(0, 10) : null,
+        relievingDate: e.relieving_date ? e.relieving_date.slice(0, 10) : null,
+        clockAStartMode: (e.clock_a_start_mode as ClockAStartMode) || 'last_working_day',
+        clockACustomStart: e.clock_a_custom_start ? e.clock_a_custom_start.slice(0, 10) : null,
+        gratuityPayableDate: e.gratuity_payable_date ? e.gratuity_payable_date.slice(0, 10) : null,
+        companyFnfPolicyDays: Number(e.company_fnf_policy_days ?? 45),
+      },
+      from,
+      DEFAULT_EXIT_SETTLEMENT_REFERENCE,
+    );
+    if (!e.wages_received && clocks.clockA.status === 'overdue') {
+      items.push({
+        id: `reloc:fnf-clock-a:${e.id}`,
+        category: 'relocation',
+        urgency: 'critical',
+        sourceModule: 'relocation',
+        sourceLabel: 'F&F Statutory Clock',
+        recordId: e.id,
+        title: relocLocked
+          ? 'Missed F&F wage clock (Level 2 locked)'
+          : `Missed F&F 2-working-day wage clock (${e.plan_title})`,
+        subtitle: relocLocked
+          ? 'Unlock Level 2 to inspect Exit & Settlement escalation'
+          : `Due ${clocks.clockA.dueDate} (${Math.abs(clocks.clockA.daysLeft ?? 0)}d past) · Verify Code on Wages S.17(2)`,
+        date: clocks.clockA.dueDate ?? undefined,
+        deepLink: `/personal/life-events/relocation?tab=exit`,
+        canMarkDone: false,
+        canSnooze: false,
+        sensitive: relocSensitive,
+        locked: relocLocked,
+      });
+    }
+    if (!e.gratuity_received && clocks.clockB.status === 'overdue') {
+      items.push({
+        id: `reloc:fnf-clock-b:${e.id}`,
+        category: 'relocation',
+        urgency: 'critical',
+        sourceModule: 'relocation',
+        sourceLabel: 'Gratuity Clock',
+        recordId: `${e.id}:clock-b`,
+        title: relocLocked
+          ? 'Missed Gratuity 30-day clock (Level 2 locked)'
+          : `Missed Gratuity 30-day clock (${e.plan_title})`,
+        subtitle: relocLocked
+          ? 'Unlock Level 2 to inspect Gratuity settlement'
+          : `Due ${clocks.clockB.dueDate} (${Math.abs(clocks.clockB.daysLeft ?? 0)}d past)`,
+        date: clocks.clockB.dueDate ?? undefined,
+        deepLink: `/personal/life-events/relocation?tab=exit`,
+        canMarkDone: false,
+        canSnooze: false,
+        sensitive: relocSensitive,
+        locked: relocLocked,
+      });
+    }
+  }
+
+  for (const h of relocHousingGapRes.rows) {
+    if (!h.move_out_date || !h.move_in_date) continue;
+    const stay = normalizeTempStayPlan(h.temp_stay_plan);
+    const timeline = analyzeStayTimeline({
+      moveOutDate: h.move_out_date.slice(0, 10),
+      moveInDate: h.move_in_date.slice(0, 10),
+      tempStayPlan: stay,
+    });
+    if (timeline.totalGapDays > 0) {
+      items.push({
+        id: `reloc:housing-gap:${h.plan_id}`,
+        category: 'relocation',
+        urgency: 'critical',
+        sourceModule: 'relocation',
+        sourceLabel: 'Housing Timeline Gap',
+        recordId: h.plan_id,
+        title: relocLocked
+          ? 'Housing timeline gap detected (Level 2 locked)'
+          : `Housing gap: ${timeline.totalGapDays} unhoused night(s) (${h.plan_title})`,
+        subtitle: relocLocked
+          ? 'Unlock Level 2 to review move-out vs move-in dates'
+          : `Move-out ${h.move_out_date.slice(0, 10)} → Move-in ${h.move_in_date.slice(0, 10)}. Book temporary stay or align lease dates.`,
+        date: h.move_out_date.slice(0, 10),
+        deepLink: `/personal/life-events/relocation?tab=move`,
+        canMarkDone: false,
+        canSnooze: false,
+        sensitive: relocSensitive,
+        locked: relocLocked,
+      });
+    }
   }
 
   const groups = {

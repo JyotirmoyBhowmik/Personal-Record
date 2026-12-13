@@ -8,6 +8,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Cloud,
+  Compass,
   Eye,
   EyeOff,
   GripVertical,
@@ -224,6 +225,117 @@ export const DashboardWidgetsBoard: React.FC<DashboardWidgetsBoardProps> = ({
                 </li>
               ))}
             </ul>
+          )}
+        </Card>
+      );
+    }
+
+    if (id === 'relocation_countdown') {
+      const rc = summary?.relocationCountdown;
+      const fmtDays = (days: number | null, dateStr: string | null) => {
+        if (!dateStr || days === null) return { primary: 'Not set', sub: 'Set anchor' };
+        if (days > 0) return { primary: `T-${days}d`, sub: dateStr };
+        if (days === 0) return { primary: 'Today', sub: dateStr };
+        return { primary: `T+${Math.abs(days)}d`, sub: dateStr };
+      };
+      const lwd = fmtDays(rc?.daysToLastWorkingDay ?? null, rc?.lastWorkingDay ?? null);
+      const move = fmtDays(rc?.daysToMoveDay ?? null, rc?.moveDay ?? null);
+      const join = fmtDays(rc?.daysToJoiningDay ?? null, rc?.joiningDay ?? null);
+
+      return (
+        <Card className="p-4 sm:p-5 h-full">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-border">
+            <div className="flex items-center gap-2 text-sm font-semibold text-foreground min-w-0">
+              <Compass className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+              <span className="truncate">Relocation Countdown</span>
+            </div>
+            <Link
+              to="/personal/life-events/relocation"
+              className="text-xs font-medium text-primary hover:underline inline-flex items-center gap-1 shrink-0"
+            >
+              <span>Relocation</span>
+              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+            </Link>
+          </div>
+
+          {rc?.locked ? (
+            <div className="py-6 text-center space-y-2">
+              <Lock className="h-5 w-5 mx-auto text-muted-foreground" aria-hidden="true" />
+              <p className="text-sm font-medium text-foreground">Level 2 Locked</p>
+              <p className="text-xs text-muted-foreground">
+                Unlock Level 2 to view relocation dates, tasks, and budget totals.
+              </p>
+            </div>
+          ) : !rc || !rc.hasActivePlan ? (
+            <div className="py-6 text-center space-y-2">
+              <p className="text-sm font-medium text-foreground">No active relocation plan</p>
+              <p className="text-xs text-muted-foreground">
+                Start a move plan in Life Events → Relocation to track countdowns, tasks, and cash flow here.
+              </p>
+            </div>
+          ) : (
+            <div className="mt-3 space-y-3" data-sensitive-value="true">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-foreground truncate">{rc.planTitle}</span>
+                {rc.routeLabel && (
+                  <span className="text-muted-foreground truncate">{rc.routeLabel}</span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="rounded-md border border-border/70 p-2">
+                  <div className="text-[11px] text-muted-foreground">Last Working Day</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono tabular-nums text-foreground">
+                    {lwd.primary}
+                  </div>
+                  <div className="text-[10px] font-mono text-muted-foreground">{lwd.sub}</div>
+                </div>
+                <div className="rounded-md border border-border/70 p-2">
+                  <div className="text-[11px] text-muted-foreground">Move Day</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono tabular-nums text-foreground">
+                    {move.primary}
+                  </div>
+                  <div className="text-[10px] font-mono text-muted-foreground">{move.sub}</div>
+                </div>
+                <div className="rounded-md border border-border/70 p-2">
+                  <div className="text-[11px] text-muted-foreground">Joining Day</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono tabular-nums text-foreground">
+                    {join.primary}
+                  </div>
+                  <div className="text-[10px] font-mono text-muted-foreground">{join.sub}</div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 text-xs">
+                <span className="text-muted-foreground">Cost vs Budget</span>
+                <span
+                  className={cn(
+                    'font-mono tabular-nums font-semibold',
+                    rc.overBudget ? 'text-red-600 dark:text-red-400' : 'text-foreground',
+                  )}
+                >
+                  {formatINR(rc.totalActual)} / {formatINR(rc.budgetTotal)}
+                </span>
+              </div>
+
+              {rc.nextTasks.length > 0 && (
+                <div>
+                  <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground mb-1">
+                    Next {Math.min(5, rc.nextTasks.length)} Tasks
+                  </div>
+                  <ul className="divide-y divide-border/70 text-xs">
+                    {rc.nextTasks.slice(0, 5).map((t) => (
+                      <li key={t.id} className="py-1.5 flex items-center justify-between gap-2">
+                        <span className="truncate text-foreground">{t.title}</span>
+                        <span className="shrink-0 font-mono tabular-nums text-[11px] text-muted-foreground">
+                          {t.dueDate ?? `P${t.phase}`}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
           )}
         </Card>
       );

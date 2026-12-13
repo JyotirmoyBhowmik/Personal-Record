@@ -68,6 +68,8 @@ import { RecordHistoryAdminCard } from '../components/admin/RecordHistoryAdminCa
 import { DataQualityPanel } from '../components/admin/DataQualityPanel';
 import { NotificationRulesPanel } from '../components/admin/NotificationRulesPanel';
 import { ScheduledBackupPanel } from '../components/admin/ScheduledBackupPanel';
+import { RelocationReferenceDataEditor } from '../components/admin/RelocationReferenceDataEditor';
+import { DEFAULT_RELOCATION_REFERENCE_TABLES } from '../lib/relocation-reference-data';
 import { AiGovernancePanel } from '../components/admin/AiGovernancePanel';
 import { FeatureFlagsPanel } from '../components/admin/FeatureFlagsPanel';
 import { ObservabilityPanel, type ClientErrorAuditEntry } from '../components/admin/ObservabilityPanel';
@@ -390,7 +392,12 @@ export const AdminModulesPage: React.FC = () => {
   // Reference Data tab state
   const [referenceData, setReferenceData] = useState<ReferenceDataConfig>(DEFAULT_REFERENCE_DATA);
   const [activeRefSection, setActiveRefSection] = useState<
-    'taxSlabs' | 'cessAndRebate' | 'gstRates' | 'cloudPricing' | 'patternLibraries'
+    | 'taxSlabs'
+    | 'cessAndRebate'
+    | 'gstRates'
+    | 'cloudPricing'
+    | 'patternLibraries'
+    | 'relocationReferenceTables'
   >('taxSlabs');
   const [refChangeSummary, setRefChangeSummary] = useState('');
   const [savingRefData, setSavingRefData] = useState(false);
@@ -3340,6 +3347,7 @@ export const AdminModulesPage: React.FC = () => {
                   ['gstRates', '3. GST Rate List & SAC Codes'],
                   ['cloudPricing', '4. IaC Cloud Price Table'],
                   ['patternLibraries', '5. Scanner Pattern Libraries'],
+                  ['relocationReferenceTables', '6. Relocation India Reference Tables'],
                 ] as const
               ).map(([secId, label]) => (
                 <button
@@ -3805,6 +3813,21 @@ export const AdminModulesPage: React.FC = () => {
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* 6. Relocation India Reference Tables */}
+            {activeRefSection === 'relocationReferenceTables' && (
+              <RelocationReferenceDataEditor
+                tables={
+                  referenceData.relocationReferenceTables ?? DEFAULT_RELOCATION_REFERENCE_TABLES
+                }
+                onChange={(nextTables) =>
+                  setReferenceData((prev) => ({
+                    ...prev,
+                    relocationReferenceTables: nextTables,
+                  }))
+                }
+              />
             )}
 
             <div className="border-t border-border pt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">

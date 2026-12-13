@@ -84,6 +84,7 @@ export async function buildDashboardWidgetsSummary(opts: {
     drRes,
     outboxRes,
     backupRes,
+    relocPlanRes,
   ] = await Promise.all([
     aggregateReminders({
       from: startDate,
@@ -165,8 +166,118 @@ export async function buildDashboardWidgetsSummary(opts: {
     executeSql<{ value: string }>(
       `select value from app_settings where key = 'last_backup_at' limit 1`,
     ).catch(() => ({ rows: [] })),
+    executeSql<{
+      id: string;
+      title: string;
+      origin_city: string;
+      dest_city: string;
+      last_working_day: string | null;
+      move_out_date: string | null;
+      move_in_date: string | null;
+      joining_date: string | null;
+      budget_total: string;
+    }>(
+      `select id::text, title, origin_city, dest_city,
+              last_working_day::text, move_out_date::text, move_in_date::text,
+              joining_date::text, budget_total::text
+       from relocation_plans
+       where archived_at is null and status in ('planning', 'in_progress')
+       order by updated_at desc
+       limit 1`,
+    ).catch(() => ({ rows: [] })),
   ]);
   const dbLatencyMs = Math.max(1, Date.now() - dbStart);
+
+  // Relocation countdown (Level 2 protected — never leak plan details when locked)
+  const activeRelocPlan = relocPlanRes.rows[0] ?? null;
+  let relocationCountdown: DashboardWidgetsSummary['relocationCountdown'] = {
+    locked: !opts.level2Unlocked,
+    hasActivePlan: Boolean(activeRelocPlan),
+    planId: null,
+    planTitle: null,
+    routeLabel: null,
+    daysToLastWorkingDay: null,
+    lastWorkingDay: null,
+    daysToMoveDay: null,
+    moveDay: null,
+    daysToJoiningDay: null,
+    joiningDay: null,
+    nextTasks: [],
+    budgetTotal: 0,
+    totalEstimate: 0,
+    totalActual: 0,
+    overBudget: false,
+  };
+
+  if (opts.level2Unlocked && activeRelocPlan) {
+    const [nextTasksRes, costAggRes] = await Promise.all([
+      executeSql<{
+        id: string;
+        title: string;
+        phase: number;
+        due_date: string | null;
+        status: string;
+        risk_level: string;
+      }>(
+        `select id::text, title, phase, due_date::text, status, risk_level
+         from relocation_tasks
+         where plan_id = $1::uuid and archived_at is null
+           and status in ('todo', 'doing', 'blocked')
+         order by due_date asc nulls last, phase asc, sort_order asc
+         limit 5`,
+        [activeRelocPlan.id],
+      ).catch(() => ({ rows: [] })),
+      executeSql<{ est: string; act: string }>(
+        `select coalesce(sum(estimate), 0)::text as est,
+                coalesce(sum(actual), 0)::text as act
+         from relocation_costs
+         where plan_id = $1::uuid and archived_at is null`,
+        [activeRelocPlan.id],
+      ).catch(() => ({ rows: [{ est: '0', act: '0' }] })),
+    ]);
+
+    const diffDays = (iso: string | null): number | null => {
+      if (!iso) return null;
+      const target = new Date(`${iso.slice(0, 10)}T00:00:00Z`).getTime();
+      const base = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+      if (Number.isNaN(target)) return null;
+      return Math.round((target - base) / 86_400_000);
+    };
+
+    const moveDay = activeRelocPlan.move_out_date ?? activeRelocPlan.move_in_date ?? null;
+    const budgetTotal = Math.round(Number(activeRelocPlan.budget_total || 0));
+    const totalEstimate = Math.round(Number(costAggRes.rows[0]?.est || 0));
+    const totalActual = Math.round(Number(costAggRes.rows[0]?.act || 0));
+
+    relocationCountdown = {
+      locked: false,
+      hasActivePlan: true,
+      planId: activeRelocPlan.id,
+      planTitle: activeRelocPlan.title,
+      routeLabel:
+        activeRelocPlan.origin_city && activeRelocPlan.dest_city
+          ? `${activeRelocPlan.origin_city} → ${activeRelocPlan.dest_city}`
+          : null,
+      daysToLastWorkingDay: diffDays(activeRelocPlan.last_working_day),
+      lastWorkingDay: activeRelocPlan.last_working_day ? activeRelocPlan.last_working_day.slice(0, 10) : null,
+      daysToMoveDay: diffDays(moveDay),
+      moveDay: moveDay ? moveDay.slice(0, 10) : null,
+      daysToJoiningDay: diffDays(activeRelocPlan.joining_date),
+      joiningDay: activeRelocPlan.joining_date ? activeRelocPlan.joining_date.slice(0, 10) : null,
+      nextTasks: nextTasksRes.rows.map((t) => ({
+        id: t.id,
+        title: t.title,
+        phase: t.phase,
+        dueDate: t.due_date ? t.due_date.slice(0, 10) : null,
+        status: t.status,
+        riskLevel: t.risk_level,
+      })),
+      budgetTotal,
+      totalEstimate,
+      totalActual,
+      overBudget: budgetTotal > 0 && totalActual > budgetTotal,
+    };
+  }
 
   // Subscriptions monthly equivalent
   let subsMonthlyInr = 0;
@@ -267,5 +378,6 @@ export async function buildDashboardWidgetsSummary(opts: {
       outboxFailed: Number(outboxRes.rows[0]?.failed || 0),
       lastBackupAt: backupRes.rows[0]?.value ?? null,
     },
+    relocationCountdown,
   };
 }

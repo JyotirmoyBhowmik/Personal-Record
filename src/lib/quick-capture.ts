@@ -10,7 +10,13 @@ import { apiFetch } from './csrf-client';
  *  - "call Z tomorrow" / fallback  -> Task (`calendar-reminders`)
  */
 
-export type QuickCaptureTarget = 'shopping' | 'documents' | 'bills' | 'task';
+export type QuickCaptureTarget = 'shopping' | 'documents' | 'bills' | 'task' | 'relocation';
+
+export type RelocationQuickCaptureAction =
+  | 'set_anchor_lwd'
+  | 'set_anchor_joining'
+  | 'add_deposit_cost'
+  | 'add_mover_quote';
 
 export interface QuickCaptureParsed {
   rawInput: string;
@@ -22,6 +28,8 @@ export interface QuickCaptureParsed {
   needsReview?: boolean;
   confidence: 'rule' | 'ai' | 'fallback';
   matchedRule: string;
+  relocationAction?: RelocationQuickCaptureAction;
+  relocationVendor?: string;
 }
 
 export const QUICK_CAPTURE_TARGET_META: Record<
@@ -51,6 +59,12 @@ export const QUICK_CAPTURE_TARGET_META: Record<
     route: '/personal/plan-learn/calendar-reminders',
     apiSlug: 'calendar-reminders',
     description: 'Adds a dated task or follow-up to Calendar & Reminders',
+  },
+  relocation: {
+    label: 'Relocation (Level 2)',
+    route: '/personal/life-events/relocation',
+    apiSlug: 'relocation',
+    description: 'Updates active relocation anchor date, deposit cost, or mover quote after preview',
   },
 };
 
@@ -197,6 +211,84 @@ export function parseQuickCaptureInput(rawInput: string, now = new Date()): Quic
       confidence: 'fallback',
       matchedRule: 'empty',
     };
+  }
+
+  // Rule 0: Relocation quick capture rules
+  // 0a. "last day 31 Jan" / "last working day 2026-01-31" / "lwd 31 Jan"
+  const lwdMatch = /^(?:last\s+(?:working\s+)?day|lwd)(?:\s*(?::|is|on))?\s+(.+)$/i.exec(text);
+  if (lwdMatch) {
+    const { date } = extractNaturalDate(lwdMatch[1], now);
+    if (date) {
+      return {
+        rawInput: text,
+        target: 'relocation',
+        title: `Set Last Working Day → ${date}`,
+        date,
+        confidence: 'rule',
+        matchedRule: 'relocation-lwd',
+        relocationAction: 'set_anchor_lwd',
+      };
+    }
+  }
+
+  // 0b. "joining 2 Mar" / "joining date 2026-03-02" / "join on 2 Mar"
+  const joiningMatch = /^(?:joining(?:\s+date)?|join(?:\s+on)?)(?:\s*(?::|is|on))?\s+(.+)$/i.exec(text);
+  if (joiningMatch) {
+    const { date } = extractNaturalDate(joiningMatch[1], now);
+    if (date) {
+      return {
+        rawInput: text,
+        target: 'relocation',
+        title: `Set Joining Date → ${date}`,
+        date,
+        confidence: 'rule',
+        matchedRule: 'relocation-joining',
+        relocationAction: 'set_anchor_joining',
+      };
+    }
+  }
+
+  // 0c. "mover quote 28000 Acme" or "mover quote Acme 28000"
+  const moverQuoteMatch = /^mover\s+quote(?:\s*:)?\s+(.+)$/i.exec(text);
+  if (moverQuoteMatch) {
+    const rest = moverQuoteMatch[1].trim();
+    const numMatch = /(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)/i.exec(rest);
+    const amt = numMatch ? Number(numMatch[1].replace(/,/g, '')) : undefined;
+    const vendor = (numMatch ? rest.replace(numMatch[0], '') : rest)
+      .replace(/^[\s\-:]+|[\s\-:]+$/g, '')
+      .trim();
+    if (amt && amt > 0) {
+      return {
+        rawInput: text,
+        target: 'relocation',
+        title: `Mover Quote: ${vendor || 'Mover'}`,
+        amount: amt,
+        confidence: 'rule',
+        matchedRule: 'relocation-mover-quote',
+        relocationAction: 'add_mover_quote',
+        relocationVendor: vendor || 'Mover',
+      };
+    }
+  }
+
+  // 0d. "deposit 60000" / "security deposit 60000" / "deposit ₹60,000"
+  const depositMatch = /^(?:security\s+)?deposit(?:\s*:)?\s+(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)(?:\s+(.*))?$/i.exec(
+    text,
+  );
+  if (depositMatch) {
+    const amt = Number(depositMatch[1].replace(/,/g, ''));
+    const extra = (depositMatch[2] || '').trim();
+    if (Number.isFinite(amt) && amt > 0) {
+      return {
+        rawInput: text,
+        target: 'relocation',
+        title: extra ? `Housing Deposit (${extra})` : 'Housing Security Deposit',
+        amount: amt,
+        confidence: 'rule',
+        matchedRule: 'relocation-deposit',
+        relocationAction: 'add_deposit_cost',
+      };
+    }
   }
 
   // Rule 1: Shopping ("buy X", "add X to shopping", "shopping: X")
@@ -391,6 +483,20 @@ export async function saveQuickCaptureItem(
         nextDueDate: parsed.date || new Date().toISOString().slice(0, 10),
         status: 'active',
         meta: { capturedFrom: 'quick-capture' },
+      };
+      break;
+
+    case 'relocation':
+      endpoint = '/api/relocation/quick-capture';
+      payload = {
+        mode: 'commit',
+        rawInput: parsed.rawInput,
+        relocationAction: parsed.relocationAction,
+        title,
+        date: parsed.date ?? null,
+        amount: parsed.amount ?? null,
+        vendor: parsed.relocationVendor ?? null,
+        allowUpdateExisting: true,
       };
       break;
 

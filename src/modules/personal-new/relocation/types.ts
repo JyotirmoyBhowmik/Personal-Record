@@ -11,6 +11,7 @@ import type {
   RelocationTemplateRecord,
   RelocationWhoPays,
 } from '../../../lib/relocation-engine';
+import type { ReferenceAuditSummary } from '../../../lib/relocation-reference-data';
 
 export interface RelocationPlanDto {
   id: string;
@@ -29,10 +30,20 @@ export interface RelocationPlanDto {
   move_in_date: string | null;
   joining_date: string | null;
   budget_total: number;
+  contingency_pct?: number;
+  automation_toggles?: Record<string, boolean>;
   notes: string;
   created_at?: string;
   updated_at?: string;
 }
+
+export interface LinkableRecordOption {
+  id: string;
+  label: string;
+  sub?: string;
+}
+
+export type LinkableRecordsMap = Record<string, LinkableRecordOption[]>;
 
 export interface RelocationTaskDto {
   id: string;
@@ -108,6 +119,7 @@ export interface RelocationBundleResponse {
   costs: RelocationCostDto[];
   templates: RelocationTemplateRecord[];
   readiness: PhaseReadinessScore[];
+  referenceAudit?: ReferenceAuditSummary;
   costSummary: RelocationCostSummaryDto;
 }
 
@@ -138,16 +150,15 @@ export const CLAIM_STATUS_LABELS: Record<RelocationClaimStatus, string> = {
 };
 
 export const COST_CATEGORIES = [
-  'Movers & Packers',
-  'Transit Insurance',
-  'Vehicle Transport',
-  'Travel & Flights',
-  'Temporary Stay',
-  'Brokerage & Deposit',
-  'Utility & Broadband Setup',
-  'School & Family',
-  'Documentation & RTO',
-  'Other',
+  { key: 'exit', label: 'Exit & Notice' },
+  { key: 'deposits_brokerage', label: 'Deposits & Brokerage' },
+  { key: 'rent_overlap', label: 'Rent Overlap' },
+  { key: 'movers', label: 'Movers & Packing' },
+  { key: 'travel', label: 'Travel' },
+  { key: 'temporary_stay', label: 'Temporary Stay' },
+  { key: 'setup_purchases', label: 'Setup Purchases' },
+  { key: 'fees', label: 'Fees (Stamp Duty, Registration, RTO)' },
+  { key: 'other', label: 'Other' },
 ] as const;
 
 export function statusTextClass(status: RelocationTaskStatus): string {

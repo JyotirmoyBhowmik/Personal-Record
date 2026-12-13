@@ -83,7 +83,7 @@ test.describe.serial('End-to-End Persistence Verification across All 9 Canonical
     const healthData = await healthRes.json();
     expect(healthData.status).toBe('ok');
     expect(healthData.dbConnected).toBe(true);
-    expect(healthData.schemaVersion).toBe('0054_relocation_settle_in_joining.sql');
+    expect(healthData.schemaVersion).toBe('0055_relocation_platform_wiring.sql');
     expect(healthData.lastCronRun).toBeDefined();
     expect(healthData.outboxBacklog).toBeDefined();
 

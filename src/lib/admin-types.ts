@@ -1,3 +1,8 @@
+import {
+  DEFAULT_RELOCATION_REFERENCE_TABLES,
+  type RelocationReferenceTables,
+} from './relocation-reference-data';
+
 export type SettingSource = 'db' | 'env' | 'default';
 
 export const ENV_ONLY_KEYS = [
@@ -187,6 +192,7 @@ export interface ReferenceDataConfig {
   stateStampDutyRegistration?: StateStampDutyEntry[];
   stateLocalRules?: StateLocalRuleEntry[];
   exitSettlement?: ExitSettlementReferenceData;
+  relocationReferenceTables?: RelocationReferenceTables;
   taxSlabs: Array<{
     fy: string;
     regime: 'new' | 'old';
@@ -905,6 +911,7 @@ export const DEFAULT_REFERENCE_DATA: ReferenceDataConfig = {
   stateStampDutyRegistration: DEFAULT_STATE_STAMP_DUTY_REFERENCE,
   stateLocalRules: DEFAULT_STATE_LOCAL_RULES,
   exitSettlement: DEFAULT_EXIT_SETTLEMENT_REFERENCE,
+  relocationReferenceTables: DEFAULT_RELOCATION_REFERENCE_TABLES,
   taxSlabs: [
     // FY 2025-26 (Union Budget 2025)
     { fy: '2025-26', regime: 'new', minIncome: 0, maxIncome: 400000, ratePct: 0 },

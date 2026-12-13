@@ -166,5 +166,19 @@ Each phase's readiness score is transparent and explained inline:
 - **IT Roles & Cross-Module Links:** Privileged access workflows link to **Operations** (`/professional/cloud-platform/operations`) for change plans and runbooks and **Knowledge Base** (`/professional/productivity-knowledge/knowledge-base`) for environment notes. The **30-60-90 Plan** links to **Work Journal** (`/professional/productivity-knowledge/work-journal`) with one-click check-in logging into `work_journal_entries`.
 - **Level-2 Redacted Reminders:** The `relocation-joining` reminder source surfaces BGV target dates, insurance enrolment cut-offs, access request SLA deadlines and overdue escalation alerts, and 30-60-90 check-in dates — redacting titles whenever Level 2 is locked.
 
+---
+
+## 15. Platform Wiring, Automations, Budget Cash-Flow & Binder Export (Level 2)
+
+- **Toggleable, Preview-First, Non-Destructive Automations:** Every cross-module automation (`/api/relocation/integrations`) has a persistent ON/OFF toggle (`relocation_plans.automation_toggles`), always previews exact creates/updates vs skipped existing rows before execution, and **never overwrites existing records** in Vault, Assets, Wardrobe, Kitchen, Shopping, Bills, Tax, Money, Vehicles, Health, Travel, People & Occasions, Contacts, or Professional modules.
+- **Platform Hooks:**
+  - **ReminderSource `"relocation"`:** Aggregates task due dates, notice and last-working-day dates, move day, joining date, and reimbursable claim deadlines alongside the specialized relocation sub-sources (both F&F clocks, deposit refunds, temp-stay checkout, insurance enrolment, access SLAs), redacting titles and amounts whenever Level 2 is locked.
+  - **Needs Attention v2:** Surfaces blocked relocation tasks, overdue reimbursement claims, missed F&F statutory clocks, and unhoused gaps in the housing timeline (Level-2 redacted when locked).
+  - **Dashboard Widget `"Relocation countdown"`:** Shows days to last working day, move day, joining day, next 5 tasks, and cost versus budget (strictly hidden behind a Level-2 lock notice when locked).
+  - **Quick Capture:** Deterministic rules (`"last day 31 Jan"`, `"deposit 60000"`, `"mover quote 28000 Acme"`, `"joining 2 Mar"`) preview exact record changes before committing through `/api/relocation/quick-capture`.
+  - **Global Search, Tags & `record_links`:** Indexes all relocation entities (Level-2 gated) and links tasks cleanly to Documents, Contacts, Assets, Insurance, Vehicles, Bills, Trips, Loans, and Subscriptions.
+- **Budget, Cash-Flow & Liquidity Warning:** Uses `Decimal.js` across 9 canonical categories (`exit`, `deposits_brokerage`, `rent_overlap`, `movers`, `travel`, `temporary_stay`, `setup_purchases`, `fees`, `other`) plus editable `contingency_pct`, builds a monthly cash-flow timeline (deposits out, rent/moving out, deposit refund in, reimbursement in), computes **Money needed before the first salary**, and warns if it exceeds liquid assets from Net Worth. CSV export neutralizes spreadsheet formula injection.
+- **Encrypted Binder Export & Print View:** `/api/relocation/binder` generates a passphrase-encrypted ZIP (`AES-256-GCM` + `PBKDF2-SHA256` 310,000 iterations; passphrase entered at export time and never stored) plus a clean print view containing timeline, contacts, checklists, F&F statement, agreements list (Vault references only), and address-update status (last-4 digits only). Every export is recorded in `audit_log`.
+
 
 

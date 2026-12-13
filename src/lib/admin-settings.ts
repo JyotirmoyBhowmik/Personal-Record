@@ -599,9 +599,19 @@ export async function loadAllResolvedSettings(): Promise<{
           Array.isArray(parsed.stateStampDutyRegistration) && parsed.stateStampDutyRegistration.length > 0
             ? parsed.stateStampDutyRegistration
             : DEFAULT_REFERENCE_DATA.stateStampDutyRegistration,
+        stateLocalRules:
+          Array.isArray(parsed.stateLocalRules) && parsed.stateLocalRules.length > 0
+            ? parsed.stateLocalRules
+            : DEFAULT_REFERENCE_DATA.stateLocalRules,
         exitSettlement: parsed.exitSettlement
           ? { ...DEFAULT_REFERENCE_DATA.exitSettlement!, ...parsed.exitSettlement }
           : DEFAULT_REFERENCE_DATA.exitSettlement,
+        relocationReferenceTables: parsed.relocationReferenceTables
+          ? {
+              ...DEFAULT_REFERENCE_DATA.relocationReferenceTables!,
+              ...parsed.relocationReferenceTables,
+            }
+          : DEFAULT_REFERENCE_DATA.relocationReferenceTables,
         taxSlabs: Array.isArray(parsed.taxSlabs) ? parsed.taxSlabs : DEFAULT_REFERENCE_DATA.taxSlabs,
         surchargeSlabs: Array.isArray(parsed.surchargeSlabs)
           ? parsed.surchargeSlabs
