@@ -143,4 +143,28 @@ Each phase's readiness score is transparent and explained inline:
 - **Temporary Stay Timeline & Cost Feeds:** The old-home exit → temporary stay → new-home move-in timeline detects date **gaps** (unhoused nights) and **overlaps** (double-paying nights) and computes their explicit extra cost. All mover, packing, transport (people, vehicle, pets), temporary stay, and transit insurance costs feed `relocation_costs` idempotently with employer reimbursement linkage.
 - **Level-2 Redacted Reminders:** The `relocation-move` reminder source emits alerts for packing milestones, mover survey/pickup/delivery dates, travel dates, temporary stay checkout dates, and transit insurance claim deadlines — redacting titles and amounts whenever Level 2 is locked.
 
+---
+
+## 13. Settle-in Tab Rules (Level 2 Sensitive)
+
+- **Access Control:** `/api/relocation/settle-in` and its tables (`relocation_settle_in_plans`, `relocation_kyc_entries`) enforce Level 1 authentication, Level 2 sensitive unlock (5-minute idle lock), CSRF double-submit verification on writes, Zod schema validation, and `audit_log` entries.
+- **Address & KYC Register & Auto-Task Preview:** Each relocation plan seeds a ~45-entry India Address & KYC register across Identity, Banking & Cards, Insurance, Investments & Retirement, Vehicles & Driving, Tax & Employer, Utilities & Telecom, Digital & Delivery, Family & Community, and Tell People. Auto-creating tasks from existing app records (`insurance_policies`, `credit_cards`, `vehicles`, `investment_accounts`, `subscriptions`) **always previews** candidates before writing to `relocation_tasks` and deduplicates idempotently via `meta.autoSourceKey`.
+- **Data Minimisation:** KYC entries store reference numbers strictly as **last 4 digits only** (`XXXX-1234`); raw PAN, Aadhaar, UAN, or full card/account numbers are rejected. Address proofs and updated documents remain encrypted in **Vault** and are linked by reference, never copied raw.
+- **Utilities, Home Network & Local Life Integrations:**
+  - Utilities & Services setup can idempotently create recurring entries in **Bills / Subscriptions** (`subscriptions`), meter stubs in **Utility Meters** (`utility_meter_readings`), a new LPG cylinder record in **Kitchen** (`kitchen_lpg_logs`), and appliance installation tasks in `relocation_tasks`.
+  - Home Network Plan links to **IPAM & VLAN** (`/professional/network-security/ipam-vlan`), pulls live devices from **Assets & Items** (`asset_items` where `is_device = true`), and enforces router/Wi-Fi security hygiene (never storing plaintext Wi-Fi or router passwords).
+  - Local Life links survival phrase decks to **Learn** (`learn_custom_decks` / `learn_custom_cards` → `/personal/plan-learn/learn`), links doctors & medical transfer to **Health** (`health_doctors` → `/personal/vault-health/health`), and loads state local rules (police verification, civic/society, RTO 12-month rule) from `ReferenceDataConfig.stateLocalRules` flagged **Verify** with source and `lastVerified`.
+- **Level-2 Redacted Reminders:** The `relocation-settle-in` reminder source surfaces KYC/address update deadlines, utility start dates, and school TC/admission deadlines — redacting titles and amounts whenever Level 2 is locked.
+
+---
+
+## 14. Joining & Access Tab Rules (Level 2 Sensitive)
+
+- **Access Control:** `/api/relocation/joining` and its tables (`relocation_joining_plans`, `relocation_access_requests`) enforce Level 1 authentication, Level 2 sensitive unlock (5-minute idle lock), CSRF double-submit verification on writes, Zod schema validation, and `audit_log` entries.
+- **Before Joining, BGV & Day 1 / Week 1 Hygiene:** HR submission documents link to encrypted **Vault** records rather than storing raw document copies; UAN and salary bank account numbers are minimised strictly to **last 4 digits only** (`XXXX-1234`). Day 1 & Week 1 onboarding explicitly highlights MFA setup on the new phone first, dependant insurance enrolment cut-off deadlines, and work/personal account separation (no password reuse, company password manager only).
+- **Access Request SLA & Overdue Escalation:** Every access request computes its SLA due date (`requested_on + sla_days`, or explicit override) and automatically detects overdue open requests (`requested` / `approved` / `blocked` past SLA due date) to surface escalation actions and Level-2 reminders.
+- **IT Roles & Cross-Module Links:** Privileged access workflows link to **Operations** (`/professional/cloud-platform/operations`) for change plans and runbooks and **Knowledge Base** (`/professional/productivity-knowledge/knowledge-base`) for environment notes. The **30-60-90 Plan** links to **Work Journal** (`/professional/productivity-knowledge/work-journal`) with one-click check-in logging into `work_journal_entries`.
+- **Level-2 Redacted Reminders:** The `relocation-joining` reminder source surfaces BGV target dates, insurance enrolment cut-offs, access request SLA deadlines and overdue escalation alerts, and 30-60-90 check-in dates — redacting titles whenever Level 2 is locked.
+
+
 

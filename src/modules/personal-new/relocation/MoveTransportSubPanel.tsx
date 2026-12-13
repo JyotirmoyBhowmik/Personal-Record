@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Car, ExternalLink, PawPrint, Plane, Plus } from 'lucide-react';
 import { Button, Card, Input, Label, Select, Textarea } from '../../../components/ui/primitives';
 import type {
@@ -19,6 +19,10 @@ export const MoveTransportSubPanel: React.FC<Props> = ({ bundle, onSavePlanPatch
   const { movePlan, linkedModules } = bundle;
   const [tp, setTp] = useState<TransportPlan>(movePlan.transport_plan);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setTp(movePlan.transport_plan);
+  }, [movePlan.transport_plan]);
 
   // Add ticket fields
   const [travellerName, setTravellerName] = useState('');

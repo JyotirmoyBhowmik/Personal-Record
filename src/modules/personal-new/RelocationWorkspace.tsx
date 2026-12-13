@@ -37,12 +37,14 @@ import { downloadTextFile, formatINR } from '../../lib/utils';
 import { AnchorRecomputeModal } from './relocation/AnchorRecomputeModal';
 import { ExitSettlementTab } from './relocation/ExitSettlementTab';
 import { HousingTab } from './relocation/HousingTab';
+import { JoiningAccessTab } from './relocation/JoiningAccessTab';
 import { MoveTransportTab } from './relocation/MoveTransportTab';
 import { RelocationCostsView } from './relocation/RelocationCostsView';
 import { RelocationDependenciesView } from './relocation/RelocationDependenciesView';
 import { RelocationTaskDetailDrawer } from './relocation/RelocationTaskDetailDrawer';
 import { RelocationWizardModal } from './relocation/RelocationWizardModal';
 import { RolePayTab } from './relocation/RolePayTab';
+import { SettleInTab } from './relocation/SettleInTab';
 import {
   OWNER_LABELS,
   STATUS_LABELS,
@@ -60,7 +62,9 @@ type WorkspaceTab =
   | 'exit'
   | 'role_pay'
   | 'housing'
-  | 'move';
+  | 'move'
+  | 'settle_in'
+  | 'joining';
 type DueFilter = 'all' | 'overdue' | 'next7' | 'undated';
 
 function readInitialWorkspaceTab(): WorkspaceTab {
@@ -68,6 +72,8 @@ function readInitialWorkspaceTab(): WorkspaceTab {
   const param = new URLSearchParams(window.location.search).get('tab');
   if (param === 'role-pay' || param === 'role_pay') return 'role_pay';
   if (param === 'move' || param === 'move-transport' || param === 'move_transport') return 'move';
+  if (param === 'settle-in' || param === 'settle_in') return 'settle_in';
+  if (param === 'joining' || param === 'joining-access' || param === 'joining_access') return 'joining';
   if (
     param === 'overview' ||
     param === 'playbook' ||
@@ -570,6 +576,8 @@ const RelocationWorkspaceInner: React.FC = () => {
               { value: 'role_pay', label: 'Role & Pay' },
               { value: 'housing', label: 'Housing' },
               { value: 'move', label: 'Move & Transport' },
+              { value: 'settle_in', label: 'Settle-in' },
+              { value: 'joining', label: 'Joining & Access' },
             ]}
           />
 
@@ -1166,6 +1174,17 @@ const RelocationWorkspaceInner: React.FC = () => {
               onParentRefresh={() => loadBundle(activePlan.id)}
             />
           )}
+
+          {/* TAB 9: SETTLE-IN */}
+          {tab === 'settle_in' && (
+            <SettleInTab
+              planId={activePlan.id}
+              onParentRefresh={() => loadBundle(activePlan.id)}
+            />
+          )}
+
+          {/* TAB 10: JOINING & ACCESS */}
+          {tab === 'joining' && <JoiningAccessTab planId={activePlan.id} />}
         </>
       )}
 

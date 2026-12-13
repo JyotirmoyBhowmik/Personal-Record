@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Copy, ExternalLink, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, Card, Input, Label, Select, Textarea } from '../../../components/ui/primitives';
@@ -17,6 +17,10 @@ export const MoveMoversPanel: React.FC<Props> = ({ bundle, onRefresh, onSavePlan
   const { movePlan, quotes, quoteRequestText, plan } = bundle;
   const [moverMeta, setMoverMeta] = useState<MoverMeta>(movePlan.mover_meta);
   const [savingMeta, setSavingMeta] = useState(false);
+
+  useEffect(() => {
+    setMoverMeta(movePlan.mover_meta);
+  }, [movePlan.mover_meta]);
 
   // Add quote form
   const [showAddQuote, setShowAddQuote] = useState(false);

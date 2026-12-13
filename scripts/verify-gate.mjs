@@ -77,6 +77,8 @@ const CORE_PROTECTED_API_AND_ASSETS = [
   '/api/relocation/role-pay',
   '/api/relocation/housing',
   '/api/relocation/move-transport',
+  '/api/relocation/settle-in',
+  '/api/relocation/joining',
   '/manifest.webmanifest',
   '/sw.js',
   '/_next/static/chunks/main.js',

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BedDouble,
@@ -73,6 +73,11 @@ export const MoveStayInsurancePanel: React.FC<Props> = ({ mode, bundle, onSavePl
   // Insurance & Claims state
   const [ins, setIns] = useState<InsuranceClaimsPlan>(movePlan.insurance_claims);
   const [savingIns, setSavingIns] = useState(false);
+
+  useEffect(() => {
+    setStayPlan(movePlan.temp_stay_plan);
+    setIns(movePlan.insurance_claims);
+  }, [movePlan.temp_stay_plan, movePlan.insurance_claims]);
 
   const [dmgRef, setDmgRef] = useState('');
   const [dmgDesc, setDmgDesc] = useState('');

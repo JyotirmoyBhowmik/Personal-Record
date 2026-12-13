@@ -256,6 +256,90 @@ export const relocationMoverQuotes = pgTable('relocation_mover_quotes', {
   archivedAt: timestamp('archived_at', { withTimezone: true }),
 });
 
+export const relocationSettleInPlans = pgTable('relocation_settle_in_plans', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .unique()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  utilitiesServices: jsonb('utilities_services').notNull().default({}),
+  homeNetworkPlan: jsonb('home_network_plan').notNull().default({}),
+  localLife: jsonb('local_life').notNull().default({}),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const relocationKycEntries = pgTable('relocation_kyc_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  entityKey: text('entity_key').notNull().default(''),
+  entityName: text('entity_name').notNull(),
+  category: text('category').notNull().default('identity'),
+  howToUpdate: text('how_to_update').notNull().default(''),
+  proofNeeded: text('proof_needed').notNull().default(''),
+  expectedTime: text('expected_time').notNull().default(''),
+  status: text('status').notNull().default('not_started'),
+  dueDate: date('due_date'),
+  linkedModule: text('linked_module'),
+  linkedRecordId: text('linked_record_id').notNull().default(''),
+  referenceLast4: text('reference_last4').notNull().default(''),
+  updatedOn: date('updated_on'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const relocationJoiningPlans = pgTable('relocation_joining_plans', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .unique()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  beforeJoiningDocs: jsonb('before_joining_docs').notNull().default({}),
+  bgvTracker: jsonb('bgv_tracker').notNull().default({}),
+  dayOneWeekOne: jsonb('day_one_week_one').notNull().default({}),
+  insuranceEnrolmentDeadline: date('insurance_enrolment_deadline'),
+  itRoleMode: boolean('it_role_mode').notNull().default(false),
+  itPrivilegedAccess: jsonb('it_privileged_access').notNull().default({}),
+  plan306090: jsonb('plan_30_60_90').notNull().default({}),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
+export const relocationAccessRequests = pgTable('relocation_access_requests', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  planId: uuid('plan_id')
+    .notNull()
+    .references(() => relocationPlans.id, { onDelete: 'cascade' }),
+  systemName: text('system_name').notNull(),
+  category: text('category').notNull().default('core'),
+  ticketId: text('ticket_id').notNull().default(''),
+  requestedOn: date('requested_on').notNull().defaultNow(),
+  approver: text('approver').notNull().default(''),
+  status: text('status').notNull().default('requested'),
+  slaDays: integer('sla_days').notNull().default(3),
+  slaDueDate: date('sla_due_date'),
+  escalatedOn: date('escalated_on'),
+  escalationNotes: text('escalation_notes').notNull().default(''),
+  privileged: boolean('privileged').notNull().default(false),
+  notes: text('notes').notNull().default(''),
+  searchVector: tsvector('search_vector'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+});
+
 export const taxProfiles = pgTable('tax_profiles', {
   id: uuid('id').primaryKey().defaultRandom(),
   fiscalYear: text('fiscal_year').notNull().default('2025-26'),
@@ -4162,6 +4246,46 @@ export const MODULE_TABLE_REGISTRY: Record<string, ModuleTableMeta> = {
     sensitive: true,
     sortableColumns: ['company', 'base_price', 'transit_days', 'selected', 'created_at', 'updated_at'],
     filterableColumns: ['plan_id', 'selected', 'insurance_included', 'survey_done'],
+  },
+  'relocation-settle-in-plans': {
+    slug: 'relocation-settle-in-plans',
+    tableName: 'relocation_settle_in_plans',
+    table: relocationSettleInPlans,
+    primaryTextColumn: 'notes',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['created_at', 'updated_at'],
+    filterableColumns: ['plan_id'],
+  },
+  'relocation-kyc-entries': {
+    slug: 'relocation-kyc-entries',
+    tableName: 'relocation_kyc_entries',
+    table: relocationKycEntries,
+    primaryTextColumn: 'entity_name',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['sort_order', 'entity_name', 'category', 'status', 'due_date', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'category', 'status', 'linked_module'],
+  },
+  'relocation-joining-plans': {
+    slug: 'relocation-joining-plans',
+    tableName: 'relocation_joining_plans',
+    table: relocationJoiningPlans,
+    primaryTextColumn: 'notes',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['insurance_enrolment_deadline', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'it_role_mode'],
+  },
+  'relocation-access-requests': {
+    slug: 'relocation-access-requests',
+    tableName: 'relocation_access_requests',
+    table: relocationAccessRequests,
+    primaryTextColumn: 'system_name',
+    hasFullTextSearch: true,
+    sensitive: true,
+    sortableColumns: ['system_name', 'requested_on', 'sla_due_date', 'status', 'created_at', 'updated_at'],
+    filterableColumns: ['plan_id', 'category', 'status', 'privileged'],
   },
 };
 

@@ -168,6 +168,7 @@ export const MoveTransportTab: React.FC<Props> = ({ planId, onParentRefresh }) =
 
       {subTab === 'inventory' && (
         <MoveInventoryPanel
+          key={bundle.movePlan.id}
           bundle={bundle}
           onRefresh={loadData}
           onSavePlanPatch={handleSavePlanPatch}
@@ -175,6 +176,7 @@ export const MoveTransportTab: React.FC<Props> = ({ planId, onParentRefresh }) =
       )}
       {subTab === 'packing' && (
         <MovePackingPanel
+          key={bundle.movePlan.id}
           bundle={bundle}
           onRefresh={loadData}
           onSavePlanPatch={handleSavePlanPatch}
@@ -182,16 +184,22 @@ export const MoveTransportTab: React.FC<Props> = ({ planId, onParentRefresh }) =
       )}
       {subTab === 'movers' && (
         <MoveMoversPanel
+          key={bundle.movePlan.id}
           bundle={bundle}
           onRefresh={loadData}
           onSavePlanPatch={handleSavePlanPatch}
         />
       )}
       {subTab === 'transport' && (
-        <MoveTransportSubPanel bundle={bundle} onSavePlanPatch={handleSavePlanPatch} />
+        <MoveTransportSubPanel
+          key={bundle.movePlan.id}
+          bundle={bundle}
+          onSavePlanPatch={handleSavePlanPatch}
+        />
       )}
       {subTab === 'temp_stay' && (
         <MoveStayInsurancePanel
+          key={`${bundle.movePlan.id}-stay`}
           mode="temp_stay"
           bundle={bundle}
           onSavePlanPatch={handleSavePlanPatch}
@@ -199,6 +207,7 @@ export const MoveTransportTab: React.FC<Props> = ({ planId, onParentRefresh }) =
       )}
       {subTab === 'insurance' && (
         <MoveStayInsurancePanel
+          key={`${bundle.movePlan.id}-ins`}
           mode="insurance"
           bundle={bundle}
           onSavePlanPatch={handleSavePlanPatch}

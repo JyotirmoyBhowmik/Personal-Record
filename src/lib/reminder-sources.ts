@@ -31,6 +31,16 @@ import {
   normalizeTempStayPlan,
   normalizeTransportPlan,
 } from './relocation-move-engine';
+import {
+  normalizeLocalLifePlan,
+  normalizeUtilitiesServicesPlan,
+} from './relocation-settle-in-engine';
+import {
+  computeAccessRequestSla,
+  normalizeBgvTracker,
+  normalizePlan306090,
+  type AccessRequestStatus,
+} from './relocation-joining-engine';
 import { isSensitiveModuleSlug, type ModuleOverrideEntry } from './sensitive-modules';
 
 /**
@@ -1821,6 +1831,261 @@ function createPersonalExtensionSources(): ReminderSource[] {
         return items;
       },
     },
+
+    // 23. Relocation Settle-in (KYC deadlines, utility start dates, school admission milestones) (Level 2)
+    {
+      id: 'relocation-settle-in',
+      label: 'Relocation Settle-in',
+      sourceModule: 'relocation',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const items: ReminderItem[] = [];
+
+        const pushSettleItem = (
+          recordId: string,
+          title: string,
+          dueDate: string | null | undefined,
+          kind: ReminderKind,
+          warnDays = 5,
+          amountOptional?: number,
+          actionTarget = 'relocation_settle_in_plans',
+        ) => {
+          if (!dueDate) return;
+          const dateOnly = dueDate.slice(0, 10);
+          const check = isWithinRange(dateOnly, range, now);
+          if (!check.include) return;
+          items.push({
+            sourceModule: 'relocation',
+            sourceLabel: 'Relocation Settle-in',
+            sourceId: 'relocation-settle-in',
+            recordId,
+            title,
+            date: dateOnly,
+            kind,
+            severity: computeSeverity(check.daysUntil, warnDays),
+            amountOptional,
+            deepLink: `/personal/life-events/relocation?tab=settle-in`,
+            overdue: check.overdue,
+            daysUntil: check.daysUntil,
+            status: 'active',
+            sensitive: true,
+            actionTarget,
+          });
+        };
+
+        // 1. Open KYC/address update deadlines
+        const kycRes = await executeSql<{
+          id: string;
+          entity_name: string;
+          due_date: string;
+          plan_title: string;
+        }>(
+          `select k.id::text, k.entity_name, k.due_date::text, p.title as plan_title
+           from relocation_kyc_entries k
+           join relocation_plans p on p.id = k.plan_id
+           where k.archived_at is null and p.archived_at is null and p.status <> 'archived'
+             and k.status not in ('verified', 'not_applicable')
+             and k.due_date is not null and k.due_date <= $1::date`,
+          [range.to.slice(0, 10)],
+        );
+        for (const r of kycRes.rows) {
+          pushSettleItem(
+            r.id,
+            `${r.plan_title}: KYC / Address Update — ${r.entity_name}`,
+            r.due_date,
+            'due',
+            5,
+            undefined,
+            'relocation_kyc_entries',
+          );
+        }
+
+        // 2. Utility start dates & school admission milestones from settle-in plan
+        const spRes = await executeSql<{
+          id: string;
+          plan_title: string;
+          utilities_services: unknown;
+          local_life: unknown;
+        }>(
+          `select sp.id::text, p.title as plan_title, sp.utilities_services, sp.local_life
+           from relocation_settle_in_plans sp
+           join relocation_plans p on p.id = sp.plan_id
+           where sp.archived_at is null and p.archived_at is null and p.status <> 'archived'`,
+        );
+        for (const row of spRes.rows) {
+          const utils = normalizeUtilitiesServicesPlan(row.utilities_services);
+          for (const svc of utils.services) {
+            if (svc.status !== 'active' && svc.status !== 'not_applicable' && svc.startDate) {
+              pushSettleItem(
+                `${row.id}:util:${svc.key}`,
+                `${row.plan_title}: Utility Setup — ${svc.label}`,
+                svc.startDate,
+                'due',
+                3,
+                svc.monthlyCost > 0 ? svc.monthlyCost : undefined,
+              );
+            }
+          }
+          const local = normalizeLocalLifePlan(row.local_life);
+          if (local.school.applicable) {
+            for (const ms of local.school.milestones) {
+              if (ms.status !== 'done' && ms.status !== 'not_applicable' && ms.dueDate) {
+                pushSettleItem(
+                  `${row.id}:school:${ms.key}`,
+                  `${row.plan_title}: School Milestone — ${ms.label}`,
+                  ms.dueDate,
+                  'due',
+                  7,
+                );
+              }
+            }
+          }
+        }
+
+        return items;
+      },
+    },
+
+    // 24. Relocation Joining & Access (BGV target, insurance cut-off, Access SLA / Overdue Escalation, 30-60-90) (Level 2)
+    {
+      id: 'relocation-joining',
+      label: 'Relocation Joining & Access',
+      sourceModule: 'relocation',
+      sensitive: true,
+      async getItems(range) {
+        const now = range.now ?? new Date();
+        const todayIso = toDateOnly(now);
+        const items: ReminderItem[] = [];
+
+        const pushJoinItem = (
+          recordId: string,
+          title: string,
+          dueDate: string | null | undefined,
+          kind: ReminderKind,
+          warnDays = 5,
+          actionTarget = 'relocation_joining_plans',
+        ) => {
+          if (!dueDate) return;
+          const dateOnly = dueDate.slice(0, 10);
+          const check = isWithinRange(dateOnly, range, now);
+          if (!check.include) return;
+          items.push({
+            sourceModule: 'relocation',
+            sourceLabel: 'Relocation Joining & Access',
+            sourceId: 'relocation-joining',
+            recordId,
+            title,
+            date: dateOnly,
+            kind,
+            severity: computeSeverity(check.daysUntil, warnDays),
+            deepLink: `/personal/life-events/relocation?tab=joining`,
+            overdue: check.overdue,
+            daysUntil: check.daysUntil,
+            status: 'active',
+            sensitive: true,
+            actionTarget,
+          });
+        };
+
+        // 1. Insurance enrolment cut-off, BGV target date, and 30-60-90 check-in dates
+        const jpRes = await executeSql<{
+          id: string;
+          plan_title: string;
+          insurance_enrolment_deadline: string | null;
+          bgv_tracker: unknown;
+          plan_30_60_90: unknown;
+        }>(
+          `select jp.id::text, p.title as plan_title, jp.insurance_enrolment_deadline::text,
+                  jp.bgv_tracker, jp.plan_30_60_90
+           from relocation_joining_plans jp
+           join relocation_plans p on p.id = jp.plan_id
+           where jp.archived_at is null and p.archived_at is null and p.status <> 'archived'`,
+        );
+
+        for (const row of jpRes.rows) {
+          if (row.insurance_enrolment_deadline) {
+            pushJoinItem(
+              `${row.id}:ins-cutoff`,
+              `${row.plan_title}: Group Insurance Enrolment Cut-Off (Add Dependants)`,
+              row.insurance_enrolment_deadline,
+              'due',
+              7,
+            );
+          }
+          const bgv = normalizeBgvTracker(row.bgv_tracker);
+          if (bgv.status !== 'cleared' && bgv.targetCompletionDate) {
+            pushJoinItem(
+              `${row.id}:bgv-target`,
+              `${row.plan_title}: BGV Target Completion (${bgv.vendorName || 'Vendor'})`,
+              bgv.targetCompletionDate,
+              'follow-up',
+              5,
+            );
+          }
+          const p306090 = normalizePlan306090(row.plan_30_60_90);
+          const phases: Array<[string, string, typeof p306090.day30]> = [
+            ['day30', 'Day 30 Check-in', p306090.day30],
+            ['day60', 'Day 60 Check-in', p306090.day60],
+            ['day90', 'Day 90 Check-in', p306090.day90],
+          ];
+          for (const [k, label, ph] of phases) {
+            if (!ph.completed && ph.checkinDate) {
+              pushJoinItem(
+                `${row.id}:${k}`,
+                `${row.plan_title}: ${label}`,
+                ph.checkinDate,
+                'appointment',
+                5,
+              );
+            }
+          }
+        }
+
+        // 2. Access requests SLA due dates & overdue escalation alerts
+        const arRes = await executeSql<{
+          id: string;
+          system_name: string;
+          ticket_id: string;
+          requested_on: string;
+          sla_days: number;
+          sla_due_date: string | null;
+          status: AccessRequestStatus;
+          escalated_on: string | null;
+          plan_title: string;
+        }>(
+          `select a.id::text, a.system_name, a.ticket_id, a.requested_on::text, a.sla_days,
+                  a.sla_due_date::text, a.status, a.escalated_on::text, p.title as plan_title
+           from relocation_access_requests a
+           join relocation_plans p on p.id = a.plan_id
+           where a.archived_at is null and p.archived_at is null and p.status <> 'archived'
+             and a.status not in ('provisioned', 'rejected')`,
+        );
+
+        for (const r of arRes.rows) {
+          const sla = computeAccessRequestSla({
+            requestedOn: r.requested_on,
+            slaDays: r.sla_days,
+            slaDueDate: r.sla_due_date,
+            status: r.status,
+            escalatedOn: r.escalated_on,
+            todayIso,
+          });
+          const ticketPart = r.ticket_id ? ` [${r.ticket_id}]` : '';
+          const escTag = sla.needsEscalation ? ' — OVERDUE ESCALATE' : '';
+          pushJoinItem(
+            r.id,
+            `${r.plan_title}: Access SLA — ${r.system_name}${ticketPart}${escTag}`,
+            sla.effectiveDueDate,
+            'follow-up',
+            2,
+            'relocation_access_requests',
+          );
+        }
+
+        return items;
+      },
+    },
   ];
 }
 
@@ -2019,6 +2284,9 @@ export function ensureBuiltinReminderSourcesRegistered(): void {
       existing.has('travel-trips') &&
       existing.has('relocation-exit-settlement') &&
       existing.has('relocation-housing') &&
+      existing.has('relocation-move') &&
+      existing.has('relocation-settle-in') &&
+      existing.has('relocation-joining') &&
       existing.has('risk-overdue') &&
       existing.has('cert-renewals') &&
       existing.has('finops-budgets')
@@ -2123,7 +2391,11 @@ export async function aggregateReminders(
                   ? 'Relocation Housing reminder (Level 2 locked)'
                   : locked && source.id === 'relocation-move'
                     ? 'Relocation Move & Transport reminder (Level 2 locked)'
-                    : item.title,
+                    : locked && source.id === 'relocation-settle-in'
+                      ? 'Relocation Settle-in reminder (Level 2 locked)'
+                      : locked && source.id === 'relocation-joining'
+                        ? 'Relocation Joining & Access reminder (Level 2 locked)'
+                        : item.title,
             daysUntil: dUntil,
             overdue: dUntil < 0,
             advanceNoticeDays: leadDays,
@@ -2819,6 +3091,36 @@ export async function applyReminderAction(input: ReminderActionInput): Promise<{
         [recordId, snoozeDate],
       );
       return { ok: res.rowCount > 0, updatedTable: 'relocation_handover_items', newDate: snoozeDate };
+    }
+
+    case 'relocation_kyc_entries': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update relocation_kyc_entries set status = 'verified', updated_on = current_date, updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'relocation_kyc_entries' };
+      }
+      const res = await executeSql(
+        `update relocation_kyc_entries set due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'relocation_kyc_entries', newDate: snoozeDate };
+    }
+
+    case 'relocation_access_requests': {
+      if (action === 'done') {
+        const res = await executeSql(
+          `update relocation_access_requests set status = 'provisioned', updated_at = now() where id = $1::uuid`,
+          [recordId],
+        );
+        return { ok: res.rowCount > 0, updatedTable: 'relocation_access_requests' };
+      }
+      const res = await executeSql(
+        `update relocation_access_requests set sla_due_date = $2::date, updated_at = now() where id = $1::uuid`,
+        [recordId, snoozeDate],
+      );
+      return { ok: res.rowCount > 0, updatedTable: 'relocation_access_requests', newDate: snoozeDate };
     }
 
     default:

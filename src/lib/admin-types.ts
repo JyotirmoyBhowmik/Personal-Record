@@ -166,12 +166,26 @@ export interface StateStampDutyEntry {
   verify: boolean;
 }
 
+export interface StateLocalRuleEntry {
+  state: string;
+  tenantPoliceVerification: string;
+  policeVerificationMandatory: boolean;
+  policePortalHint: string;
+  societyAndCivicNotes: string;
+  vehicleRtoNote: string;
+  localEmergencyHint: string;
+  source: string;
+  lastVerified: string;
+  verify: boolean;
+}
+
 export interface ReferenceDataConfig {
   verificationNotice?: string;
   taxFramework?: TaxFrameworkReferenceData;
   hraCityClassification?: HraCityClassificationReference;
   statePayrollDeductions?: StatePayrollDeductionEntry[];
   stateStampDutyRegistration?: StateStampDutyEntry[];
+  stateLocalRules?: StateLocalRuleEntry[];
   exitSettlement?: ExitSettlementReferenceData;
   taxSlabs: Array<{
     fy: string;
@@ -771,6 +785,117 @@ export const DEFAULT_STATE_STAMP_DUTY_REFERENCE: StateStampDutyEntry[] = [
   },
 ];
 
+export const DEFAULT_STATE_LOCAL_RULES: StateLocalRuleEntry[] = [
+  {
+    state: 'Maharashtra',
+    tenantPoliceVerification: 'Online tenant intimation to local police station is mandatory in Mumbai, Pune, Thane, Nagpur, and major commissionerates before/immediately after move-in.',
+    policeVerificationMandatory: true,
+    policePortalHint: 'Mumbai Police / Pune Police Citizen Portal (or IGR Maharashtra e-registration auto-intimation)',
+    societyAndCivicNotes: 'Most cooperative housing societies require move-in NOC, registered Leave & Licence copy, society share/maintenance clearance from owner, and MyGate/NoBrokerHood onboarding.',
+    vehicleRtoNote: 'Out-of-state vehicles kept >12 months require RTO re-registration & Maharashtra road tax (or BH-series transfer if eligible; verify Parivahan Vahan rules).',
+    localEmergencyHint: 'National Emergency 112 · Police 100 · Ambulance 108 · Fire 101 · Civic BMC/PMC helplines',
+    source: 'Maharashtra Police Citizen Advisories & Parivahan Reference (verify)',
+    lastVerified: '2026-04-01',
+    verify: true,
+  },
+  {
+    state: 'Karnataka',
+    tenantPoliceVerification: 'Recommended by Bengaluru City Police and commonly required by gated societies/RWAs; check local police station advisory.',
+    policeVerificationMandatory: false,
+    policePortalHint: 'Karnataka State Police (KSP) Citizen Portal / local police station',
+    societyAndCivicNotes: 'Confirm BESCOM account/RR number, BWSSB or Cauvery/tanker water billing split, and wet/dry waste segregation rules (BBMP mandatory segregation).',
+    vehicleRtoNote: 'Karnataka RTO enforces lifetime road tax for out-of-state vehicles kept beyond statutory grace period (verify Parivahan / Karnataka Transport Dept rules).',
+    localEmergencyHint: 'National Emergency 112 · Ambulance 108 · BESCOM 1912 · BBMP 1533',
+    source: 'Karnataka Police & Transport Department Advisories (verify)',
+    lastVerified: '2026-04-01',
+    verify: true,
+  },
+  {
+    state: 'Delhi',
+    tenantPoliceVerification: 'Mandatory under Delhi Police standing orders — landlord and tenant must file online Tenant Verification with ID and rent agreement.',
+    policeVerificationMandatory: true,
+    policePortalHint: 'Delhi Police Shanti Sewa Nyaya Citizen Portal (Tenant Verification)',
+    societyAndCivicNotes: 'Verify BSES/TPDDL electricity meter load, DJB water billing, IGL PNG connection transfer, and RWA parking sticker rules.',
+    vehicleRtoNote: 'Note NCR 10-year diesel / 15-year petrol vehicle age restrictions (NGT/CAQM orders) alongside Parivahan 12-month re-registration rule (verify).',
+    localEmergencyHint: 'National Emergency 112 · Ambulance 102/108 · Women Helpline 1091 · Delhi Police 112',
+    source: 'Delhi Police & GNCTD Transport Advisories (verify)',
+    lastVerified: '2026-04-01',
+    verify: true,
+  },
+  {
+    state: 'Telangana',
+    tenantPoliceVerification: 'Check Hyderabad / Cyberabad / Rachakonda Police tenant intimation advisories and society security registration.',
+    policeVerificationMandatory: false,
+    policePortalHint: 'Telangana Police HawkEye / Citizen Portal',
+    societyAndCivicNotes: 'Confirm TGSPDCL electricity USC number, HMWS&SB water/Manjeera supply, gated-community move-in charges, and parking allotment letter.',
+    vehicleRtoNote: 'Out-of-state vehicles used beyond 12 months require Telangana RTO re-registration & road tax (verify Telangana Transport Dept).',
+    localEmergencyHint: 'National Emergency 112 · Ambulance 108 · GHMC 040-21111111 · TGSPDCL 1912',
+    source: 'Telangana Police & Transport Department Advisories (verify)',
+    lastVerified: '2026-04-01',
+    verify: true,
+  },
+  {
+    state: 'Tamil Nadu',
+    tenantPoliceVerification: 'Mandatory written tenancy registration with the Rent Authority under TNRRRLT Act within 90 days; check Chennai/city police tenant intimation.',
+    policeVerificationMandatory: false,
+    policePortalHint: 'TNRRRLT Portal (tenancy.tn.gov.in) & TN Police Citizen Services',
+    societyAndCivicNotes: 'Verify TANGEDCO EB consumer card, MetroWater/borewell status, apartment association move-in rules, and wet/dry waste rules.',
+    vehicleRtoNote: 'Out-of-state vehicles kept >12 months require TN RTO re-registration & road tax (verify TNSTA / Parivahan).',
+    localEmergencyHint: 'National Emergency 112 · Ambulance 108 · TANGEDCO 94987 94987 · GCC 1913',
+    source: 'TNRRRLT Rules & TN Transport Advisories (verify)',
+    lastVerified: '2026-04-01',
+    verify: true,
+  },
+  {
+    state: 'Haryana',
+    tenantPoliceVerification: 'Mandatory in Gurugram, Faridabad, and major Haryana cities via HarSamay portal before or upon moving in.',
+    policeVerificationMandatory: true,
+    policePortalHint: 'Haryana Police HarSamay Portal (haryanapolice.gov.in)',
+    societyAndCivicNotes: 'Check DHBVN/UHBVN prepaid dual-meter (grid + DG power backup) tariff, RWA move-in fees, and domestic help gate-pass verification.',
+    vehicleRtoNote: 'NCR 10-year diesel / 15-year petrol age restrictions apply in Gurugram/Faridabad alongside 12-month RTO re-registration rules (verify).',
+    localEmergencyHint: 'National Emergency 112 · Ambulance 108 · DHBVN 1912',
+    source: 'Haryana Police HarSamay & Transport Advisories (verify)',
+    lastVerified: '2026-04-01',
+    verify: true,
+  },
+  {
+    state: 'Uttar Pradesh',
+    tenantPoliceVerification: 'Mandatory in Noida, Greater Noida, Ghaziabad, and Lucknow via UPCOP portal/app.',
+    policeVerificationMandatory: true,
+    policePortalHint: 'UP Police UPCOP Citizen Portal / App (Tenant Verification)',
+    societyAndCivicNotes: 'Check PVVNL/NPCL prepaid electricity + DG backup recharge portal, IGL PNG gas transfer, and AOA/RWA move-in NOC & security deposit.',
+    vehicleRtoNote: 'NCR vehicle age rules apply in Gautam Buddha Nagar & Ghaziabad alongside 12-month RTO re-registration rules (verify).',
+    localEmergencyHint: 'National Emergency 112 · Ambulance 108 · UP Power 1912',
+    source: 'UP Police UPCOP & UP Transport Advisories (verify)',
+    lastVerified: '2026-04-01',
+    verify: true,
+  },
+  {
+    state: 'Gujarat',
+    tenantPoliceVerification: 'Mandatory tenant intimation in Ahmedabad, Surat, Vadodara, and Rajkot via Gujarat Police Citizen First portal.',
+    policeVerificationMandatory: true,
+    policePortalHint: 'Gujarat Police Citizen First Portal / App',
+    societyAndCivicNotes: 'Check Torrent Power / UGVCL / DGVCL consumer number, Adani/Gujarat Gas PNG transfer, and cooperative society NOC requirements.',
+    vehicleRtoNote: 'Out-of-state vehicles kept >12 months require Gujarat RTO re-registration & road tax (verify Parivahan).',
+    localEmergencyHint: 'National Emergency 112 · Ambulance 108 · Fire 101',
+    source: 'Gujarat Police Citizen First & Transport Advisories (verify)',
+    lastVerified: '2026-04-01',
+    verify: true,
+  },
+  {
+    state: 'West Bengal',
+    tenantPoliceVerification: 'Required in Kolkata Police and Bidhannagar Police jurisdictions — submit tenant profile form online or at the local police station.',
+    policeVerificationMandatory: true,
+    policePortalHint: 'Kolkata Police / WB Police Citizen Portal',
+    societyAndCivicNotes: 'Verify CESC/WBSEDCL consumer ID, apartment association move-in clearance, and municipal waste timings.',
+    vehicleRtoNote: 'Out-of-state vehicles kept >12 months require WB RTO re-registration & road tax (verify Parivahan).',
+    localEmergencyHint: 'National Emergency 112 · Kolkata Police 100 · Ambulance 102/108',
+    source: 'Kolkata Police & WB Transport Advisories (verify)',
+    lastVerified: '2026-04-01',
+    verify: true,
+  },
+];
+
 export const DEFAULT_REFERENCE_DATA: ReferenceDataConfig = {
   verificationNotice:
     'Tax Year 2026-27 (FY 2026-27) · Income-tax Act, 2025 framework — verify with the Income Tax Department (incometaxindia.gov.in)',
@@ -778,6 +903,7 @@ export const DEFAULT_REFERENCE_DATA: ReferenceDataConfig = {
   hraCityClassification: DEFAULT_HRA_CITY_CLASSIFICATION,
   statePayrollDeductions: DEFAULT_STATE_PAYROLL_DEDUCTIONS,
   stateStampDutyRegistration: DEFAULT_STATE_STAMP_DUTY_REFERENCE,
+  stateLocalRules: DEFAULT_STATE_LOCAL_RULES,
   exitSettlement: DEFAULT_EXIT_SETTLEMENT_REFERENCE,
   taxSlabs: [
     // FY 2025-26 (Union Budget 2025)
